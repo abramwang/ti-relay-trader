@@ -11,6 +11,8 @@
 
 **11-23 18:33现场接续：路由已由OC启动使用，不再是空候选。** Relay实读新会话持续心跳，但OC自18:23:22报告`callback_action_request_mismatch / recovery_blocked`，查询/报撤均关闭。独立TEST收件程序已启动等待reply/event，450条历史心跳已落库并逐字节复核；没有发任何柜台命令，生产未切换。**当前OC下一项是核对首次异常回调，不是重新初始化。** 具体现场、接收位点和分工见第9节，替代下文较早的启动安排。
 
+**11-23 19:55最新接续：已收到OC启动错误回放修正说明，但线上新会话仍被另一原因阻断。** 当前为`assessment_native_callback_failure`，不是已恢复可测；来源/epoch和Redis键完整，主服务已按用户要求恢复生产。第10节为当前交接，不再重复要求OC解释已说明的RequestID=0问题，也不凭新session推定r3已部署。
+
 ## 1. 新信息与环境边界
 
 **CFFEX 官方环境暂未提供，原因是期货公司审批未完成；当前新增前置测评为飞泰 CTP 的大商所测试。** 先用这套环境完成柜台要求及通用请求/回报联调，不将结果计为三个完整 CFFEX 日盘或生产资金/风控验收。原每日启停与生产差距安排继续有效，具体见[11-21协调回执](OC_RELAY_DAILY_LIFECYCLE_COORDINATION_20261121.md)。
@@ -257,3 +259,37 @@ Relay验证：期货、API、报撤CLI和worker四包回归及`go vet`通过；�
 4. 查询恢复后，在明确联调安排下按新身份取得必要事实；结算确认和交易仍由Relay/用户决定。当前阻断不能用试发报单探测，尚未进入2/5/3/10/1场景；Meridian真实DCE与CFFEX生产验收仍分别保留。
 
 本次在线只核验Redis及真实心跳留存，不是完整业务/故障恢复/负载验收。CLI离线回归和飞泰7场景解析、14组隔离PG正逆序复验通过；11项持续收件回归另用临时PG/本地Redis8.0.2，以`-race`复跑全部通过（24.643秒），不向飞泰业务流投合成报文。初次未配置本地Redis而跳过、补配置后缺动态库而失败的测试不算通过，最终补齐本地工具库路径后完成上述复跑。18:35最后检查仍为相同会话/阻断原因，两命令组pending/lag0，Relay未发命令。
+
+## 10. 启动错误回放修正与新阻断
+
+### 已接收的修正边界
+
+OC报告31条`OnErrRtnOrderInsert`启动回放均为RequestID=0、ErrorID=31，原文摘要`bc9452d8763a8079daf638df19d7dffa73aaaee51c0f17a01c84a157467fd0be`。先核对账户及本地别名/dispatch，无本地责任的错误保留为deferred；本地碰撞、未知执行和账户冲突继续阻断。这符合既有职责划分，不需要新增协议或Relay兼容分支。
+
+这是用户转交的OC说明。`callback-errors.jsonl`及`oc_ctp_feitai_callback_fix_20261123/`尚未在Relay本机发现，31条原文摘要、OC测试及r3包身份尚未独立复验；不把说明当作现场修复成功。后续只需必要的失败原文及实际部署版本，不要求重新生成大材料包，也不交换含凭据发布包。
+
+### Relay现场独立检查
+
+19:54:23读取到年龄881ms的新鲜心跳，现有严格解码通过：
+
+| 项目 | 实际值 |
+| --- | --- |
+| session / 代次 / TradingDay | `ctpproc-2716e3863ffe5abaea85e0a7ea9bd70d` / `1` / `20261123` |
+| 状态与原因 | `DEGRADED / recovery_blocked`，`assessment_native_callback_failure` |
+| 能力 | broker、结算、查询、报单、撤单均false；transport recovery未清 |
+| 待处理回调 | pending=7393、deferred=3297、blocking=4096，reconciliation_complete=false |
+| journal观测 | callbacks=8303/10000、剩余1697，warning=true但exhausted=false；commands/conflicts/events均0 |
+| 输入流责任 | 两个实际存在的命令组pending/lag=0，LastDeliveredID=0-0；19:55完整扫描确认两命令流长度均0 |
+| Redis | run_id/epoch与第9节相同，四键完整；AOF/everysec、noeviction、evicted_keys=0；reply/event/dlq仍不存在 |
+
+4096及8303是现场计数，**不能单凭数字认定队列溢出或判定旧31条修复无效**；当前也没有实际部署提交证明。无Relay命令不能替代核对OC自身初始化请求和原生回放。
+
+本轮原文及检查结果保存于`.runtime/feitai-test/heartbeat-inspection-20261123T115423.469999820Z.json`、`preflight-20261123T115520.135998274Z.json`；这是Redis读取及本地证据，不冒称已续收全部心跳到PG。未推进owner/cursor、清pending、切换来源或修改接收配置。原reply/event worker仍保留旧明确会话绑定，新session不是自动查询/交易许可。
+
+### 直接给OC的下一项
+
+1. 确认当前宿主机实际提交/清单及是否已换r3；根据上述新session，查首次`assessment_native_callback_failure`附近日志、具体失败函数及原始回调，核对通知队列/持久层计数。先给具体原因和必要原文，不重复旧RequestID问题的原则评审。
+2. 若为无关外部回放，继续局部留证及解耦；若为容量或持久故障，定位具体边界，不清记录或机械扩大上限掩盖未决责任。普通业务拒绝不终止其他本地命令，未知报撤不自动重发。
+3. 同一路由、原config/data/flow/初始化记录保留。用户/OC完成必要替换后，以新鲜真实心跳核验查询可用及blocking原因；随后Relay再按已核对的新session衔接原流/位点，并在明确联调安排下发必要查询。不能用报单探测阻断，也不自动确认结算。
+
+Relay已有deferred/blocking及独立查询规则回归通过，覆盖延期不等于已交付、计数矛盾拒绝、真实冲突/ACK未知继续阻断、生产隔离及陈旧心跳拒绝；没有修改业务代码或wire。生产API471194/worker471147健康，权限保持两户原配置；本轮仅只读核验及文档更新，无OC升级/重启、数据库迁移、结算或柜台查询/报撤。

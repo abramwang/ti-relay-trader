@@ -32,6 +32,8 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 ## 当前工作
 
+- **11-23 19:55飞泰错误回放修正接续**：OC已说明RequestID=0外部错误误阻断的修复，现有Relay延期/阻断语义兼容、定向回归通过。线上新session=`ctpproc-2716e3863ffe5abaea85e0a7ea9bd70d`仍因`assessment_native_callback_failure`关闭全部业务，pending7393/deferred3297/blocking4096，journal callbacks8303/10000；实际部署提交及首错原文待OC反馈，不凭计数猜根因或宣称r3通过。Redis四键/run_id/epoch完整、淘汰0，两输入流0；主服务保持生产，未发命令、改权限或重启OC。当前最小交接见[新阻断与下一项](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#10-启动错误回放修正与新阻断)。
+
 - **11-23 TEST切换与DCE交易终端**：按用户要求已切换并部署`/trade`。大商所250合约目录可查询，支持中文品种、标准/原生代码及F后缀搜索；显示原码、品种、上市/到期、目录采集时间及盘口/价位，新增独立刷新。陈旧/隔离与恢复后的历史诊断分开，DCE分钟接口未发布时保留原错并显示缺项，不补造K线。65项JS、相关Go包及桌面/手机Playwright通过；真实域名只读核验M2701/I2701/L2701F，写请求0。截图/结果在`outputs/recovery/dce_terminal_20261123/`，无新增交易权限或柜台命令。期货账户查询仍展示已配置账户的已有事实，不因选择DCE将东吴数据冒充飞泰账户数据。
 
 - **11-23 Meridian DCE交付接线**：已核验250合约/冻结快照及26品种交付包；单合约约180KB全源诊断响应超过旧32KiB门槛，现统一快照256KiB、本地审批512KiB，保留原文/摘要及PG证据，当前选择器隔离计数非零拒绝，历史已恢复项不误挡。HTTP/CLI/API/定价与隔离PG回归覆盖；现随上述TEST构建部署，交易权限未扩大。实时快照/SSE仍待下一日盘，冻结包不可下单，OC当前回调阻断单独处理。见[交付与验收边界](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#4-meridian定价与验收边界)。
