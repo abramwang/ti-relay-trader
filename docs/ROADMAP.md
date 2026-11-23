@@ -1,6 +1,6 @@
 # relay 开发路线图
 
-更新时间：`2026-11-22`（Asia/Shanghai）
+更新时间：`2026-11-23`（Asia/Shanghai）
 
 ## 状态口径
 
@@ -29,6 +29,8 @@
 ## 当前优先级
 
 ### 飞泰DCE前置测评
+
+11-23晚间接续：r6首错已定位为只读结算状态查询握手超时，OC新调度修正仅离线，未部署；不继续扩容。双方接受既有DLQ原文候选，Relay已核验摘要/null/观测ID，完成TEST原文捕获/续读与业务隔离，源码未部署。OC下一项为无父命令回调的持久DLQ发布，XADD确认即结束交付；Relay后续做内部观测冲突分类/长期保留，不新增下游确认、不把deferred当已投递。最新进度与直接下一项见[交接第12节](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#12-握手修正与dlq原文接线)，下列现场时点保留为历史。
 
 11-23 18:33现场：飞泰路由已由OC启动使用，Relay独立reply/event接收worker及独立TEST PG已就绪等待；首批450条心跳原文落库/逐字节摘要核验通过。当前实际阻塞为OC `callback_action_request_mismatch / recovery_blocked`，尚无本轮柜台命令，不能按空路由再次初始化。OC核对原始回调及请求关联；Relay保留原绑定/位点、待新鲜可查询会话核验后继续。生产API/worker原权限不变。详见[现场接续](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#9-11月23日真实心跳及独立收件)，不将接收等待/心跳验收升级为DCE报撤通过。
 

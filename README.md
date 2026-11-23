@@ -32,6 +32,8 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 ## 当前工作
 
+- **11-23 CTP DLQ原文接线**：已接现有TEST收件程序的`--stream-role dlq`及独立写许可、XREAD/续读/原文位点原子落库；不投影订单/成交或提高ready，不写Redis或向OC确认。OC脱敏候选3935字节及内层1863字节摘要、null和观测身份已核验，可按既有deadletter/adapter.data_quality继续实现。OC握手调度修正仍仅离线、无父命令回调的在线DLQ发送待接，Relay观测冲突分类/长期保留待续，不能把本轮原文pending当OC未交付。生产不变，源码未部署；当前唯一下一项见[交接第12节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#12-握手修正与dlq原文接线)。
+
 - **11-23 OC投递边界定版**：按用户决定，OC收到目标Redis Stream的XADD成功响应及entry ID即完成消息投递，不再确认Relay是否收到；取消最小持久收件确认接口待办。OC保留未确认发布、防重执行、必要原生身份和结算执行记录；Redis消息保留、续收、去重、落库与长期保存由Relay/运维承担。未知发布仍保留原文、不重复SDK报撤，已投递不等于订单终态或Redis零丢失。见[可直接转给OC的最新分工](docs/OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月23日以redis写入确认为交付边界)。仅更新协调文档，未清理状态、部署或改变生产环境。
 
 - **11-23 22:27飞泰r6接续**：新容量成对预算兼容已完成，8项材料摘要及回归通过。OC反馈宿主机manifest为6ed385e，首错为21:47:26请求3只读结算状态查询`handshake_timeout`，不是再次确认结算；此前4096队列背压与超时因果尚待核对。Relay实读同一session=`ctpproc-95183a53ab5df3fb386041c479605198`仍`assessment_broker_session_failed`、blocking4097，回调24688/100000未满且未继续增长。下一项是OC对齐响应/SPI/主循环与截止时序并最小修正，不再重复索取首错或扩大预算。生产及常驻worker未重新部署，未发柜台命令。见[交付与下一项](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#11-r6存储交付复验与现场接续)。

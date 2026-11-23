@@ -2,6 +2,25 @@
 
 当前测试覆盖 Go 核心模块、Python SDK、交易日任务、临时 PostgreSQL migration/repository、9092 页面/API 轻量冒烟和关键运维页面 Playwright 交互。
 
+## 期货DLQ原文收件
+
+`dlq_candidate_test.go`核对用户转交的OC虚构路由候选：完整3935字节SHA256与OC报告一致，内部排序紧凑JSON为1863字节，观测三元组身份、32个命名SDK成员hex宽度、81字节原错误及11个未知null字段保留。夹具来自脱敏候选，不是在线回包、SDK结构体padding或服务器JSONL原行；不得投业务Stream。
+
+`dlq_capture*_test.go`与既有resident测试覆盖DLQ独立scope/写许可、拒绝query review及业务投影、字节/SHA不变、等待首次流、显式续读/旧owner拒绝、重复entry一致性、整页事务回滚。临时Redis投递该候选、无效UTF-8/NUL及伪造业务body，验证订单/成交/命令/健康表不变，不创建输出组、不消费或ACK OC输入；缺来源组不自动重建。新entry的同body继续保留，不声称观测ID跨entry冲突分类已经完成。
+
+```bash
+go test ./internal/futures ./cmd/relay-ctp-replies -run 'TestDLQ' -count=1
+RELAY_TEST_PG_BIN=/home/ti-relay-trader/.runtime/futures-pg/server/usr/lib/postgresql/17/bin \
+RELAY_FUTURES_LOCAL_REDIS_SERVER=/home/ti-relay-trader/.runtime/redis-isolated-tools/extracted/usr/bin/redis-server \
+LD_LIBRARY_PATH=/home/ti-relay-trader/.runtime/redis-isolated-tools/extracted/usr/lib/x86_64-linux-gnu \
+  scripts/test-futures-postgres.sh \
+  -run 'TestDLQ|TestResidentCapture|TestStreamCapture|TestStreamConcurrentCapture|TestReplyCheckpoint' -timeout 5m
+```
+
+脚本创建临时PG及本地Unix socket Redis并启用race，不使用业务配置。没有这些显式测试依赖时集成用例跳过，不能记为通过。沿用原积压保护，满额不伪标delivered；无新迁移、在线部署、柜台操作或OC收件回执。
+
+11-23验证：DLQ及既有持续收件/双通道CLI/积压/业务分发/原子交接扩大隔离race回归93.990秒通过；收到新候选后，候选摘要与实际临时Redis/PG收件、续读及故障保护补验7.089秒通过。全量Go、vet和replies/worker构建通过；未注入共享Redis或业务数据库，未重跑OC源码测试，不等同线上性能或握手修复验收。
+
 ## 期货日账本按实体存取
 
 000063和`trade_entities_integration_test.go`验证千组订单/成交只加载目标一组、日汇总不含事实副本、完整读取保持原结果、跨组乱序/费用/别名冲突与原文重放等价。覆盖旧0/1版本激活、原文保留、事务失败回滚、索引损坏阻断、并发完整读取一致性、旧读取器失败及禁止丢弃活跃版本2的降级。新别名表纳入现有只读空间巡检。

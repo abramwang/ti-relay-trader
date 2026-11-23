@@ -128,7 +128,7 @@ func validateReplyCapture(c StreamConfig) error {
 }
 
 func validateRawCapture(c StreamConfig, role string) error {
-	if !oneOf(role, "reply", "event") || c.Role != role || c.Scope.Route.Env != "test" || !(c.Scope.Route.BrokerID == "ctp" || strings.HasPrefix(c.Scope.Route.BrokerID, "ctp_")) {
+	if !oneOf(role, "reply", "event", "dlq") || c.Role != role || c.Scope.Route.Env != "test" || !(c.Scope.Route.BrokerID == "ctp" || strings.HasPrefix(c.Scope.Route.BrokerID, "ctp_")) {
 		return ErrStreamIdentity
 	}
 	_, err := c.stream()
@@ -189,7 +189,7 @@ type QueryReceiveProgress struct {
 }
 
 type TestQueryReceiveOptions struct {
-	// Empty means reply. Event mode retains raw audit only; no query projection.
+	// Empty means reply. Event/DLQ modes retain raw audit only; no query projection.
 	Role               string
 	Checkpoint         HeartbeatCheckpoint
 	PageSize, MaxPages int
@@ -204,7 +204,7 @@ func ReceiveTestQueryReplies(ctx context.Context, source *TestStreamSource, stor
 	if role == "" {
 		role = "reply"
 	}
-	if !oneOf(role, "reply", "event") || (role == "event" && (len(options.Review) > 0 || len(options.Evidence) > 0)) {
+	if !oneOf(role, "reply", "event", "dlq") || (role != "reply" && (len(options.Review) > 0 || len(options.Evidence) > 0)) {
 		return ErrStreamIdentity
 	}
 	deadline, ok := ctx.Deadline()
@@ -228,10 +228,7 @@ func ReceiveTestQueryReplies(ctx context.Context, source *TestStreamSource, stor
 	// Physical source identity is checked even when a stopped OC's raw replies
 	// are being archived. Unlike query publishing, no live-ready flag is required.
 	verify := func() error {
-		if role == "event" {
-			return publisher.verifyTransportStream(ctx, "cmd.trade")
-		}
-		return publisher.verifyTransport(ctx)
+		return verifyRawCaptureTransport(ctx, publisher, role)
 	}
 	if err = verify(); err != nil {
 		return err
@@ -243,7 +240,9 @@ func ReceiveTestQueryReplies(ctx context.Context, source *TestStreamSource, stor
 		return fmt.Errorf("TEST %s stream unavailable; receiver and query binding not opened", role)
 	}
 	var h StreamHandle
-	if role == "event" {
+	if role == "dlq" {
+		h, err = store.OpenDLQCapture(ctx, source.StreamConfig(role), options.Checkpoint, publisher.target)
+	} else if role == "event" {
 		h, err = store.OpenEventCapture(ctx, source.StreamConfig(role), options.Checkpoint, publisher.target)
 	} else {
 		h, err = store.OpenReplyCapture(ctx, source.StreamConfig(role), options.Checkpoint, publisher.target)

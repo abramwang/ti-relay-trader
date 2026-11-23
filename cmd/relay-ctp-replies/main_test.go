@@ -61,7 +61,7 @@ func TestRepliesDatabaseErrorsRedacted(t *testing.T) {
 }
 
 func TestResidentFollowOfflineAndFlags(t *testing.T) {
-	for _, role := range []string{"reply", "event"} {
+	for _, role := range []string{"reply", "event", "dlq"} {
 		var out bytes.Buffer
 		args := append(replyArgs(t), "--follow", "--duration", "9h", "--stream-role", role)
 		if err := run(context.Background(), args, func(string) string { t.Fatal("offline read credentials"); return "" }, &out, &out); err != nil || !strings.Contains(out.String(), `"follow":true`) {
@@ -78,6 +78,42 @@ func TestResidentFollowOfflineAndFlags(t *testing.T) {
 		var out bytes.Buffer
 		if err := run(context.Background(), append(replyArgs(t), extra...), func(string) string { t.Fatal("unsafe follow read credentials"); return "" }, &out, &out); err == nil {
 			t.Fatal("unsafe follow accepted", extra)
+		}
+	}
+}
+
+func TestDLQCaptureOfflineAndPermissions(t *testing.T) {
+	noEnv := func(string) string { t.Fatal("offline or invalid DLQ mode read credentials"); return "" }
+	var out bytes.Buffer
+	args := append(replyArgs(t), "--stream-role", "dlq")
+	if err := run(context.Background(), args, noEnv, &out, &out); err != nil ||
+		!strings.Contains(out.String(), `"stream_role":"dlq"`) || !strings.Contains(out.String(), `"business_authorized":false`) {
+		t.Fatal(out.String(), err)
+	}
+	for _, extra := range [][]string{
+		{"--capture"}, {"--persist-test-dlq"},
+		{"--capture", "--persist-test-replies"}, {"--capture", "--persist-test-events"},
+		{"--capture", "--persist-test-dlq", "--persist-test-replies"},
+		{"--capture", "--persist-test-dlq", "--persist-test-events"},
+		{"--receive-reviewed", "--persist-test-dlq"}, {"--review-file", "missing", "--evidence-file", "missing"},
+		{"--project-local-events", "--follow"}, {"--checkpoints-file", "missing"},
+		{"--status", "--capture", "--persist-test-dlq"}, {"--env", "prod"},
+	} {
+		out.Reset()
+		if err := run(context.Background(), append(append([]string{}, args...), extra...), noEnv, &out, &out); err == nil {
+			t.Fatal("unsafe DLQ invocation", extra)
+		}
+	}
+	for _, role := range []string{"reply", "event", "both"} {
+		if err := run(context.Background(), append(replyArgs(t), "--stream-role", role, "--persist-test-dlq"), noEnv, &out, &out); err == nil {
+			t.Fatal("DLQ permission granted another lane", role)
+		}
+	}
+	for _, extra := range [][]string{{"--capture", "--persist-test-dlq"}, {"--capture", "--persist-test-dlq", "--follow"}, {"--status"}} {
+		out.Reset()
+		err := run(context.Background(), append(append([]string{}, args...), extra...), func(string) string { return "" }, &out, &out)
+		if err == nil || !strings.Contains(err.Error(), "matching TEST database") {
+			t.Fatal("valid DLQ mode did not reach explicit connection validation", extra, err)
 		}
 	}
 }

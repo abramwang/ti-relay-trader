@@ -1,4 +1,4 @@
-// relay-ctp-replies is an explicit TEST-only reply receiver, never a sender.
+// relay-ctp-replies is an explicit TEST-only output receiver, never a sender.
 package main
 
 import (
@@ -63,15 +63,16 @@ func run(ctx context.Context, args []string, getenv func(string) string, out, di
 	targetFile := f.String("target-file", "", "reviewed target JSON, max 4 KiB")
 	reviewFile := f.String("review-file", "", "independent request review, max 16 KiB")
 	evidenceFile := f.String("evidence-file", "", "original OC request evidence, max 256 KiB; no credentials")
-	capture := f.Bool("capture", false, "capture TEST reply originals only")
+	capture := f.Bool("capture", false, "capture selected TEST output originals only")
 	follow := f.Bool("follow", false, "keep capture running across idle periods; raw-only unless project-local-events is explicit")
 	project := f.Bool("project-local-events", false, "both/follow only: explicitly apply confirmed local events to the TEST ledger; no external/query projection or trading")
 	maxRecords := f.Int("max-records", 50000, "follow-only record budget 1..50000; existing durable capacity also applies")
 	receive := f.Bool("receive-reviewed", false, "capture and apply independently reviewed query replies")
 	persist := f.Bool("persist-test-replies", false, "explicit permission to write dedicated TEST audit")
-	role := f.String("stream-role", "reply", "reply, event, or both; both requires follow or status and defaults to raw-only")
+	role := f.String("stream-role", "reply", "reply, event, dlq, or both (reply/event); dlq is raw-only, both requires follow or status")
 	checkpointsFile := f.String("checkpoints-file", "", "both-only explicit reply/event previous checkpoints JSON, max 4 KiB")
 	persistEvents := f.Bool("persist-test-events", false, "explicit permission to persist TEST event originals")
+	persistDLQ := f.Bool("persist-test-dlq", false, "explicit permission to persist TEST DLQ originals; no business projection")
 	status := f.Bool("status", false, "read checkpoint only; no takeover or Redis connection")
 	owner := f.String("previous-owner", "", "explicit previous stopped receiver owner")
 	confirmStopped := f.Bool("confirm-stopped", false, "confirm previous receiver was stopped before takeover")
@@ -121,9 +122,14 @@ func run(ctx context.Context, args []string, getenv func(string) string, out, di
 	writeAllowed := *persist
 	if *role == "event" {
 		writeAllowed = *persistEvents
+	} else if *role == "dlq" {
+		writeAllowed = *persistDLQ
 	}
-	if (*role != "reply" && *role != "event" && !paired) || (*role == "event" && (*persist || *receive || *reviewFile != "" || *evidenceFile != "")) || (*role == "reply" && *persistEvents) {
-		return errors.New("event capture requires its own permission and forbids query reviews")
+	if (*role != "reply" && *role != "event" && *role != "dlq" && !paired) ||
+		(*role == "event" && (*persist || *receive || *reviewFile != "" || *evidenceFile != "")) ||
+		(*role == "reply" && *persistEvents) || (*role != "dlq" && *persistDLQ) ||
+		(*role == "dlq" && (*persist || *persistEvents || *receive || *reviewFile != "" || *evidenceFile != "")) {
+		return errors.New("event/DLQ capture requires its own permission and forbids query reviews")
 	}
 	if f.NArg() != 0 || scope.Route.Env != "test" || !(scope.Route.BrokerID == "ctp" || strings.HasPrefix(scope.Route.BrokerID, "ctp_")) ||
 		*targetFile == "" || *deployment == "" || !strings.HasSuffix(*database, "_test") || len(*database) > 63 || strings.ContainsAny(*database, " \r\n\t") ||
@@ -201,13 +207,15 @@ func run(ctx context.Context, args []string, getenv func(string) string, out, di
 			return json.NewEncoder(out).Encode(map[string]any{"mode": "checkpoint_only", "checkpoints": checkpoints, "source_id": source.String(), "business_authorized": false})
 		}
 		var cp futures.HeartbeatCheckpoint
-		if *role == "event" {
+		if *role == "dlq" {
+			cp, err = store.DLQCheckpoint(bounded, source.StreamConfig(*role))
+		} else if *role == "event" {
 			cp, err = store.EventCheckpoint(bounded, source.StreamConfig(*role))
 		} else {
 			cp, err = store.ReplyCheckpoint(bounded, source.StreamConfig(*role))
 		}
 		if err != nil {
-			return errors.New("cannot inspect TEST reply checkpoint")
+			return errors.New("cannot inspect TEST output checkpoint")
 		}
 		return json.NewEncoder(out).Encode(map[string]any{"mode": "checkpoint_only", "checkpoint": cp, "source_id": source.String(), "business_authorized": false})
 	}

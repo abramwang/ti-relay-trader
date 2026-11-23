@@ -95,7 +95,7 @@ func (s *TestStreamSource) StreamConfig(role string) StreamConfig {
 }
 
 func (s *TestStreamSource) matches(h StreamHandle) bool {
-	return s != nil && (!emptyNativeScope(s.scope) || h.config.Role == "hb") && h.config.Scope == s.scope && h.config.SourceID == s.sourceID && oneOf(h.config.Role, "event", "reply", "hb")
+	return s != nil && (!emptyNativeScope(s.scope) || h.config.Role == "hb") && h.config.Scope == s.scope && h.config.SourceID == s.sourceID && oneOf(h.config.Role, "event", "reply", "hb", "dlq")
 }
 
 func (s *TestStreamSource) ReadOnce(ctx context.Context, store *StreamStore, h StreamHandle, limit int) (StreamCapture, error) {

@@ -35,7 +35,7 @@ func (c StreamConfig) stream() (string, error) {
 		}
 		return (HeartbeatInspectionRequest{Route: c.Scope.Route, After: "0-0", Limit: 1}).Stream()
 	}
-	if c.Scope.validate() != nil || !oneOf(c.Role, "event", "reply", "hb") || !validID(c.SourceID) || len(c.SourceID) > 128 {
+	if c.Scope.validate() != nil || !oneOf(c.Role, "event", "reply", "hb", "dlq") || !validID(c.SourceID) || len(c.SourceID) > 128 {
 		return "", ErrStreamIdentity
 	}
 	return strings.TrimSuffix(queryReplyStream(c.Scope.Route), "reply") + c.Role, nil

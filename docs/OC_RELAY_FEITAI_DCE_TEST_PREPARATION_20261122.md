@@ -352,3 +352,45 @@ Relay期货/API/心跳巡检CLI/收件worker包回归及`go vet`通过；存储�
 3. 在现有假SDK/主循环补最小回归：超过4096条启动回放与握手响应交错、慢持久化时响应仍及时处理；真实无响应仍按期限失败；超时后的迟到/旧代次响应不能使新请求就绪。完成后给具体修改点、定向结果及同一路由的新鲜心跳即可，不要求重复整包验收。若证据显示响应确实未到且无本地阻塞，则保留超时并核实柜台可用性，不为通过测试放宽成功条件。
 
 Relay22:27:15独立读取同一session，心跳年龄589ms，仍为原阻断及24688回调/4097 blocking，计数与21:51一致；来源、epoch未变，两组pending/lag0。证据`.runtime/feitai-test/heartbeat-inspection-20261123T142715.773177413Z.json`。生产API471194/worker471147健康，未修改业务代码、部署、启停OC、发送查询/结算/报撤或改收件位点；当前无新的Relay wire适配前置。
+
+## 12. 握手修正与DLQ原文接线
+
+### OC进度与结论
+
+用户转交的新说明报告：r6之上已实现每轮最多128条回调留存后让出主循环、延期分类增量缓存及本地身份变化失效、接收队列排空且空闲250ms后提交结算状态查询、失败时先保存具体原因再关闭SDK。16项定向及非PIE sanitizer等通过，25000条合成回放未发结算确认或报撤。**这些是OC离线自验，未部署、未在Relay重跑；旧r6首次握手超时及现场阻断并未因此自动消除。** 队列短暂空闲不是回放完整证据，SDK3仍是只读状态查询；没有回调错误不能填成柜台成功。
+
+这轮方向符合职责收敛，不再扩大512MiB/100000预算或要求OC完成外部经济关联。OC已按XADD成功响应/entry ID结束投递责任补离线回归；发布结果未知重投原body/message_id，不重复SDK，成功确认后不因Relay离线再投。无需新增Relay收件回执。
+
+### DLQ候选核验通过
+
+接受本次`message_type=deadletter`和`action=adapter.data_quality`，使用既有账户前缀`:dlq`且Redis entry只有一个`body`。不新增Stream、订单/成交事件或业务错误枚举。用户转交的脱敏候选保存在[testdata/fixtures/ctp_dlq_candidate_20261123.json](../testdata/fixtures/ctp_dlq_candidate_20261123.json)，仅限离线回归，不投真实账户路由：
+
+| 核验项 | Relay结果及语义 |
+| --- | --- |
+| 完整body | 3935字节，SHA256 `e81ef892aa92ccdfde6ddaaf53249835cc3369579286b4d9b26689cc5f414b58`，与OC报告一致；由用户粘贴内容留档，不冒称访问了OC本机目录 |
+| `original_body` | 按约定UTF-8、键排序、无额外空白JSON编码为1863字节，SHA256 `65062b15fd013330017fe2e98814f10d8bdf9baf9694ddcc6f55efc414560aa2`；不是服务器JSONL行、结构体padding或整条Redis body摘要 |
+| 观测身份 | `[session,generation,sequence]`紧凑JSON摘要与`source_callback_id`/`message_id`后缀一致；不是经济成交去重键，不跨新观测删证据 |
+| 原生字段 | 32个命名成员hex、各定长宽度、ErrorID=31及81字节ErrorMsg保留；结构体RequestID=0与回调request_id/is_last=null不是同一语义 |
+| 关联 | 原命令ID/Stream/entry、request/correlation/idempotency及gateway_order_id未知均null，不生成假命令或订单终态 |
+| 日期/错误 | trade_date来自采集上下文，不代表InputOrder源委托日期；`ORDER_IDENTITY_UNRESOLVED`只表示转换关联未完成，不把旧资金不足回放归为本轮报单失败 |
+
+候选编码可继续使用，无需再回签原则。OC说明当前仅完成候选及输出类型校验，**无父命令回调尚未接持久DLQ发送**；不能用候选或本地deferred计数当在线交付证明。
+
+### Relay本轮完成的接线
+
+复用现有`StreamStore`及`relay-ctp-replies`，增加显式`--stream-role dlq --capture --persist-test-dlq`，可配`--follow`有界持续收件；`--status`只读查看该流独立owner/cursor。完整TEST账户/原生身份、专用PG/Redis配置及已核对target沿原参数提供，不读取active-config。默认不联网；这不是新程序、自动启用或已部署服务。
+
+- XREAD保存完整body字节、SHA256、物理流/entry及来源，原文和位点同事务；写入失败不部分推进。首条DLQ未产生时等待，不创建流/消费组。来源/run_id/epoch及既有组核对沿用，缺失不重建、不XACK。
+- 仅原文收件，不走query review、订单/成交投影或capture health；即使body伪装标准订单事件也不能改变业务状态。旧会话原文可以保留，不用当前session改写原始归属，也不因OC未ready拒绝归档。
+- 同一物理entry重复读取检查字节一致，变化拒绝覆盖；相同body在新entry下仍留完整运输观察。**观测ID跨entry去重/冲突诊断索引尚未接入**，本轮不宣称已完成业务处理或同观测冲突分类。
+- PG中的pending表示Relay内部尚未分类，绝不是要求OC等待或重新发送。现有50,000条/64MiB未处理积压保护仍在，满额暂停续读；本轮没有清理、伪造delivered或完成无限原文保留能力。正式大回放接收前需核对剩余容量，后续诊断分类/长期保留由Relay处理，不转回OC。
+
+无需新增schema迁移，但程序需要现有收件schema。没有修改线上capture配置，既有reply/event worker不会因本次源码变更自动开始收DLQ。验证包括候选摘要/null/身份、无效UTF-8/NUL原文、错误body隔离、重复/续读、旧owner拒绝、写入故障整页回滚及无Redis写/ACK；详见[测试索引](../tests/README.md#期货dlq原文收件)。不把合成Redis/PG测试算成线上链路验收。
+
+### 直接推进的下一项
+
+1. **OC：** 固定握手调度修正提交，复用原回调及持久发布记录接无父命令DLQ出口；冻结body后重投不改变时间、message_id或原文。发布未知保留，确认后不等Relay；不造command_key，不改变原订单/成交身份，不新增自动清理器。
+2. **Relay：** 本轮原文接收可用于下一次明确的TEST接收窗口；继续补观测ID/摘要冲突诊断与内部分类。无需OC重新提交整包或实现下游确认。以同条真实DLQ的物理entry、原文和摘要对比两端证据，不能把本地日志当Redis已发送。
+3. **在线联合：** 用户/OC安排修复版替换及启动后，再核对同一路由/来源/epoch、新session、真实登录/查询状态和原文交付。先验证握手与原文出口，再按明确交易安排继续DCE场景；不因这份反馈自动重启、确认结算或报撤。
+
+本轮保持生产及原权限，未登录柜台、写业务Redis、更新服务、迁移业务数据库或清理状态。OC报告的宿主机/SDK采集、CFFEX三日日盘及生产风险验收仍单列。

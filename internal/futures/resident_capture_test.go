@@ -85,7 +85,7 @@ func residentAppend(t *testing.T, ctx context.Context, s *TestStreamSource, key,
 }
 
 func TestResidentCaptureLazyTailAndResume(t *testing.T) {
-	for _, role := range []string{"reply", "event"} {
+	for _, role := range []string{"reply", "event", "dlq"} {
 		t.Run(role, func(t *testing.T) {
 			ctx, s, store, p, o := residentFixture(t)
 			o.Role = role

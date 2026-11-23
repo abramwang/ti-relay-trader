@@ -41,7 +41,7 @@ type ResidentCaptureProgress struct {
 }
 
 func (o ResidentCaptureOptions) validate() error {
-	if !oneOf(o.Role, "reply", "event") || o.PageSize < 1 || o.PageSize > 256 || o.MaxRecords < 1 || o.MaxRecords > maxTradeAuditCount ||
+	if !oneOf(o.Role, "reply", "event", "dlq") || o.PageSize < 1 || o.PageSize > 256 || o.MaxRecords < 1 || o.MaxRecords > maxTradeAuditCount ||
 		o.MinDelay < 10*time.Millisecond || o.MaxDelay < o.MinDelay || o.MaxDelay > time.Minute ||
 		o.StepTimeout < time.Second || o.StepTimeout > time.Minute || o.ReportInterval < time.Second || o.ReportInterval > time.Minute {
 		return ErrStreamIdentity
@@ -135,11 +135,7 @@ func followTestStream(ctx context.Context, source *TestStreamSource, store *Stre
 		}
 		stepCtx, cancel := context.WithTimeout(ctx, o.StepTimeout)
 		newRecords, waiting, err := func() (int, bool, error) {
-			suffix := "cmd.query"
-			if o.Role == "event" {
-				suffix = "cmd.trade"
-			}
-			if err := verifier.verifyTransportStream(stepCtx, suffix); err != nil {
+			if err := verifyRawCaptureTransport(stepCtx, verifier, o.Role); err != nil {
 				return 0, false, err
 			}
 			if !opened {
@@ -206,7 +202,7 @@ func followTestStream(ctx context.Context, source *TestStreamSource, store *Stre
 			backlog = nil
 			p.Captured += len(captured.ReceiptIDs)
 			p.Checkpoint.Cursor = captured.Cursor
-			if err := verifier.verifyTransportStream(stepCtx, suffix); err != nil {
+			if err := verifyRawCaptureTransport(stepCtx, verifier, o.Role); err != nil {
 				return 0, false, err
 			}
 			if err := verifyResidentTail(stepCtx, source, store, h); err != nil {
