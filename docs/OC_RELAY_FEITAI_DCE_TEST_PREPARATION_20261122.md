@@ -9,6 +9,8 @@
 
 11-23 18:08更新：用户升级后，Relay两次只读复查确认Redis为**7.0.15、AOF开启/everysec、noeviction**，此前版本及AOF配置问题已解决；飞泰前缀仍为空。新run_id及给OC的当前安排见第8节，不能沿用升级前的run_id。尚未初始化、启用接收器或发送柜台命令，不将配置检查等同在线报撤/持久性验收。
 
+**11-23 18:33现场接续：路由已由OC启动使用，不再是空候选。** Relay实读新会话持续心跳，但OC自18:23:22报告`callback_action_request_mismatch / recovery_blocked`，查询/报撤均关闭。独立TEST收件程序已启动等待reply/event，450条历史心跳已落库并逐字节复核；没有发任何柜台命令，生产未切换。**当前OC下一项是核对首次异常回调，不是重新初始化。** 具体现场、接收位点和分工见第9节，替代下文较早的启动安排。
+
 ## 1. 新信息与环境边界
 
 **CFFEX 官方环境暂未提供，原因是期货公司审批未完成；当前新增前置测评为飞泰 CTP 的大商所测试。** 先用这套环境完成柜台要求及通用请求/回报联调，不将结果计为三个完整 CFFEX 日盘或生产资金/风控验收。原每日启停与生产差距安排继续有效，具体见[11-21协调回执](OC_RELAY_DAILY_LIFECYCLE_COORDINATION_20261121.md)。
@@ -190,7 +192,7 @@ JSON SHA256：`9b2e46f280e6a4b6b7e34a1151bb800a6d279286042a8c4b1202a28c1e4f0ec6`
 
 凭据已存Relay受限目录`.runtime/feitai-test/redis.private.json`（目录0700/文件0600、Git忽略），不写本文、Git或公开命令。只读核验记录为同目录`preflight-20261123T093046.039477867Z.json`。这是连接准备，不是已启用的服务配置。SourceID候选不能替代升级后的run_id实测；Relay自身`ctp-test-source-v1:*`指纹另由最终端点及部署标签计算，不拿OC部署标签冒充。
 
-**给OC的最小下一步：** 在私有配置填入本端点、DB0及上述新SourceID候选，口令由用户的私有交付获取，不在回执重发。保持原飞泰账户/gateway/group/epoch候选和TEST作用域，不改东吴状态，不因使用生产API改成prod。Redis升级已复查通过，请核对宿主机可达并使用18:08的新run_id作准备值；与Relay再次核对来源、完整路由占用及各自责任，Relay准备独立持续接收后，按原首次初始化路径协调启动。不能沿用17:30历史run_id；遇占用或部分初始化未知保留原状态，不删键重试。无需修改OC wire或重做材料；本段不授权登录、结算或报撤。
+**18:08时给OC的启动准备安排（现已由第9节接续，不再执行首次初始化）：** 在私有配置填入本端点、DB0及上述新SourceID候选，口令由用户的私有交付获取，不在回执重发。保持原飞泰账户/gateway/group/epoch候选和TEST作用域，不改东吴状态，不因使用生产API改成prod。Redis升级已复查通过，请核对宿主机可达并使用18:08的新run_id作准备值；与Relay再次核对来源、完整路由占用及各自责任，Relay准备独立持续接收后，按原首次初始化路径协调启动。不能沿用17:30历史run_id；遇占用或部分初始化未知保留原状态，不删键重试。无需修改OC wire或重做材料；本段不授权登录、结算或报撤。
 
 ### 已推进及下一项
 
@@ -203,3 +205,43 @@ OC下一项以**补齐私有TEST Redis配置、目标机离线检查及准备真
 当前生产配置仍为活动配置，未切换。11-23仅连接新TEST Redis做只读检查，并读取原TEST/生产Redis的服务身份作比对；没有探测柜台、写Redis业务键、初始化路由、部署、确认结算或发单。新账户不标记为在线可交易。CFFEX三日验收与生产差距继续独立记账。
 
 Relay验证：期货、API、报撤CLI和worker四包回归及`go vet`通过；另用临时Unix socket PostgreSQL执行配置化账户、市场策略、报撤服务、终端权限和execution回归，`-race`通过。覆盖2/5/3/10/1原手数/原价、账户/会话隔离、重复及未知不重发、5手累计成交2手后的独立撤单发布；回包/行情/运输均为合成数据或替身，不是飞泰实际数量规则。测试服务端只解压在临时目录，临时库已退出，不安装常驻服务或连接生产库。
+
+## 9. 11月23日真实心跳及独立收件
+
+### r2交付与现场变化
+
+收到OC增量说明：r2源码标识`38f5d60`，包摘要`e554ef5ed32ca88fe5f66273f09e3745947c2c10384232a5dc5e74931e4571df`，只修改SourceID/run_id。此为**OC报告的包身份，不是Relay独立验包或实际进程版本证明**；不需要转交含凭据发布包。现有消息可由Relay严格解析，没有新增协议兼容改动。
+
+18:27 Relay再次完整SCAN发现4键：两命令流、epoch、hb。run_id和约定epoch未变；两命令流长度0，两个实际存在的组均为`oc-ctp-1022-600102001`，pending/lag均0。reply/event/dlq尚不存在，不创建占位流或输出消费组。来源配置仍为第8节升级后的值。
+
+18:29/18:30实读心跳：
+
+| 字段 | 实际值 |
+| --- | --- |
+| session / 代次 / TradingDay | `ctpproc-32c0571d6de2c6ebd8a8134e122c084c` / `1` / `20261123` |
+| 模式 | 原`test_broker_assessment`，`authorization_owner=relay`、进程时长0 |
+| 当前状态 | `DEGRADED / recovery_blocked`；`runtime_blocked_reason=callback_action_request_mismatch` |
+| 连接/能力 | Redis就绪；broker、结算、查询、报单、撤单均false，transport recovery未清 |
+| 回调 | journal累计296；pending294，其中deferred4、blocking290，未清空或当作已交付 |
+| 命令 | OC统计commands/query_received/submit_attempts/cancel_attempts均0；Redis两输入流均0；Relay新库命令0 |
+
+这是**可解析但不可执行业务的真实心跳**，不能据持续心跳、TradingDay已取得或包检查通过就宣称登录/交易验收成功。原生UserID/InvestorID目前仍是明确配置值，尚无本轮完整查询验证。首次心跳18:23:14.053为broker_not_ready，18:23:22.605首次出现上述锁存原因；首批留存中没有broker_ready=true。
+
+### Relay已完成
+
+- 按源码`5127614`构建独立收件及操作员CLI到`.runtime/feitai-test/bin/`，未替换生产API/worker或旧东吴程序。为飞泰新建独立本机PG：`relay_ctp_feitai_20261123_test`，目录`.runtime/ctp-feitai-pg-20261123/`、Unix socket端口15435、无TCP监听、UTF8、fsync/synchronous_commit开启。复用既有期货迁移33-41、44-45、47-51、59-63，不改生产/东吴数据库。
+- 显式配置`.runtime/feitai-test/capture.json`使用上述实际会话和固定来源。OC部署标签是`feitai-test-redis-20261123`；Relay内部来源指纹为`ctp-test-source-v1:86d76a9621db6bef9ecb5dbcb6bf6fd16f34863c92758f3353ec61ee2825a996`，两者不混用。
+- 18:31:21启动独立`relay-ctp-worker`，service=`feitai-capture-20261123`，初始PID422790（当前以进程/日志核对）。沿原epoch/命令组只读核验并等待reply/event，**两输出receiver尚未登记、owner为空、cursor=0-0是未开始收件，不是已验收空账本**。未写Redis键，不消费/ACK OC命令，不主动重启或发查询。
+- 18:30:55完成一次有界心跳收件，450条/1,298,894字节，Stream范围`1795429394057-0`至`1795429854200-0`；18:33逐条核对Redis/PG原字节和SHA256一致。hb owner=`ffacccd89e7710fff32bffa95cd864e3da28cc02130a97740e5256adc2f5d2ec`，cursor=`1795429854200-0`。该有界收件器已退出，**不是持续hb服务**；下次按真实owner/cursor续收，不能从0重建。
+- 心跳原文仍为pending审计，不伪造delivered；不是OC命令PEL积压。证据在`.runtime/feitai-test/`的`preflight-20261123T102702.319744037Z.json`、`heartbeat-inspection-20261123T102912.768221085Z.json`和`raw-verification-20261123T103313Z.json`。配置、原文、日志、二进制及数据库均保持Git忽略。
+
+仅回复/本地事件的持续接收进入等待。该worker仍绑定明确会话，不自动把OC重启的新session当作本轮许可；会话变化时核验后继续原流/位点，不清旧原文。飞泰API/终端账户和交易配置尚未启用，本轮没有发布查询、确认结算、报撤或影响东吴持仓。生产API1864722/worker1864658在本轮核验为production/healthy，两账户原权限不变。
+
+### OC下一项与联调条件
+
+1. 提供首次`callback_action_request_mismatch`的原始回调、关联请求身份及相邻审计，确认实际进程版本。无Relay命令不等于不存在OC自身登录/初始化请求；须凭原始证据区分未知本地执行与无关外部回放，当前不能直接定根因。
+2. 若为外部回放误关联，沿已约定职责修正局部关联/隔离，保留原始字段及异常，不让无关回放关闭整条本地链路；真实身份冲突或未知执行不能忽略。不通过删state、清pending、换epoch或重新初始化解决。
+3. Relay已能接收现有模式，无需新大包或再次原则回签。OC修复后报告实际session/代次/TradingDay与新鲜能力；若需重启，先核清现有责任，保留原状态与路由，不能靠重复结算或补单恢复。
+4. 查询恢复后，在明确联调安排下按新身份取得必要事实；结算确认和交易仍由Relay/用户决定。当前阻断不能用试发报单探测，尚未进入2/5/3/10/1场景；Meridian真实DCE与CFFEX生产验收仍分别保留。
+
+本次在线只核验Redis及真实心跳留存，不是完整业务/故障恢复/负载验收。CLI离线回归和飞泰7场景解析、14组隔离PG正逆序复验通过；11项持续收件回归另用临时PG/本地Redis8.0.2，以`-race`复跑全部通过（24.643秒），不向飞泰业务流投合成报文。初次未配置本地Redis而跳过、补配置后缺动态库而失败的测试不算通过，最终补齐本地工具库路径后完成上述复跑。18:35最后检查仍为相同会话/阻断原因，两命令组pending/lag0，Relay未发命令。

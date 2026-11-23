@@ -11,10 +11,10 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 | 对外服务 | `http://relay-trader.quantstage.com`，端口 `9092` |
 | 业务时区 | `Asia/Shanghai`，所有交易日、任务和业务时间按东八区解释 |
 | 当前环境 | `2026-11-19 20:00 Asia/Shanghai` 按用户指令切回生产。`.runtime/active-config.yaml -> config/relay.prod.yaml`；API/独立worker运行，本机及域名production/ok，Redis/数据库正常。保留现有二进制/schema及生产权限，未部署本轮CFFEX源码或补跑任务 |
-| 安全状态 | 生产沿用6830/5768两户启用及原交易权限，其余四户停用不变。今日CTP测试仍暂停，本机TEST持续收件worker已SIGTERM停止，原文/PG/owner/位点保留；宿主机OC未操作。最后核对rb2701多头今仓2手，未重新查询或平仓。恢复测试须用户明确指令，不自动切回 |
+| 安全状态 | 生产沿用6830/5768两户启用及原交易权限，其余四户停用不变。旧东吴TEST收件仍停止，原文/PG/owner/位点及最后rb2701多头2手保留；未操作宿主机OC。11-23仅新增独立飞泰TEST收件等待及心跳审计，OC当前recovery_blocked，未发查询/结算/报撤，不自动切环境或放开交易 |
 | 当前阶段 | P0-P4 完成，P5-P8/P10 持续生产化；N13 绩效重建保留未完成项；CTP TEST已完成CLI经Redis的真实单笔报撤及回报持久收件，普通API/终端报撤与完整业务快照仍未上线 |
 | 最近确认 | `2026-11-18 15:16` 昨日20261117权威行情复算补跑成功，仅当前启用6830/5768；6830已是权威日线、核对无变化，5768仍有previous_economic_nav_gap及ETF范围/清算未核验、未发布净值。今日15:12收盘采集两户成功，今日结算/绩效仍未补跑；387/388保持停用 |
-| 更新时间 | `2026-11-23`文档更新；最后API/worker运行核验为11-21。本轮仅新TEST Redis只读检查及既有Redis服务身份比对；生产活动配置仍指向prod，未切换、改权限或启停服务 |
+| 更新时间 | `2026-11-23 18:33`接续；本轮核验生产API/worker健康，活动配置仍指向prod，未切换、改权限或启停生产。独立飞泰TEST收件worker已启动，详见当前工作；无柜台命令或Redis业务写入 |
 
 `2026-11-19 09:08` 运维CTP显示已修复并部署到TEST API：观察清单改为用户指定的新gateway `300052141` 和实读epoch，旧gateway仅保留历史查询入口，旧receiver/cursor及审计不迁移。兼容OC `historical_state_missing_read_only` 的只读心跳，仍拒绝携带报撤ready的矛盾报文；常驻execution按当前心跳和查询在线计数显示，历史缺失诊断不隐藏。Go futures/API及5项前端回归通过，桌面/移动浏览器检查通过；无OC重启、结算确认、业务查询、报撤或Redis写入。
 
@@ -31,6 +31,8 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 5. 需要追溯旧决策时再阅读 [README 完整历史归档](/home/ti-relay-trader/docs/README_HISTORY_20260826.md:1)。
 
 ## 当前工作
+
+- **11-23 18:33飞泰真实心跳与独立收件**：OC已使用固定`ctp_1022 / 600102001`路由，实际session=`ctpproc-32c0571d6de2c6ebd8a8134e122c084c`、代次1、TradingDay20261123；自18:23:22锁存`callback_action_request_mismatch / recovery_blocked`，查询/报撤全false，尚无本轮命令。新独立库`relay_ctp_feitai_20261123_test`（Unix socket15435）及reply/event worker PID422790已启动等待，两个输出流未产生、不补造owner/健康空账本。450条真实心跳有界收件并核验Redis/PG原文及SHA一致；hb采集已退出，owner/cursor及续接安排见[现场交接](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#9-11月23日真实心跳及独立收件)。请OC直接查首次异常回调/请求关联，不能重新初始化或删状态。生产服务/权限与旧东吴状态均不变；此记录替代下条18:08的空路由准备状态。
 
 - **11-23 18:08飞泰TEST Redis复查通过**：`47.102.49.103:18186/DB0`已为Redis7.0.15，AOF/everysec及noeviction生效，写入/重写正常，原版本与AOF问题解除。新run_id=`b7a136be84772c8de07bd7fdad5ba8f7e6a3ba08`，与原TEST/生产不同，飞泰前缀仍为空；SourceID候选`feitai-test-redis-20261123`。下一项是独立接收配置及双方启动前复核，不能沿用升级前run_id；未建组/写epoch/启用接收或交易，生产配置/权限不变。见[Redis与接收器](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#redis与接收器)。11-22显式TEST账户配置化及OC7组合成样例复验已通过，源码未部署；Meridian真实tick/SSE仍待实测，DCE不抵扣CFFEX验收。
 

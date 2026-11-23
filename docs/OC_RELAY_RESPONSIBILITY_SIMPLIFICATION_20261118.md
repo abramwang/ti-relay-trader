@@ -4,6 +4,8 @@
 
 ## 11月22日飞泰DCE测试安排
 
+**11-23 18:33当前接续：** 飞泰已产生真实心跳，但OC锁存`callback_action_request_mismatch / recovery_blocked`，查询/报撤均关闭；Relay无本轮命令。独立TEST reply/event收件worker已启动等待，450条心跳已持久保存并与Redis逐条核验。请OC直接核对首次异常原始回调/请求关联，保留现有state/epoch，勿再初始化空路由或重复材料回签；具体身份、证据及双方下一项见[现场接续](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#9-11月23日真实心跳及独立收件)。生产服务/权限及东吴旧状态不变，持续心跳不是交易就绪。
+
 11-23 18:08更新：云TEST Redis升级已复查通过，现为7.0.15、AOF/everysec、noeviction，原配置问题解除。请OC按[同一交接第8节Redis安排](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#redis与接收器)准备私有连接参数及新run_id，双方完成独立接收准备和启动前复核后再协调初始化；不需要改wire、做新的兼容平台或重发材料。本轮未启动OC或修改生产。
 
 OC `2fa9f34`脱敏材料4/4摘要及7组合成场景已经Relay独立复验，原文解析、隔离PG正逆序和查询/事件去重通过；没有需OC修改的协议兼容项，不代表真实柜台通过。Relay已接显式市场策略的TEST账户配置化，未部署。最新Redis、接收器、按日结算边界和OC下一项见[统一交接第8节](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#8-oc接线交付后的安排)。不要将包内占位Redis、候选epoch或离线矩阵视为宿主机就绪。下一步是补云宿主机可达TEST配置/准备联调，不重复发材料或扩OC职责。
