@@ -424,3 +424,45 @@ Relay22:27:15独立读取同一session，心跳年龄589ms，仍为原阻断及2
 4. **Relay后续内部工作。** 观测ID/原文冲突分类、诊断检索及积压交接继续推进；当前raw pending只表示Relay未分类，不要求OC补发已确认输出或等待PG回执。Redis保留/容量及长期证据归Relay/运维，不转成OC历史平台。
 
 本轮仅本地材料及隔离测试，active-config仍指向生产；没有部署、迁移业务库、切换环境、改变权限、重启OC、连接柜台或发查询/结算/报撤。真实飞泰握手、宿主机采集、DCE业务矩阵及CFFEX三日日盘仍待各自验收。
+
+## 14. 11月24日r7启动现场核对
+
+用户确认已替换启动r7；交接记录实现`8721871`、打包`c916d97169ef62958a7e5d69b05da2b0b4f5d307`，包SHA256为`5268cb779758b9f286ae7effb4d7e6462073b1c9ae0e19a1aede4ab37c12aeec`，剥离程序SHA256为`7763b220b7532296f3913039befc488ba57feacbecc58a87ed2957c75bc181d6`。这些是用户转交的发布身份，不是Relay独立读取宿主机exe；该版本的SDK、TEST作用域、路由和交付边界不变。交接正文中的“未部署”是打包时状态，本节以用户后续部署确认和以下真实Redis观察接续。
+
+### 实际结果：新会话仍未就绪
+
+北京时间07:37至07:41，Relay只读核验原飞泰来源、完整前缀及组，run_id=`b7a136be84772c8de07bd7fdad5ba8f7e6a3ba08`、epoch=`feitai-test-12a8e30174034e609f08a1781939557c`均未变。Redis为7.0.15/master，AOF/everysec、noeviction，累计evicted_keys/expired_keys均0。两条命令流长度0，既有组pending/lag均0；未初始化、改配置或写Redis。
+
+| 观察 | 实际事实 |
+| --- | --- |
+| 新会话 | `ctpproc-d11a37205b4ace3d9d24760d724b864b`；首次心跳07:37:31.582，随后连接代次1、柜台TradingDay=`20261123`，不改成自然日11月24日 |
+| 初始状态 | `broker_not_ready`、blocking=0；不因进程运行或取得TradingDay宣称完整握手成功 |
+| 首条阻断心跳 | produced_at=`2026-11-24T07:38:31.465+08:00`，entry=`1795477117114-0`；`recovery_blocked / assessment_broker_session_failed` |
+| 07:40:50最新读取 | 心跳年龄466ms；broker/结算/查询/报单/撤单均false，pending30146/deferred26049/blocking4097；新鲜诊断心跳不等于执行就绪 |
+| 本地容量观测 | callbacks36977/100000、SQLite主文件173387776/536870912字节，未满额；4097条blocking不等于4097笔交易，也不能单凭计数认定队列溢出或握手超时 |
+| 心跳间隔 | 已落库的新会话37条连续hb-1至hb-37，produced_at最大间隔27409ms，另有11189/21285/5754ms间隔；这是原消息时刻差，不是Redis传输延迟测量或SDK根因证明 |
+| 输出 | 07:39:03至07:40:33独立DLQ接收窗口一直waiting_stream，新增0条、没有登记owner/cursor；07:41:11复查reply/event/dlq均不存在，不能宣称原文已交付 |
+
+### Relay接收与证据
+
+已按当前源码构建独立`relay-ctp-replies`，仅用于飞泰TEST的DLQ原文接收。90秒窗口正常到期，没有创建输出流/消费组、发布查询占位或向OC发收件回执。既有reply/event常驻接收器继续等待，仍是原登记目标；没有把新会话观测自动变成业务发送许可，也没有替换生产API/worker。
+
+心跳按原owner/cursor显式续收14009条，独立PG累计14459条、41912696字节；终点`1795477150141-0`，owner=`8ec0e83ba2718a7b3b809ca9c75a3d924a9b0820cb2f0627c3ad977c7c16f934`。本次接收是有界运行，已停止；不声称终点之后的新心跳也已续收。全部保持raw pending，不伪造delivered；PG命令、订单、成交、查询批次均0。
+
+其中新会话的37条/107208字节已逐条核对Redis物理entry、PG原文及SHA256完全一致，范围`1795477051690-0`至`1795477150141-0`。其余历史本轮通过既有原文接收路径保存，没有宣称对14009条都另行逐条回读Redis。原始材料仅留Git忽略目录：
+
+- `.runtime/feitai-test/heartbeat-inspection-20261123T234050.156814620Z.json`：最新心跳及输入组原文。
+- `.runtime/feitai-test/preflight-20261123T234111.420828966Z.json`：07:41:11来源、完整SCAN及Redis设置。
+- `.runtime/feitai-test/relay-ctp-capture-20261123T233854.830198786Z.log`：实际续收及停止位点。
+- `.runtime/feitai-test/raw-verification-20261123T234020Z.json`：37条原文/SHA复核、状态变化及心跳间隔。
+- `.runtime/feitai-test/relay-ctp-replies-20261123T233903.479884043Z.log`：90秒DLQ等待及正常到期，未实际收到DLQ。
+
+文件名使用UTC，正文和上述现场时间均为Asia/Shanghai。接收器构建、`go test ./internal/futures ./cmd/relay-ctp-replies -run 'TestDLQ|TestResidentCaptureBounds' -count=1`通过；不把本轮定向测试写成全量回归。
+
+### 当前唯一现场下一项
+
+请OC先给同一会话**首次失败的驱动原因、阶段/SDK请求号、同步返回及可空回调错误**，并核对运行中程序SHA256是否匹配上述r7。无需源码、二进制或新的大材料包；保留现有状态，不反复登录叠加回放，不清pending或再次确认结算。
+
+若实际r7仍被启动回放/状态查询调度阻塞，针对该执行路径定位；原文发送是否尚未获得调度也需用实际发布记录判断。不能把本次失败直接追认为旧r6的handshake_timeout，更不以扩容、等待Relay确认或先完成外部业务关联替代修复。DLQ缺失时Relay没有可回执的原文，不请求OC重投已确认的其他消息。
+
+待真实握手及原文出口恢复后，沿当前绑定和独立接收位点继续实际DLQ比对，再开展已约定的业务测试。本轮生产配置及权限不变，没有登录/结算/查询/报撤操作；用户的部署确认不等于本轮柜台验收通过。

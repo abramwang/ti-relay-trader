@@ -2,6 +2,12 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 11月24日r7现场未通过
+
+用户确认已部署r7，Relay实读新会话`ctpproc-d11a37205b4ace3d9d24760d724b864b`，07:38:31转为`recovery_blocked / assessment_broker_session_failed`；callbacks36977/100000未满、blocking4097，输入命令0。run_id/epoch未变；90秒DLQ等待新增0、07:41复查流仍不存在，不能把仅本地保留当在线交付。
+
+Relay按旧位点补收14009条心跳，新会话37条与Redis原文/摘要完全一致；最大消息时刻间隔27.409秒，但不据此推断SDK根因。**OC下一项是本会话首次驱动失败审计和运行程序SHA256核对，不再是打包或新协议回签。** 保留原状态，不反复登录、不清pending、不重复结算、不继续扩容；已XADD确认的其他消息仍无需Relay回执。生产保持不变，现场结果及必要证据见[交接第14节](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#14-11月24日r7启动现场核对)。
+
 ## 11月24日固定交付复验通过
 
 本机已收到`oc_ctp_dlq_delivery_20261123`及`oc_ctp_handshake_dlq_release_20261123`，两份清单各13项摘要通过；固定源码为`872187121517d32866b02b99e63705f82da671e2`。**握手/回放调度及无父命令回调DLQ发送已交付，不再列为尚未开发。** 原3935字节候选不变，XADD确认即结束投递、无Relay回执的职责不变。

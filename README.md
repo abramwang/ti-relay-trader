@@ -32,6 +32,8 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 ## 当前工作
 
+- **11-24 07:41飞泰r7现场接续**：用户确认r7已部署；实读新session `ctpproc-d11a37205b4ace3d9d24760d724b864b`于07:38:31转为`assessment_broker_session_failed/recovery_blocked`，blocking4097、callbacks36977/100000未满额。run_id/epoch未变、命令0，90秒DLQ窗口新增0且流仍不存在。Relay按原位点补收14009条心跳，其中新会话37条与Redis原文/SHA逐条一致，最大消息时刻间隔27.409秒。已请求OC首错审计及运行程序指纹，不凭计数猜根因、不反复登录扩容。下一项见[现场核对第14节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#14-11月24日r7启动现场核对)；生产/权限不变，无柜台命令。
+
 - **11-24 飞泰握手/DLQ固定交付复验**：已核验本机delivery及fixed-release两套材料各13项摘要，固定源码`8721871`；握手调度和无父命令DLQ发送不再列为待开发。两套8场景/12条脱敏输出已由Relay用隔离Redis/PG独立复验原文、续读、重投及业务隔离。OC报告尚未生成宿主机包或部署，不能据此消除r6阻断；下一项为固定包、用户安排原目录替换及真实握手/DLQ接收窗口，不重做协议回签。见[交接第13节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#13-11月24日固定交付独立复验)。主服务生产/权限未改，无柜台操作；Relay诊断分类/长期保留仍待续。
 
 - **11-23 CTP DLQ原文接线**：已接现有TEST收件程序的`--stream-role dlq`及独立写许可、XREAD/续读/原文位点原子落库；不投影订单/成交或提高ready，不写Redis或向OC确认。OC脱敏候选3935字节及内层1863字节摘要、null和观测身份已核验，可按既有deadletter/adapter.data_quality继续实现。OC握手调度修正仍仅离线、无父命令回调的在线DLQ发送待接，Relay观测冲突分类/长期保留待续，不能把本轮原文pending当OC未交付。生产不变，源码未部署；当前唯一下一项见[交接第12节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#12-握手修正与dlq原文接线)。
