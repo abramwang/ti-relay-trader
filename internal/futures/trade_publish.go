@@ -35,6 +35,10 @@ type TestExecutionPermission struct {
 
 const relayTestExecutionProfile = "relay_test_execution.v1"
 
+// MaxTestTradeApprovalBytes accommodates the base64-encoded original snapshot
+// plus local permission and mapping evidence. OC commands retain their limits.
+const MaxTestTradeApprovalBytes = 512 * 1024
+
 func (a TestTradeApproval) relayExecution() bool {
 	return a.PermissionProfile == relayTestExecutionProfile
 }
@@ -59,10 +63,7 @@ type TestTradeMarket struct {
 
 func DecodeTestTradeApproval(raw []byte) (TestTradeApproval, error) {
 	var a TestTradeApproval
-	// A bounded 32KiB original Meridian body is base64 encoded inside this
-	// local evidence object. Keep the envelope bounded without rejecting an
-	// otherwise valid snapshot solely because of encoding expansion.
-	if len(raw) > 65536 {
+	if len(raw) > MaxTestTradeApprovalBytes {
 		return a, ErrStreamIdentity
 	}
 	if _, err := parseReply(raw); err != nil {

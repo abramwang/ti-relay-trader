@@ -9,6 +9,9 @@ import (
 	"net/url"
 )
 
+// Includes source-wide diagnostic metadata without dropping original bytes.
+const maxFuturesPriceSnapshotBytes = 256 * 1024
+
 // Keep the original decimal JSON bytes for execution preparation. Existing
 // display proxies retain their interface and do not share this bounded path.
 func (c *MeridianClient) FuturesPriceCatalog(ctx context.Context, securityID string) ([]byte, error) {
@@ -16,7 +19,7 @@ func (c *MeridianClient) FuturesPriceCatalog(ctx context.Context, securityID str
 }
 
 func (c *MeridianClient) FuturesPriceSnapshot(ctx context.Context, securityID string) ([]byte, error) {
-	return c.futuresPriceJSON(ctx, futuresSnapshotsPath, url.Values{"security_id": {securityID}}, 32768)
+	return c.futuresPriceJSON(ctx, futuresSnapshotsPath, url.Values{"security_id": {securityID}}, maxFuturesPriceSnapshotBytes)
 }
 
 func (c *MeridianClient) futuresPriceJSON(ctx context.Context, path string, query url.Values, limit int64) ([]byte, error) {

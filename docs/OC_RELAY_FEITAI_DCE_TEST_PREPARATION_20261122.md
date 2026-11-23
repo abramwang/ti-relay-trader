@@ -65,7 +65,17 @@ OC command group candidate: oc-ctp-1022-600102001
 
 ### 当前核对
 
-11-22 08:51（Asia/Shanghai）只读核对正式 Meridian API：
+**11-23交付更新：** 用户更正后的依据是[Meridian大商所行情与合约数据交付](https://meridian-data.quantstage.com/docs?path=docs/20261123Relay大商所行情与合约数据交付.md)，不是Chronos账户基线评审。Meridian服务0.1.213、SDK0.1.67；Relay读取同机交付原文，并运行其`--verify`只读校验：250份目录/快照/逐合约质量、26品种，成员摘要、大小和JSON/Parquet往返通过。ZIP SHA256为`75f7ad6b5cd70d1fa183098189cfd3c509cf802139527e84bfdfa1466a069205`，包ID为`72c6a03fbf9ed9929b2abc7b0a72277b6e4ca8427ed0decce9f29295105f2eda`。原包留在Meridian的`data/processed/futures/dce_relay_handoff/20261123/`，不改原文或把它投到业务流。
+
+- 当前目录可用于标准/原生代码映射；`M2701.DCE -> m2701`、`I2701.DCE -> i2701`、`L2701F.DCE -> l2701F`均核对，F后缀不得删除。目录与采集时的发布身份分别保留，不假称原子快照。
+- 冻结样本全部`live_usable=false`，243个有有效一档双边盘口，7个不足，22个累计成交量为0。没有DCE分钟/正式日线，也不证明账户权限、保证金或飞泰支持合约。
+- 本轮盘后默认快照HTTP503/source_unavailable、采集停止；显式`allow_stale=true`仅用于诊断，没有进入下单路径。新鲜HTTP/SSE和断线恢复待下一交易日独立验证；不增加夜盘验收前置。
+- 单个M2701快照响应实测180,363字节，包含250项全源隔离历史，超过旧Relay32KiB上限。Relay现将HTTP及定价原文上限统一为256KiB、CLI/本地审批证据上限为512KiB，完整保留原字节、摘要和Base64落库；命令/登记证据原限额、OC wire及交易权限不变。仅源码适配，未替换运行服务或部署交易入口。
+- 新增`selected_quarantine_count`存在时必须为整数0；正数、负数、null或错类型拒绝。旧响应未提供该字段时沿既有检查；历史`quarantined_snapshot_count`不单独阻断已恢复的目标，但停止、陈旧、错会话/交易日、无效盘口等仍拒绝。恢复诊断不能把旧价格变成实时价格。
+
+本轮回归覆盖大诊断报文、HTTP定长/分块边界、CLI及审批编码容量、隔离计数、原码F后缀、原文/摘要保留、PG落库及同命令重复/未知不重发。使用合成行情和隔离数据库，不冒称真实行情或柜台成交验收；飞泰OC的`callback_action_request_mismatch`仍是独立问题，需其处理，价格适配不能解除该阻断，也无需OC新增行情功能。
+
+以下保留11-22 08:51（Asia/Shanghai）的历史只读核对：
 
 | 证据 | 结果及边界 |
 | --- | --- |
@@ -77,9 +87,9 @@ OC command group candidate: oc-ctp-1022-600102001
 
 目录源的`reference_trade_date=20261123`是官方参数参考日，不是11-22已经收到11-23的实时行情。全局`live_capability_published`也不替代DCE逐市场订阅、首包及数据质量事实。DCE分钟/官方日线尚属后续独立阶段，不作为本轮报撤定价前置。
 
-### 下一个交易日
+### 下一次日盘验收
 
-Meridian现有安排是11-23 08:30刷新目录、08:50受管启动；这是其任务计划，不是Relay新建定时任务或提前承诺成功。开市后由Relay核对目录与真实原生代码、当前连接的订阅ACK、目标活跃合约首包、ActionDay/TradingDay、盘口与接收时刻，再检查HTTP快照和SSE的一致性、持续更新及中断/陈旧提示。SSE连接成功、注释心跳或`ready`事件本身不算收到行情。
+11-23交付已更新目录/真实冻结首包范围；下一次日盘仍需核对新的受管会话和TradingDay，不能将冻结包续用为实时。Meridian现有日盘任务安排为08:30刷新目录、08:50受管启动；这是其任务计划，不是Relay新建定时任务或提前承诺成功。开市后由Relay核对目录与真实原生代码、当前连接的订阅ACK、目标活跃合约首包、ActionDay/TradingDay、盘口与接收时刻，再检查HTTP快照和SSE的一致性、持续更新及中断/陈旧提示。SSE连接成功、注释心跳或`ready`事件本身不算收到行情。
 
 无首包时先区分未订阅、上游错误与合约不活跃，不把全目录250行等同250个实时首包。真实验收不通过时保留具体缺项并由Relay协调Meridian；不把它转成OC的行情任务，不扩展本期夜盘范围。
 

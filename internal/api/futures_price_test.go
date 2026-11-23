@@ -19,7 +19,7 @@ import (
 )
 
 func TestFuturesPricePreview(t *testing.T) {
-	for _, scenario := range []string{"test", "production", "dce", "bad_query", "duplicate_selector", "bad_date", "bad_encoding", "raw_quote_injection", "source_override", "post", "catalog_unavailable", "catalog_invalid", "snapshot_html", "stale", "duplicate_contract"} {
+	for _, scenario := range []string{"test", "production", "dce", "dce_large", "dce_quarantined", "bad_query", "duplicate_selector", "bad_date", "bad_encoding", "raw_quote_injection", "source_override", "post", "catalog_unavailable", "catalog_invalid", "snapshot_html", "stale", "duplicate_contract"} {
 		t.Run(scenario, func(t *testing.T) {
 			catalog, err := os.ReadFile("../../testdata/fixtures/meridian_futures_catalog.synthetic.json")
 			if err != nil {
@@ -35,7 +35,7 @@ func TestFuturesPricePreview(t *testing.T) {
 			}
 			row := payload["data"].([]any)[0].(map[string]any)
 			security := "RB2701.SHFE"
-			if scenario == "dce" {
+			if strings.HasPrefix(scenario, "dce") {
 				security = "L2612F.DCE"
 				row["security_id"], row["source_instrument_id"], row["exchange_id"] = security, "l2612F", "DCE"
 				var c map[string]any
@@ -56,6 +56,14 @@ func TestFuturesPricePreview(t *testing.T) {
 			if scenario == "duplicate_contract" {
 				payload["data"] = []any{row, row}
 				payload["meta"].(map[string]any)["count"] = 2
+			}
+			if scenario == "dce_large" || scenario == "dce_quarantined" {
+				meta := payload["meta"].(map[string]any)
+				meta["quarantined_snapshot_count"], meta["recovered_bootstrap_count"], meta["selected_quarantine_count"] = 250, 250, 0
+				meta["diagnostic_test_padding"] = strings.Repeat("x", 180*1024)
+				if scenario == "dce_quarantined" {
+					meta["selected_quarantine_count"] = 1
+				}
 			}
 			raw, _ = json.MarshalIndent(payload, "", "  ")
 			var requests []string
@@ -119,7 +127,7 @@ func TestFuturesPricePreview(t *testing.T) {
 			if rec.Header().Get("Cache-Control") != "no-store" {
 				t.Fatal("preview cacheable")
 			}
-			if scenario != "test" && scenario != "production" && scenario != "dce" {
+			if !oneOfPriceScenario(scenario, "test", "production", "dce", "dce_large") {
 				want := 503
 				if scenario == "post" {
 					want = 405
@@ -153,6 +161,10 @@ func TestFuturesPricePreview(t *testing.T) {
 			}
 			if string(envelope.Data.Preparation.Market.MeridianSnapshot) != string(raw) {
 				t.Fatal("snapshot original bytes changed")
+			}
+			snapshotHash := sha256.Sum256(raw)
+			if envelope.Data.Preparation.BodySHA256 != hex.EncodeToString(snapshotHash[:]) {
+				t.Fatal("snapshot original hash changed")
 			}
 			hash := sha256.Sum256(catalog)
 			if envelope.Data.CatalogSHA != hex.EncodeToString(hash[:]) || strings.Join(requests, ",") != "/v1/futures/instruments,/v1/futures/snapshots" {

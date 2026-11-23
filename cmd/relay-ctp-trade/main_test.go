@@ -44,6 +44,7 @@ func TestMeridianPriceCLIIsOffline(t *testing.T) {
 	row["exchange_timestamp"] = now.Add(-100 * time.Millisecond).Format(time.RFC3339Nano)
 	row["received_at"] = now.Format(time.RFC3339Nano)
 	raw, _ = json.Marshal(payload)
+	raw = append(raw, bytes.Repeat([]byte(" "), futures.MaxMeridianSnapshotBytes-len(raw))...)
 	dir := t.TempDir()
 	snapshot := filepath.Join(dir, "snapshot.json")
 	mapping := filepath.Join(dir, "mapping.json")
@@ -70,6 +71,64 @@ func TestMeridianPriceCLIIsOffline(t *testing.T) {
 		var result map[string]any
 		if json.Unmarshal(out.Bytes(), &result) != nil || result["mode"] != "check_meridian_price_no_connections" || result["business_authorized"] != false || result["command_published"] != false {
 			t.Fatal(out.String())
+		}
+		var response struct {
+			Preparation futures.MeridianPricePreparation `json:"preparation"`
+		}
+		if json.Unmarshal(out.Bytes(), &response) != nil || !bytes.Equal(response.Preparation.Market.MeridianSnapshot, raw) {
+			t.Fatal("CLI changed bounded snapshot original")
+		}
+	}
+	if err := os.WriteFile(snapshot, append(raw, ' '), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	if err := run(context.Background(), clean, func(string) string { t.Fatal("oversized preparation accessed credentials"); return "" }, &out, &diagnostics); err == nil || out.Len() != 0 {
+		t.Fatal("CLI accepted oversized snapshot", err)
+	}
+}
+
+func TestMeridianPriceCLIApprovalCapacity(t *testing.T) {
+	args := preparationArgs(t)
+	var approvalPath string
+	for i, arg := range args {
+		if arg == "--approval-file" {
+			approvalPath = args[i+1]
+		}
+	}
+	raw, err := os.ReadFile(approvalPath)
+	var approval futures.TestTradeApproval
+	if err != nil || json.Unmarshal(raw, &approval) != nil {
+		t.Fatal("invalid test approval", err)
+	}
+	snapshot, err := os.ReadFile("../../testdata/fixtures/meridian_futures_price.synthetic.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot = append(snapshot, bytes.Repeat([]byte(" "), futures.MaxMeridianSnapshotBytes-len(snapshot))...)
+	// Use the synthetic source clock; no network or current market is involved.
+	now, _ := time.Parse(time.RFC3339Nano, "2026-11-16T21:18:47.700+08:00")
+	binding := futures.CatalogBinding{SecurityID: "RB2701.SHFE", SourceInstrumentID: "rb2701", ExchangeID: "SHFE", PublicationSnapshotID: "synthetic-version", LogicalTableChecksum: "synthetic-checksum"}
+	prepared, err := futures.PrepareMeridianPrice(snapshot, binding, "1", "20261117", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval.Market = &prepared.Market
+	approval.PermissionProfile = "relay_test_execution.v1"
+	approval.ExecutionPermission = &futures.TestExecutionPermission{Submit: true}
+	raw, err = json.Marshal(approval)
+	if err != nil || len(raw) <= 65536 || len(raw) > futures.MaxTestTradeApprovalBytes {
+		t.Fatal("invalid large approval fixture", len(raw), err)
+	}
+	for _, excess := range []int{0, 1} {
+		body := append(bytes.Clone(raw), bytes.Repeat([]byte(" "), futures.MaxTestTradeApprovalBytes+excess-len(raw))...)
+		if err := os.WriteFile(approvalPath, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out, diagnostics bytes.Buffer
+		err := run(context.Background(), args, func(string) string { t.Fatal("offline approval accessed credentials"); return "" }, &out, &diagnostics)
+		if excess == 0 && err != nil || excess == 1 && (err == nil || out.Len() != 0) {
+			t.Fatal("CLI approval envelope bound", excess, err)
 		}
 	}
 }

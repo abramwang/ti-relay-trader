@@ -125,7 +125,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, out, di
 		if d.Decode(&mapping) != nil || d.Decode(new(any)) != io.EOF {
 			return errors.New("invalid Meridian catalog mapping")
 		}
-		snapshot, err := readBounded(*meridianSnapshot, 32768)
+		snapshot, err := readBounded(*meridianSnapshot, futures.MaxMeridianSnapshotBytes)
 		if err != nil {
 			return err
 		}
@@ -139,7 +139,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, out, di
 	if err != nil {
 		return err
 	}
-	b, err = readBounded(*approvalFile, 65536)
+	b, err = readBounded(*approvalFile, futures.MaxTestTradeApprovalBytes)
 	if err != nil {
 		return err
 	}

@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/futures"
 )
 
 func TestFuturesDCECatalogDoesNotEnableUnavailableQuotes(t *testing.T) {
@@ -98,7 +100,7 @@ func TestFuturesPriceOriginalBody(t *testing.T) {
 				}
 				if scenario == "too_large" {
 					w.(http.Flusher).Flush()
-					io.WriteString(w, strings.Repeat(" ", 32769))
+					io.WriteString(w, strings.Repeat(" ", maxFuturesPriceSnapshotBytes+1))
 					return
 				}
 				io.WriteString(w, body)
@@ -130,5 +132,51 @@ func TestFuturesPriceOriginalBody(t *testing.T) {
 				t.Fatal("redirect/retry occurred", calls)
 			}
 		})
+	}
+}
+
+func TestFuturesPriceBodyLimits(t *testing.T) {
+	if maxFuturesPriceSnapshotBytes != futures.MaxMeridianSnapshotBytes {
+		t.Fatal("HTTP and admission snapshot bounds differ")
+	}
+	for _, catalog := range []bool{false, true} {
+		for _, chunked := range []bool{false, true} {
+			for _, excess := range []int{0, 1} {
+				name := "catalog=" + strconv.FormatBool(catalog) + "/chunked=" + strconv.FormatBool(chunked) + "/excess=" + strconv.Itoa(excess)
+				t.Run(name, func(t *testing.T) {
+					limit := maxFuturesPriceSnapshotBytes
+					if catalog {
+						limit = 65536
+					}
+					body := "{}" + strings.Repeat(" ", limit+excess-2)
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						if chunked {
+							w.(http.Flusher).Flush()
+						} else {
+							w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+						}
+						io.WriteString(w, body)
+					}))
+					defer server.Close()
+					client, err := NewMeridianClient(config.MarketConfig{BaseURL: server.URL, TimeoutSeconds: 1})
+					if err != nil {
+						t.Fatal(err)
+					}
+					fetch := client.FuturesPriceSnapshot
+					if catalog {
+						fetch = client.FuturesPriceCatalog
+					}
+					raw, err := fetch(context.Background(), "L2701F.DCE")
+					if excess == 0 {
+						if err != nil || string(raw) != body {
+							t.Fatal("bounded original body changed", len(raw), err)
+						}
+					} else if err == nil || len(raw) != 0 {
+						t.Fatal("oversized response accepted", len(raw), err)
+					}
+				})
+			}
+		}
 	}
 }

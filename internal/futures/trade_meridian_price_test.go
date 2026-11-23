@@ -3,6 +3,7 @@ package futures
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -21,6 +22,67 @@ func meridianPriceFixture(t *testing.T, now time.Time) ([]byte, CatalogBinding) 
 		r["received_at"] = now.Add(-50 * time.Millisecond).Format(time.RFC3339Nano)
 	})
 	return raw, CatalogBinding{"RB2701.SHFE", "rb2701", "SHFE", "synthetic-version", "synthetic-checksum"}
+}
+
+func meridianPriceDiagnostics(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	return editBody(t, raw, func(m map[string]any) {
+		items := make([]any, 250)
+		for i := range items {
+			items[i] = map[string]any{
+				"security_id": fmt.Sprintf("SYNTHETIC%d.DCE", i), "exchange_id": "DCE", "product_id": "SYNTHETIC",
+				"count": 1, "journal_line": i + 1, "source_sequence": i + 1,
+				"received_at": "2026-11-17T08:50:00+08:00", "reason": "synthetic preopen future timestamp",
+				"source_line_sha256": strings.Repeat("a", 64), "scope": "dce_initial_preopen_future_timestamp.v1",
+				"trading_day": "20261117", "source_action_day": "20261117", "source_update_time": "22:59:59",
+				"live_recovery": map[string]any{
+					"received_at": "2026-11-17T09:00:00.100+08:00", "exchange_timestamp": "2026-11-17T09:00:00+08:00",
+					"source_sequence": i + 251, "content_hash": strings.Repeat("b", 64), "policy": "dce_initial_preopen_future_timestamp.v1",
+				},
+			}
+		}
+		meta := m["meta"].(map[string]any)
+		meta["quarantined_securities"], meta["quarantined_snapshot_count"] = items, 250
+		meta["recovered_bootstrap_count"], meta["active_quarantine_count"], meta["selected_quarantine_count"] = 250, 0, 0
+	})
+}
+
+func TestMeridianPriceDCERecoveredDiagnostics(t *testing.T) {
+	now, _ := time.Parse(time.RFC3339, "2026-11-17T13:40:00+08:00")
+	raw, binding := meridianPriceFixture(t, now)
+	binding.SecurityID, binding.SourceInstrumentID, binding.ExchangeID = "L2701F.DCE", "l2701F", "DCE"
+	raw = editBody(t, raw, func(m map[string]any) {
+		r := m["data"].([]any)[0].(map[string]any)
+		r["security_id"], r["source_instrument_id"], r["exchange_id"] = binding.SecurityID, binding.SourceInstrumentID, binding.ExchangeID
+	})
+	raw = meridianPriceDiagnostics(t, raw)
+	if len(raw) <= 128*1024 || len(raw) > MaxMeridianSnapshotBytes {
+		t.Fatal("fixture does not exercise large source diagnostics", len(raw))
+	}
+	prepared, err := PrepareMeridianPrice(raw, binding, "1", "20261117", now)
+	if err != nil || prepared.BusinessAuthorized || prepared.BodySHA256 != commandDigest(raw) || string(prepared.Market.MeridianSnapshot) != string(raw) {
+		t.Fatal("recovered selection/original evidence lost", err)
+	}
+	for _, value := range []any{1, -1, nil, "0", 0.5, true, []any{}, json.Number("1e100")} {
+		changed := editBody(t, raw, func(m map[string]any) { m["meta"].(map[string]any)["selected_quarantine_count"] = value })
+		if _, err := PrepareMeridianPrice(changed, binding, "1", "20261117", now); err == nil {
+			t.Fatalf("quarantined/invalid selection count accepted: %v", value)
+		}
+	}
+	for _, field := range []string{"process_running", "stale_data"} {
+		changed := editBody(t, raw, func(m map[string]any) { m["meta"].(map[string]any)[field] = field == "stale_data" })
+		if _, err := PrepareMeridianPrice(changed, binding, "1", "20261117", now); err == nil {
+			t.Fatal("recovery metadata bypassed source availability", field)
+		}
+	}
+	if _, err := PrepareMeridianPrice(raw, binding, "1", "20261117", now.Add(5*time.Second)); err == nil {
+		t.Fatal("historical recovery made stale selected row usable")
+	}
+	wrong := binding
+	wrong.SourceInstrumentID = "l2701"
+	if _, err := PrepareMeridianPrice(raw, wrong, "1", "20261117", now); err == nil {
+		t.Fatal("native F suffix lost")
+	}
 }
 
 func TestMeridianPricePreparation(t *testing.T) {
@@ -56,7 +118,7 @@ func TestMeridianPriceApprovalEnvelopeCapacity(t *testing.T) {
 	now := time.Now()
 	v, e, target, a, _ := executionTradeFixture(t, now)
 	raw, binding := meridianPriceFixture(t, now)
-	raw = append(raw, []byte(strings.Repeat(" ", maxMeridianPriceBody-len(raw)))...)
+	raw = append(raw, []byte(strings.Repeat(" ", MaxMeridianSnapshotBytes-len(raw)))...)
 	prepared, err := PrepareMeridianPrice(raw, binding, "1", target.TradeDate, now)
 	if err != nil {
 		t.Fatal(err)
@@ -71,14 +133,14 @@ func TestMeridianPriceApprovalEnvelopeCapacity(t *testing.T) {
 		t.Fatal("valid bounded quote rejected by outer approval", err)
 	}
 	encoded, _ := json.Marshal(a)
-	if len(encoded) <= 8192 || len(encoded) > 65536 {
+	if len(encoded) <= 65536 || len(encoded) > MaxTestTradeApprovalBytes {
 		t.Fatal("fixture did not exercise base64 expansion", len(encoded))
 	}
 	decoded, err := DecodeTestTradeApproval(encoded)
 	if err != nil || string(decoded.Market.MeridianSnapshot) != string(raw) {
 		t.Fatal("original snapshot changed", err)
 	}
-	if _, err := DecodeTestTradeApproval(append(encoded, []byte(strings.Repeat(" ", 65537-len(encoded)))...)); err == nil {
+	if _, err := DecodeTestTradeApproval(append(encoded, []byte(strings.Repeat(" ", MaxTestTradeApprovalBytes+1-len(encoded)))...)); err == nil {
 		t.Fatal("unbounded approval accepted")
 	}
 	if _, err := PrepareMeridianPrice(append(raw, ' '), binding, "1", target.TradeDate, now); err == nil {
@@ -131,7 +193,7 @@ func TestMeridianPriceRejectsInvalidEvidence(t *testing.T) {
 			t.Fatal(p, err)
 		}
 	}
-	for _, invalid := range [][]byte{append(raw, raw...), []byte(`{"data":[],"data":[],"meta":{}}`), []byte(strings.Repeat(" ", maxMeridianPriceBody+1))} {
+	for _, invalid := range [][]byte{append(raw, raw...), []byte(`{"data":[],"data":[],"meta":{}}`), []byte(strings.Repeat(" ", MaxMeridianSnapshotBytes+1))} {
 		if _, err := PrepareMeridianPrice(invalid, b, "1", "20261117", now); err == nil {
 			t.Fatal("malformed body accepted")
 		}
@@ -225,6 +287,7 @@ func TestMeridianPriceDurablePublication(t *testing.T) {
 		db, store, ctx := assessmentDB(t)
 		v, e, target, a, _ := executionTradeFixture(t, time.Now())
 		raw, b := meridianPriceFixture(t, time.Now())
+		raw = meridianPriceDiagnostics(t, raw)
 		p, err := PrepareMeridianPrice(raw, b, "1", target.TradeDate, time.Now())
 		if err != nil {
 			t.Fatal(err)

@@ -11,7 +11,10 @@ import (
 )
 
 const meridianPriceSource = "meridian_futures_snapshot.v1"
-const maxMeridianPriceBody = 32768
+
+// MaxMeridianSnapshotBytes includes source-wide diagnostics in a selected quote.
+// The original body is retained intact; this is not a command wire limit.
+const MaxMeridianSnapshotBytes = 256 * 1024
 
 type MeridianPricePreparation struct {
 	Market             TestTradeMarket `json:"market"`
@@ -38,7 +41,7 @@ func meridianPriceMarket(raw []byte, mapping CatalogBinding, tick Price, tradeDa
 	bad := func() (TestTradeMarket, error) {
 		return TestTradeMarket{}, priceAdmissionError("invalid_meridian_snapshot")
 	}
-	if len(raw) == 0 || len(raw) > maxMeridianPriceBody || !validDay(tradeDate) || !validCatalogIdentity(mapping) || !validID(mapping.PublicationSnapshotID) || !validID(mapping.LogicalTableChecksum) {
+	if len(raw) == 0 || len(raw) > MaxMeridianSnapshotBytes || !validDay(tradeDate) || !validCatalogIdentity(mapping) || !validID(mapping.PublicationSnapshotID) || !validID(mapping.LogicalTableChecksum) {
 		return bad()
 	}
 	if _, ok := checkedPositivePrice(tick); !ok {
@@ -55,6 +58,14 @@ func meridianPriceMarket(raw []byte, mapping CatalogBinding, tick Price, tradeDa
 	}
 	if textField(meta, "schema_version") != "futures_market_snapshot.v1" || textField(meta, "cache_status") != "ready" || textField(meta, "data_scope") != "realtime" || !literal(meta["process_running"], "true") || !literal(meta["stale_data"], "false") || textField(meta, "trade_date") != tradeDate || !validID(textField(meta, "session_id")) {
 		return bad()
+	}
+	// Older responses omit this field. Historical source-wide quarantines can
+	// remain after recovery; only the current selection's count gates the quote.
+	if selected, present := meta["selected_quarantine_count"]; present {
+		var count int
+		if literal(selected, "null") || json.Unmarshal(selected, &count) != nil || count != 0 {
+			return bad()
+		}
 	}
 	var count int
 	if json.Unmarshal(meta["count"], &count) != nil || count != len(rows) {
