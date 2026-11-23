@@ -1,0 +1,63 @@
+{
+  "version": "oc.ctp.handshake-dlq.fixed-release.v1",
+  "source_commit": "872187121517d32866b02b99e63705f82da671e2",
+  "source_tree": "733c7ee997c316619d1876ce2916957df9036722",
+  "source_dirty": false,
+  "implemented": [
+    "bounded native callback drain and incremental external replay classification",
+    "settlement status query scheduling after known ingress backpressure clears",
+    "pre-close handshake failure state and request diagnostics",
+    "callback-owned durable raw deadletter outbox without an invented parent command",
+    "same message_id/body replay on unknown publication; no SDK replay",
+    "XADD entry ID persisted as publication completion, without Relay receipt"
+  ],
+  "wire": {
+    "protocol": "relay.stream.v1",
+    "stream_suffix": "dlq",
+    "redis_fields": ["body"],
+    "message_type": "deadletter",
+    "action": "adapter.data_quality",
+    "approved_candidate_unchanged": true,
+    "candidate_bytes": 3935,
+    "candidate_sha256": "e81ef892aa92ccdfde6ddaaf53249835cc3369579286b4d9b26689cc5f414b58",
+    "inner_bytes": 1863,
+    "inner_sha256": "65062b15fd013330017fe2e98814f10d8bdf9baf9694ddcc6f55efc414560aa2"
+  },
+  "build": {
+    "main_binary": "/tmp/oc-ctp-host-build/oc_trader_commander_ctp",
+    "main_binary_sha256": "87872d2a582ed811c9aaed3b25e620877e81da751d97fb441bf49776f7782a94",
+    "sdk": "v6.7.13_20260225 14:16:30.12079",
+    "sdk_changed": false,
+    "sdk_preflight": "sdk-preflight-verified.log",
+    "preflight_configuration_is_synthetic": true,
+    "host_package_generated": false
+  },
+  "verification": {
+    "normal_ctest_passed": 16,
+    "normal_ctest_seconds": 252.98,
+    "normal_log": "ctest-release.log",
+    "non_pie_asan_ubsan_passed": 2,
+    "sanitizer_seconds": 16.08,
+    "sanitizer_log": "asan-release.log",
+    "isolated_redis_cases": 4,
+    "isolated_redis_version": "7.2.14",
+    "isolated_redis_report": "isolated-redis/redis-cases.json",
+    "private_unix_socket_only": true,
+    "real_broker_calls": 0,
+    "business_redis_accessed": false,
+    "all_project_tests_rerun": false
+  },
+  "deployment": {
+    "deployed": false,
+    "remote_checked": false,
+    "remote_last_user_reported_commit": "6ed385ef9c67a0095bc5d9f2418f5f2f0d620a8e",
+    "route_epoch_or_state_changed": false,
+    "history_deleted": false,
+    "new_settlement_or_trades": false
+  },
+  "remaining": [
+    "authorized replacement on the existing whitelist host with current config/state preserved",
+    "real Feitai login replay and handshake verification",
+    "same-route actual DLQ key/entry/body/SHA comparison with Relay continuous receipt"
+  ]
+}

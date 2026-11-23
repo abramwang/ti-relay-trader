@@ -2,6 +2,16 @@
 
 当前测试覆盖 Go 核心模块、Python SDK、交易日任务、临时 PostgreSQL migration/repository、9092 页面/API 轻量冒烟和关键运维页面 Playwright 交互。
 
+## 期货DLQ交付独立复验
+
+`dlq_delivery_review*_test.go`读取两套OC脱敏报告的原字节，分别对应提交前工作区验证和8721871固定版复跑。各4场景覆盖JSON/SQLite在发布后未保存确认、确认保存后的窗口，共12条运输记录。校验报告/body/内层摘要、字节长度、观测身份、null、实际物理键及递增entry；发布未知后的两条body完全相同，确认后只有一条。不从这些离线记录推断宿主机已部署或真实SDK执行，OC的SDK调用0属于其报告。
+
+Relay自己的临时Redis/PG按每组原key/ID/body执行实际接收，保存第一条后换reader续收、再空读；对比每条PG原文和SHA，重复运输不删、已收entry不重入，旧owner拒绝；无业务投影、就绪提升、OC命令消费/ACK或输出消费组。四组分别是虚构账户001至004，不按全局message_id合并。夹具范围详见`testdata/fixtures/CTP_DLQ_DELIVERY_20261123.md`，严禁向业务Stream投样例。
+
+沿用下节临时PG/Redis命令，`-run 'TestDLQ|TestResidentCapture' -timeout 5m`；11-24专项race最终通过（10.217秒），包括8组新增实际收件和原有回滚/续读故障保护。首跑新增测试误把四个账户都限定为第一组，修正测试范围后通过，没有修改OC原文或放宽运行准入。统一`scripts/test-ctp-offline.sh`本地Redis分组已加入DLQ；本轮未执行该脚本的全部长测，未连接共享Redis或柜台。
+
+本轮`go test ./...`、`go vet ./...`及脚本`bash -n`通过；全量Go未配置业务DSN，PG/Redis集成由上述隔离脚本独立运行，不把默认跳过的集成项记为线上通过。
+
 ## 期货DLQ原文收件
 
 `dlq_candidate_test.go`核对用户转交的OC虚构路由候选：完整3935字节SHA256与OC报告一致，内部排序紧凑JSON为1863字节，观测三元组身份、32个命名SDK成员hex宽度、81字节原错误及11个未知null字段保留。夹具来自脱敏候选，不是在线回包、SDK结构体padding或服务器JSONL原行；不得投业务Stream。

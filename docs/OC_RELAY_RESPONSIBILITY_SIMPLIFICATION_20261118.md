@@ -2,6 +2,14 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 11月24日固定交付复验通过
+
+本机已收到`oc_ctp_dlq_delivery_20261123`及`oc_ctp_handshake_dlq_release_20261123`，两份清单各13项摘要通过；固定源码为`872187121517d32866b02b99e63705f82da671e2`。**握手/回放调度及无父命令回调DLQ发送已交付，不再列为尚未开发。** 原3935字节候选不变，XADD确认即结束投递、无Relay回执的职责不变。
+
+Relay使用两套脱敏输出独立完成8场景/12条原文的隔离Redis/PG收件、续读及业务隔离回归。不把对方测试日志当Relay重跑OC源码，也不把离线通过当真实握手恢复。固定材料注明`host_package_generated=false / deployed=false`，最后用户报告的远端r6仍为6ed385e；本轮未操作宿主机。
+
+**OC下一项只需用该固定版本生成宿主机替换包，交由用户安排原目录替换，并回传实际部署提交及新会话状态。** 保留config/state/flow/epoch/结算记录，不初始化新路由、不重新确认结算，不新增接口或大材料包。Relay另行衔接独立TEST的DLQ接收并核对真实key/entry/body/SHA；原文分类和积压消化继续归Relay，不反向要求OC等待落库。具体结果及下一窗口顺序见[交接第13节](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#13-11月24日固定交付独立复验)。
+
 ## 11月23日原文出口已对齐
 
 收到OC握手/回放调度修正说明及单条脱敏DLQ候选。**接受既有`:dlq`、单一`body`、`message_type=deadletter`、`action=adapter.data_quality`，不新增收件回执。** 候选3935字节及完整摘要、内部1863字节摘要、观测身份、32个命名成员hex宽度和未知关联null均已由Relay离线复验；这是脱敏样例，不是实际柜台新输出。

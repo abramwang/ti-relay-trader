@@ -39,8 +39,12 @@ func TestResidentCaptureBounds(t *testing.T) {
 
 func residentFixture(t *testing.T) (context.Context, *TestStreamSource, *StreamStore, *TestQueryPublisher, ResidentCaptureOptions) {
 	t.Helper()
+	return residentFixtureForSource(t, sourceFixture())
+}
+
+func residentFixtureForSource(t *testing.T, config TestSourceConfig) (context.Context, *TestStreamSource, *StreamStore, *TestQueryPublisher, ResidentCaptureOptions) {
+	t.Helper()
 	db, _, ctx := queryTestDB(t)
-	config := sourceFixture()
 	r := newLocalStorageRedis(t)
 	config.RedisURL = "unix://" + r.socket
 	source, err := NewTestStreamSource(config)
