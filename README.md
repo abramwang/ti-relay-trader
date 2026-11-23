@@ -10,11 +10,11 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 | 工作目录 | `/home/ti-relay-trader` |
 | 对外服务 | `http://relay-trader.quantstage.com`，端口 `9092` |
 | 业务时区 | `Asia/Shanghai`，所有交易日、任务和业务时间按东八区解释 |
-| 当前环境 | `2026-11-23 18:56 Asia/Shanghai` 按用户指令切到TEST，`.runtime/active-config.yaml -> config/relay.local.yaml`；目标库迁移检查完成，生产API/worker停止，TEST API使用内嵌同步。19:04已部署DCE终端更新，API PID447939，本机及域名test/ok，Redis/数据库正常 |
-| 安全状态 | TEST沿用华鑫00030484原权限（trading_enabled=1），未额外放开CTP报撤或接管OC。生产6830/5768及其余停用账户配置不变。旧东吴收件仍停止，原文/PG/位点和rb2701多头2手保留；独立飞泰收件未启停/清理，本轮未发布柜台查询、结算或报撤 |
+| 当前环境 | `2026-11-23 19:44 Asia/Shanghai` 按用户指令切回生产，`.runtime/active-config.yaml -> config/relay.prod.yaml`；沿用现有二进制，显式跳过构建及数据库迁移。API PID471194、独立worker PID471147，本机及域名production/ok，Redis/数据库正常 |
+| 安全状态 | 生产沿用6830/5768两户启用及原交易权限（trading_enabled=2），387/388等其余四户停用不变；未额外开放CTP交易。旧东吴收件仍停止，原文/PG/位点和rb2701多头2手保留；独立飞泰收件及OC未启停/清理，本轮未发布柜台查询、结算或报撤，未手动补跑任务 |
 | 当前阶段 | P0-P4 完成，P5-P8/P10 持续生产化；N13 绩效重建保留未完成项；CTP TEST已完成CLI经Redis的真实单笔报撤及回报持久收件，普通API/终端报撤与完整业务快照仍未上线 |
 | 最近确认 | `2026-11-18 15:16` 昨日20261117权威行情复算补跑成功，仅当前启用6830/5768；6830已是权威日线、核对无变化，5768仍有previous_economic_nav_gap及ETF范围/清算未核验、未发布净值。今日15:12收盘采集两户成功，今日结算/绩效仍未补跑；387/388保持停用 |
-| 更新时间 | `2026-11-23 19:04`接续；TEST环境切换及DCE终端部署完成，真实Meridian行情只读显示验证通过；实时SSE、飞泰柜台业务及生产上线验收仍未完成 |
+| 更新时间 | `2026-11-23 19:44`接续；主服务已恢复生产，DCE终端代码随现有API保留，行情显示不代表期货交易上线。今日盘前、盘后及权威复算任务状态均为succeeded，未重跑；实时SSE、飞泰柜台业务及期货生产上线验收仍未完成 |
 
 `2026-11-19 09:08` 运维CTP显示已修复并部署到TEST API：观察清单改为用户指定的新gateway `300052141` 和实读epoch，旧gateway仅保留历史查询入口，旧receiver/cursor及审计不迁移。兼容OC `historical_state_missing_read_only` 的只读心跳，仍拒绝携带报撤ready的矛盾报文；常驻execution按当前心跳和查询在线计数显示，历史缺失诊断不隐藏。Go futures/API及5项前端回归通过，桌面/移动浏览器检查通过；无OC重启、结算确认、业务查询、报撤或Redis写入。
 
