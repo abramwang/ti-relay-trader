@@ -32,7 +32,7 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 ## 当前工作
 
-- **11-23 21:51飞泰r6存储适配**：用户确认r6已上线，所交8项摘要通过；Relay兼容旧64MiB/10000与新512MiB/100000成对容量诊断，拒绝混搭及矛盾就绪，保留原文/延期与授权边界。新session=`ctpproc-95183a53ab5df3fb386041c479605198`心跳解码通过，但仍自报`assessment_broker_session_failed`、blocking4097，回调24688/100000未满；需OC定位本会话首错，不能宣称已恢复可测。源码/独立只读检查已更新，生产及常驻worker未重新部署，未发柜台命令。见[交付与下一项](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#11-r6存储交付复验与现场接续)。
+- **11-23 22:27飞泰r6接续**：新容量成对预算兼容已完成，8项材料摘要及回归通过。OC反馈宿主机manifest为6ed385e，首错为21:47:26请求3只读结算状态查询`handshake_timeout`，不是再次确认结算；此前4096队列背压与超时因果尚待核对。Relay实读同一session=`ctpproc-95183a53ab5df3fb386041c479605198`仍`assessment_broker_session_failed`、blocking4097，回调24688/100000未满且未继续增长。下一项是OC对齐响应/SPI/主循环与截止时序并最小修正，不再重复索取首错或扩大预算。生产及常驻worker未重新部署，未发柜台命令。见[交付与下一项](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#11-r6存储交付复验与现场接续)。
 
 - **11-23 19:55飞泰错误回放修正接续**：OC已说明RequestID=0外部错误误阻断的修复，现有Relay延期/阻断语义兼容、定向回归通过。线上新session=`ctpproc-2716e3863ffe5abaea85e0a7ea9bd70d`仍因`assessment_native_callback_failure`关闭全部业务，pending7393/deferred3297/blocking4096，journal callbacks8303/10000；实际部署提交及首错原文待OC反馈，不凭计数猜根因或宣称r3通过。Redis四键/run_id/epoch完整、淘汰0，两输入流0；主服务保持生产，未发命令、改权限或重启OC。当前最小交接见[新阻断与下一项](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#10-启动错误回放修正与新阻断)。
 
