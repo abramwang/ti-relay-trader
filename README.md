@@ -32,7 +32,7 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 ## 当前工作
 
-- **11-23 飞泰TEST Redis核验**：用户新端点`47.102.49.103:18186/DB0`连接/认证通过，实读run_id不同于原TEST及生产，飞泰前缀为空；密码只存受限私有配置。Redis6.0.16缺当前接收器依赖的Stream历史字段，需升级7.0及以上；AOF未开启另列持久化风险，不跳过丢失检查。新SourceID候选`feitai-test-redis-20261123`，升级后重新核对run_id/占用，再准备独立接收；未建组/写epoch/启用接收或交易，生产配置/权限不变。见[Redis与接收器](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#redis与接收器)。11-22显式TEST账户配置化及OC7组合成样例复验已通过，源码未部署；Meridian真实tick/SSE仍待实测，DCE不抵扣CFFEX验收。
+- **11-23 18:08飞泰TEST Redis复查通过**：`47.102.49.103:18186/DB0`已为Redis7.0.15，AOF/everysec及noeviction生效，写入/重写正常，原版本与AOF问题解除。新run_id=`b7a136be84772c8de07bd7fdad5ba8f7e6a3ba08`，与原TEST/生产不同，飞泰前缀仍为空；SourceID候选`feitai-test-redis-20261123`。下一项是独立接收配置及双方启动前复核，不能沿用升级前run_id；未建组/写epoch/启用接收或交易，生产配置/权限不变。见[Redis与接收器](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#redis与接收器)。11-22显式TEST账户配置化及OC7组合成样例复验已通过，源码未部署；Meridian真实tick/SSE仍待实测，DCE不抵扣CFFEX验收。
 
 - **11-21 OC每日启停协调**：采用盘前cron启动、日盘常驻、盘后SIGTERM、次日新进程，原state/路由/epoch/位点延续；移出同一进程不断线跨TradingDay的上线前置，不加夜盘。OC报告`053ded1`已实现连接恢复等增量，但未部署到旧宿主机包，Relay未独立复验；双方均仍缺生产入口。Relay下一主项改为新会话/代次与原位点续收，随后计划停机展示、队列命令期限及统一风险；存储分页/保留继续排期。首发按单笔普通O/C推进，批量不作为默认前置；CFFEX环境、实际负载及绝对启停钟点待落实。可直接转给OC的唯一当前回执见[每日启停与双方进度](docs/OC_RELAY_DAILY_LIFECYCLE_COORDINATION_20261121.md)。本轮仅源码核对与文档同步，未切环境、部署、启停OC或发柜台命令。
 
