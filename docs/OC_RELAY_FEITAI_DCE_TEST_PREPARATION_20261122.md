@@ -13,6 +13,8 @@
 
 **11-23 19:55最新接续：已收到OC启动错误回放修正说明，但线上新会话仍被另一原因阻断。** 当前为`assessment_native_callback_failure`，不是已恢复可测；来源/epoch和Redis键完整，主服务已按用户要求恢复生产。第10节为当前交接，不再重复要求OC解释已说明的RequestID=0问题，也不凭新session推定r3已部署。
 
+**11-23 21:51 r6接续：用户已部署r6，Relay收到存储材料并补齐新容量诊断解析。** 新会话真实心跳已严格解析，但OC仍自报`assessment_broker_session_failed`，blocking=4097；未达到新容量上限。第11节替代第10节的当前故障状态，生产不切换，不以扩大容量代替柜台会话恢复。
+
 ## 1. 新信息与环境边界
 
 **CFFEX 官方环境暂未提供，原因是期货公司审批未完成；当前新增前置测评为飞泰 CTP 的大商所测试。** 先用这套环境完成柜台要求及通用请求/回报联调，不将结果计为三个完整 CFFEX 日盘或生产资金/风控验收。原每日启停与生产差距安排继续有效，具体见[11-21协调回执](OC_RELAY_DAILY_LIFECYCLE_COORDINATION_20261121.md)。
@@ -293,3 +295,35 @@ OC报告31条`OnErrRtnOrderInsert`启动回放均为RequestID=0、ErrorID=31，�
 3. 同一路由、原config/data/flow/初始化记录保留。用户/OC完成必要替换后，以新鲜真实心跳核验查询可用及blocking原因；随后Relay再按已核对的新session衔接原流/位点，并在明确联调安排下发必要查询。不能用报单探测阻断，也不自动确认结算。
 
 Relay已有deferred/blocking及独立查询规则回归通过，覆盖延期不等于已交付、计数矛盾拒绝、真实冲突/ACK未知继续阻断、生产隔离及陈旧心跳拒绝；没有修改业务代码或wire。生产API471194/worker471147健康，权限保持两户原配置；本轮仅只读核验及文档更新，无OC升级/重启、数据库迁移、结算或柜台查询/报撤。
+
+## 11. r6存储交付复验与现场接续
+
+### 材料与Relay适配
+
+用户提供`reference/oc_ctp_feitai_storage_20261123/`并确认r6已上线。清单所列8文件原摘要全部通过；`verification.json`报告实现`6ed385ef9c67a0095bc5d9f2418f5f2f0d620a8e`。材料包含15项最终CTest、6项非PIE sanitizer及JSON/SQLite异步5000回调测试通过日志；另保留早期运行回归的失败。这是OC测试日志复核，不是Relay重跑OC源码或独立验证宿主机二进制。
+
+OC已提供19:38:43具体驱动证据`native_trade_notification_capacity / stage=queue / queued=4096 / queue_limit=4096`，据此可以确认此前队列已满，不再只靠心跳计数猜测。r6实现有界背压/批次留存及SQLite准备；旧8303条原文在其离线复验中保留，扩至100000回调/512MiB仍有容量边界。原始journal、身份/结算预约和宿主机升级过程未交Relay独立复验，不能据日志宣称所有遗漏回调或结算责任已恢复。
+
+Relay此前固定校验64MiB/10000导致21:48首读新心跳失败。现只新增接受**512MiB/100000这一成对预算**，旧组合继续有效；拒绝混搭、未知上限、空值/错误类型及不一致remaining/warning/exhausted。其他命令/事件限额、实际耗尽时关闭能力、deferred不等于已处理、来源/会话/新鲜度及授权规则均不变，不新增动作/错误枚举或改变Relay自身存储预算。
+
+两条OC合成完整心跳按原字节归档为`testdata/oc_feitai_storage_20261123/heartbeat_examples.json`，摘要`46fbbb03da83a14811a27f730ae092a4db2b495c53c6fac5e4ce6e594c8a87b5`。它们是body对象而非Redis原字符串，不投业务流；测试检查两档容量、80%及满额边界、锁存/生产隔离和无本地授权不可交易。源码及独立只读检查已用新解码器，未部署/重启生产API或既有常驻收件worker。
+
+Relay期货/API/心跳巡检CLI/收件worker包回归及`go vet`通过；存储心跳、旧常驻/延期及授权边界定向`-race`通过。未执行OC源码测试、迁移其状态或开展在线业务/故障注入验收。
+
+### 21:51现场结果
+
+| 项目 | Relay实际读取 |
+| --- | --- |
+| session / 代次 / TradingDay | `ctpproc-95183a53ab5df3fb386041c479605198` / `1` / `20261123` |
+| 心跳 | 21:51:23.533产生，21:51:24检查时861ms；新解码通过 |
+| 状态 | `DEGRADED / recovery_blocked`，原因`assessment_broker_session_failed` |
+| 能力 | broker、结算、查询、报单、撤单均false；transport recovery未清 |
+| 回调 | pending20385、deferred16288、blocking4097，未核对完成 |
+| 存储观测 | callbacks24688/100000、文件115724288/536870912字节，warning/exhausted均false |
+| 命令/来源 | commands/query_received/submit_attempts/cancel_attempts均0；两个实际命令组pending/lag=0；run_id/epoch保持原值 |
+
+首读失败和修正后原文分别在`.runtime/feitai-test/heartbeat-inspection-20261123T134852.761916987Z.json`及`heartbeat-inspection-20261123T135124.413168196Z.json`，没有改写历史原文。容量兼容已解决，但当前业务阻断来自OC自报，不能把解码通过写成柜台就绪；也不能仅凭4097认定再次队列溢出或结算预约冲突。
+
+**OC下一步只需定位本会话首次`assessment_broker_session_failed`的具体驱动原因、相邻回调/审计及实际提交，不要求再做大材料包。** 原目录、绑定、回调及结算记录保留，避免反复登录增加回放；不删pending、不重建epoch、不自动补发命令。修正后由Relay核对新鲜查询能力、新会话/代次并衔接原接收位点，再在明确联调安排下查询；结算与报撤仍独立授权。
+
+本轮主服务保持生产及两户原权限，飞泰独立worker/OC未由Relay启停，未迁移业务数据库或发布柜台命令。CFFEX日盘、生产资金/风险及硬件采集验收仍是原有待办，r6不替代这些验收。

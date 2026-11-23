@@ -41,6 +41,14 @@ func decodeExecutionResources(raw []byte) (*ExecutionResourceUsage, error) {
 	if json.Unmarshal(raw, &u) != nil || u.Journal.Revision < 0 || u.QueryCommandsReceived < 0 {
 		return nil, ErrQueryPublishGate
 	}
+	fileLimit := u.Journal.Metrics["file_bytes"].Limit
+	callbackLimit := u.Journal.Metrics["callbacks"].Limit
+	// OC reports a paired budget, not a backend identity or permission grant.
+	// Keep the original budget and accept only the delivered SQLite pair.
+	if !((fileLimit == 64*1024*1024 && callbackLimit == 10000) ||
+		(fileLimit == 512*1024*1024 && callbackLimit == 100000)) {
+		return nil, ErrQueryPublishGate
+	}
 	// Reject nulls/fractions explicitly rather than accepting Go zero values.
 	for _, value := range []json.RawMessage{r["query_commands_received"], j["revision"]} {
 		n, err := nullableInteger(value)
@@ -65,7 +73,10 @@ func decodeExecutionResources(raw []byte) (*ExecutionResourceUsage, error) {
 			limit = 2000
 		}
 		if key == "file_bytes" {
-			limit = 64 * 1024 * 1024
+			limit = fileLimit
+		}
+		if key == "callbacks" {
+			limit = callbackLimit
 		}
 		m := u.Journal.Metrics[key]
 		remaining := int64(0)
