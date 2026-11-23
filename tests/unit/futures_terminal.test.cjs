@@ -193,7 +193,7 @@ test("futures chart never queries stock account markers", async () => {
 });
 
 function barsContext(overrides = {}) {
-  return context(["loadBarsFor", "isFuturesSecurityID", "marketErrorMessage"], {
+  return context(["loadBarsFor", "isFuturesSecurityID", "marketErrorMessage", "futuresBarsErrorMessage"], {
     state: { barsSeq: 0, marketSnapshot: {trading_day: "20261117"}, marketMeta: {process_running: true, stale_data: true} },
     els: { futuresBarsScope: {value: "auto"}, minuteChartStatus: {} },
     normalizeSecurityID: String, compactDate: String,
@@ -238,4 +238,62 @@ test("old contract HTTP result cannot overwrite new contract chart", async () =>
   resolve({data: [{security_id: "AU2612.SHFE", close: 800}], meta: {}});
   await pending;
   assert.equal(ctx.state.barsRows[0].security_id, "IF2612.CFFEX");
+});
+
+test("DCE searches native codes, F suffix and Chinese names without changing the source", async () => {
+  const instruments = [
+    {symbol:"L2701",security_id:"L2701.DCE",source_instrument_id:"l2701",name:"聚乙烯",product_id:"L"},
+    {symbol:"L2701F",security_id:"L2701F.DCE",source_instrument_id:"l2701F",name:"聚乙烯月均价",product_id:"L-F"},
+    {symbol:"M2701",security_id:"M2701.DCE",source_instrument_id:"m2701",name:"豆粕",product_id:"M"},
+  ];
+  for (const [query,want] of [["l2701F","L2701F.DCE"],["豆粕","M2701.DCE"],["l-f","L2701F.DCE"],["m2701.DCE","M2701.DCE"]]) {
+    const ctx = context(["loadSymbolSuggestions"], {
+      state:{suggestionSeq:0}, els:{symbolInput:{value:query}, exchangeInput:{value:"DCE"}},
+      futuresMarketSelected:()=>true, loadFuturesInstruments:async exchange=>{assert.equal(exchange,"DCE");return instruments;},
+      instrumentSuggestion:item=>item, renderSymbolSuggestions:()=>{}, pushLog:()=>{},
+    });
+    await ctx.loadSymbolSuggestions();
+    assert.equal(ctx.state.symbolSuggestions.length,1);
+    assert.equal(ctx.state.symbolSuggestions[0].security_id,want);
+  }
+  assert.equal(instruments[1].source_instrument_id,"l2701F");
+});
+
+test("DCE recovered diagnostics do not imply current quarantine or live prices", () => {
+  const ctx=context(["futuresQuoteQuality"]);
+  const now=Date.parse("2026-11-23T10:00:00+08:00");
+  const snapshot={security_id:"M2701.DCE",exchange_timestamp:"2026-11-23T10:00:00+08:00",received_at:"2026-11-23T10:00:00+08:00"};
+  const meta={quarantined_snapshot_count:250,recovered_bootstrap_count:250,selected_quarantine_count:0};
+  assert.equal(ctx.futuresQuoteQuality(snapshot,meta,"",now).warning,false);
+  for (const value of [1,-1,null,"0"]) assert.match(ctx.futuresQuoteQuality(snapshot,{...meta,selected_quarantine_count:value},"",now).text,/隔离/);
+  for(const stale of [{...meta,stale_data:true},{...meta,process_running:false}]) assert.match(ctx.futuresQuoteQuality(snapshot,stale,"",now).text,/非实时/);
+  assert.match(ctx.futuresQuoteQuality(snapshot,meta,"",now+6000).text,/非实时/);
+  assert.match(ctx.futuresQuoteQuality(snapshot,meta,"行情流断开",now+6000).text,/断开/);
+});
+
+test("paged futures catalog pins publication and refuses a mixed directory", async () => {
+  for(const changed of [false,true]){
+    const urls=[];
+    const ctx=context(["loadFuturesInstruments","isFuturesSecurityID"],{
+      state:{instrumentCache:new Map()},els:{},currentBusinessDate:()=>"20261123",registerInstrument:()=>{},futuresDisplayName:()=>"豆粕",
+      splitSecurityID:id=>({symbol:id.split(".")[0],exchange:"DCE"}),
+      request:async url=>{urls.push(url);return {data:[{security_id:"M2701.DCE",source_instrument_id:"m2701"}],meta:{publication_snapshot_id:urls.length===2&&changed?"other":"frozen",next_cursor:urls.length===1?"p2":""}};},
+    });
+    if(changed) await assert.rejects(ctx.loadFuturesInstruments("DCE"),/目录版本变化/);
+    else assert.equal((await ctx.loadFuturesInstruments("DCE"))[0].source_instrument_id,"m2701");
+    assert.match(urls[1],/publication_snapshot_id=frozen/);
+    assert.equal(ctx.state.instrumentCache.size,changed?0:1);
+  }
+});
+
+test("DCE missing minute bars remain unavailable, with original evidence retained", async () => {
+  const upstream={error:{code:"invalid_argument",message:"期货 security_id 必须形如 IF2609.CFFEX 或 AU2612.SHFE"}};
+  const err=Object.assign(new Error("meridian futures request failed"),{payload:{error:{detail:upstream}}});
+  const ctx=barsContext({currentSecurityID:()=>"M2701.DCE",request:async()=>{throw err;}});
+  ctx.state.barsRows=[{security_id:"AU2612.SHFE",close:800}];
+  await ctx.loadBarsFor({source:"trade",tradeDate:"20261123"});
+  assert.equal(ctx.state.barsRows.length,0);
+  assert.match(ctx.state.barsError,/大商所分钟线尚未发布/);
+  assert.match(ctx.state.barsErrorDetail,/invalid_argument/);
+  assert.match(ctx.futuresBarsErrorMessage(err,"AU2612.SHFE"),/invalid_argument/);
 });

@@ -10,11 +10,11 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 | 工作目录 | `/home/ti-relay-trader` |
 | 对外服务 | `http://relay-trader.quantstage.com`，端口 `9092` |
 | 业务时区 | `Asia/Shanghai`，所有交易日、任务和业务时间按东八区解释 |
-| 当前环境 | `2026-11-19 20:00 Asia/Shanghai` 按用户指令切回生产。`.runtime/active-config.yaml -> config/relay.prod.yaml`；API/独立worker运行，本机及域名production/ok，Redis/数据库正常。保留现有二进制/schema及生产权限，未部署本轮CFFEX源码或补跑任务 |
-| 安全状态 | 生产沿用6830/5768两户启用及原交易权限，其余四户停用不变。旧东吴TEST收件仍停止，原文/PG/owner/位点及最后rb2701多头2手保留；未操作宿主机OC。11-23仅新增独立飞泰TEST收件等待及心跳审计，OC当前recovery_blocked，未发查询/结算/报撤，不自动切环境或放开交易 |
+| 当前环境 | `2026-11-23 18:56 Asia/Shanghai` 按用户指令切到TEST，`.runtime/active-config.yaml -> config/relay.local.yaml`；目标库迁移检查完成，生产API/worker停止，TEST API使用内嵌同步。19:04已部署DCE终端更新，API PID447939，本机及域名test/ok，Redis/数据库正常 |
+| 安全状态 | TEST沿用华鑫00030484原权限（trading_enabled=1），未额外放开CTP报撤或接管OC。生产6830/5768及其余停用账户配置不变。旧东吴收件仍停止，原文/PG/位点和rb2701多头2手保留；独立飞泰收件未启停/清理，本轮未发布柜台查询、结算或报撤 |
 | 当前阶段 | P0-P4 完成，P5-P8/P10 持续生产化；N13 绩效重建保留未完成项；CTP TEST已完成CLI经Redis的真实单笔报撤及回报持久收件，普通API/终端报撤与完整业务快照仍未上线 |
 | 最近确认 | `2026-11-18 15:16` 昨日20261117权威行情复算补跑成功，仅当前启用6830/5768；6830已是权威日线、核对无变化，5768仍有previous_economic_nav_gap及ETF范围/清算未核验、未发布净值。今日15:12收盘采集两户成功，今日结算/绩效仍未补跑；387/388保持停用 |
-| 更新时间 | `2026-11-23 18:33`接续；本轮核验生产API/worker健康，活动配置仍指向prod，未切换、改权限或启停生产。独立飞泰TEST收件worker已启动，详见当前工作；无柜台命令或Redis业务写入 |
+| 更新时间 | `2026-11-23 19:04`接续；TEST环境切换及DCE终端部署完成，真实Meridian行情只读显示验证通过；实时SSE、飞泰柜台业务及生产上线验收仍未完成 |
 
 `2026-11-19 09:08` 运维CTP显示已修复并部署到TEST API：观察清单改为用户指定的新gateway `300052141` 和实读epoch，旧gateway仅保留历史查询入口，旧receiver/cursor及审计不迁移。兼容OC `historical_state_missing_read_only` 的只读心跳，仍拒绝携带报撤ready的矛盾报文；常驻execution按当前心跳和查询在线计数显示，历史缺失诊断不隐藏。Go futures/API及5项前端回归通过，桌面/移动浏览器检查通过；无OC重启、结算确认、业务查询、报撤或Redis写入。
 
@@ -32,7 +32,9 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 ## 当前工作
 
-- **11-23 Meridian DCE交付接线**：已核验250合约/冻结快照及26品种交付包；单合约约180KB全源诊断响应超过旧32KiB门槛，现统一快照256KiB、本地审批512KiB，保留原文/摘要及PG证据，当前选择器隔离计数非零拒绝，历史已恢复项不误挡。HTTP/CLI/API/定价与隔离PG回归覆盖；仅源码，未部署、切环境或改权限。实时快照/SSE仍待下一日盘，冻结包不可下单，OC当前回调阻断单独处理。见[交付与验收边界](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#4-meridian定价与验收边界)。
+- **11-23 TEST切换与DCE交易终端**：按用户要求已切换并部署`/trade`。大商所250合约目录可查询，支持中文品种、标准/原生代码及F后缀搜索；显示原码、品种、上市/到期、目录采集时间及盘口/价位，新增独立刷新。陈旧/隔离与恢复后的历史诊断分开，DCE分钟接口未发布时保留原错并显示缺项，不补造K线。65项JS、相关Go包及桌面/手机Playwright通过；真实域名只读核验M2701/I2701/L2701F，写请求0。截图/结果在`outputs/recovery/dce_terminal_20261123/`，无新增交易权限或柜台命令。期货账户查询仍展示已配置账户的已有事实，不因选择DCE将东吴数据冒充飞泰账户数据。
+
+- **11-23 Meridian DCE交付接线**：已核验250合约/冻结快照及26品种交付包；单合约约180KB全源诊断响应超过旧32KiB门槛，现统一快照256KiB、本地审批512KiB，保留原文/摘要及PG证据，当前选择器隔离计数非零拒绝，历史已恢复项不误挡。HTTP/CLI/API/定价与隔离PG回归覆盖；现随上述TEST构建部署，交易权限未扩大。实时快照/SSE仍待下一日盘，冻结包不可下单，OC当前回调阻断单独处理。见[交付与验收边界](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#4-meridian定价与验收边界)。
 
 - **11-23 18:33飞泰真实心跳与独立收件**：OC已使用固定`ctp_1022 / 600102001`路由，实际session=`ctpproc-32c0571d6de2c6ebd8a8134e122c084c`、代次1、TradingDay20261123；自18:23:22锁存`callback_action_request_mismatch / recovery_blocked`，查询/报撤全false，尚无本轮命令。新独立库`relay_ctp_feitai_20261123_test`（Unix socket15435）及reply/event worker PID422790已启动等待，两个输出流未产生、不补造owner/健康空账本。450条真实心跳有界收件并核验Redis/PG原文及SHA一致；hb采集已退出，owner/cursor及续接安排见[现场交接](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#9-11月23日真实心跳及独立收件)。请OC直接查首次异常回调/请求关联，不能重新初始化或删状态。生产服务/权限与旧东吴状态均不变；此记录替代下条18:08的空路由准备状态。
 

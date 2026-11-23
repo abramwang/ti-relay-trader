@@ -89,6 +89,7 @@
     barsTradeDate: "",
     barsLoaded: false,
     barsError: "",
+    barsErrorDetail: "",
     defaultTradeDate: "",
     defaultTradeDateSource: "",
     lastDefaultTradeDate: "",
@@ -151,6 +152,7 @@
     futuresBarsScope: byID("futuresBarsScope"),
     futuresContractFacts: byID("futuresContractFacts"),
     futuresQuoteStatus: byID("futuresQuoteStatus"),
+    refreshFuturesMarketButton: byID("refreshFuturesMarketButton"),
     qtyLabel: byID("qtyLabel"),
     symbolInput: byID("symbolInput"),
     symbolSuggest: byID("symbolSuggest"),
@@ -327,6 +329,7 @@
     tradeQualityAnomalies: byID("tradeQualityAnomalies"),
     minuteChart: byID("minuteChart"),
     minuteChartStatus: byID("minuteChartStatus"),
+    minuteChartEmpty: byID("minuteChartEmpty"),
     chartTradeDateInput: byID("chartTradeDateInput"),
     reloadChartButton: byID("reloadChartButton"),
     perfDailyDate: byID("perfDailyDate"),
@@ -975,6 +978,59 @@
     }
   }
 
+  function futuresQuoteQuality(snapshot, meta = {}, error = "", now = Date.now()) {
+    if (Object.prototype.hasOwnProperty.call(meta, "selected_quarantine_count") && meta.selected_quarantine_count !== 0) return {text: "当前合约行情隔离", warning: true};
+    if (!snapshot || !snapshot.security_id) return {text: error || "等待行情", warning: Boolean(error)};
+    const event = Date.parse(snapshot.exchange_timestamp || "");
+    const received = Date.parse(snapshot.received_at || "");
+    if (meta.stale_data === true || meta.process_running === false || ["stale", "stopped", "session_idle"].includes(meta.cache_status) ||
+        !Number.isFinite(event) || !Number.isFinite(received) || Math.min(event, received) < now - 5000 || Math.max(event, received) > now + 250) {
+      return {text: "陈旧快照 · 非实时" + (error ? " · " + error : ""), warning: true};
+    }
+    return {text: error || "行情更新中", warning: Boolean(error)};
+  }
+
+  function renderFuturesQuoteStatus() {
+    const snapshot = state.marketSnapshot && state.marketSnapshot.security_id === currentSecurityID() ? state.marketSnapshot : null;
+    const quality = futuresQuoteQuality(snapshot, state.marketMeta || {}, state.marketError);
+    els.futuresQuoteStatus.textContent = quality.text;
+    els.futuresQuoteStatus.title = state.marketError || quality.text;
+    els.futuresQuoteStatus.classList.toggle("warning", quality.warning);
+    els.quoteSource.textContent = ["Meridian CTP", snapshot && snapshot.trading_day, quality.text].filter(Boolean).join(" · ");
+  }
+
+  function futuresBarsErrorMessage(err, securityID) {
+    const upstream = err.payload && err.payload.error && err.payload.error.detail && err.payload.error.detail.error;
+    // Meridian's current DCE delivery covers catalogs/snapshots, not bars. Keep
+    // the original upstream error in the chart tooltip and log for diagnosis.
+    if (/\.DCE$/.test(securityID) && upstream && upstream.code === "invalid_argument" && /security_id/.test(upstream.message || "")) {
+      return "大商所分钟线尚未发布";
+    }
+    return marketErrorMessage(err);
+  }
+
+  async function refreshFuturesMarket() {
+    if (!futuresMarketSelected() || els.refreshFuturesMarketButton.disabled) return;
+    els.refreshFuturesMarketButton.disabled = true;
+    const market = els.exchangeInput.value;
+    const securityID = currentSecurityID();
+    state.instrumentCache.delete("futures:" + market + ":" + currentBusinessDate());
+    try {
+      await loadFuturesInstruments(market);
+      if (els.exchangeInput.value !== market || currentSecurityID() !== securityID) return;
+      if (securityID) await loadQuoteForInput({securityID});
+      else await loadSymbolSuggestions();
+      renderQuote();
+    } catch (err) {
+      if (els.exchangeInput.value === market && currentSecurityID() === securityID) {
+        state.marketError = marketErrorMessage(err);
+        renderQuote();
+      }
+    } finally {
+      els.refreshFuturesMarketButton.disabled = false;
+    }
+  }
+
   function renderFuturesContext() {
     const futures = futuresMarketSelected();
     const changed = els.shell.classList.contains("market-futures") !== futures;
@@ -994,12 +1050,10 @@
     const securityID = currentSecurityID();
     const instrument = instrumentForSecurityID(securityID) || {};
     const snapshot = state.marketSnapshot && state.marketSnapshot.security_id === securityID ? state.marketSnapshot : {};
-    const meta = state.marketMeta || {};
-    const stale = meta.stale_data === true || meta.cache_status === "stale";
-    els.futuresQuoteStatus.textContent = state.marketError || (stale ? "陈旧快照 · 非实时" : snapshot.security_id ? "行情已连接" : "等待行情");
-    els.futuresQuoteStatus.classList.toggle("warning", stale || Boolean(state.marketError));
+    renderFuturesQuoteStatus();
     const facts = [
       ["合约", instrument.instrument_name || securityID], ["交易所", instrument.exchange_id || els.exchangeInput.value],
+      ["原生代码", instrument.source_instrument_id || "--"], ["品种", instrument.product_id || "--"],
       ["交易日", snapshot.trading_day ? displayDate(String(snapshot.trading_day)) : "--"],
       ["行情时间（东八区）", futuresDateTime(snapshot.exchange_timestamp)],
       ["接收时间（东八区）", futuresDateTime(snapshot.received_at)],
@@ -1007,7 +1061,9 @@
       ["昨结算", formatPrice(snapshot.pre_settlement, instrument)], ["昨收", formatPrice(snapshot.pre_close, instrument)],
       ["涨停 / 跌停", formatPrice(snapshot.upper_limit_price, instrument) + " / " + formatPrice(snapshot.lower_limit_price, instrument)],
       ["成交量（手）", formatInt(snapshot.volume)], ["持仓量（手）", formatInt(snapshot.open_interest)],
-      ["合约状态", instrument.trading_status || "--"], ["目录来源", instrument.source || "--"]
+      ["上市 / 到期", displayDate(String(instrument.open_date || "")) + " / " + displayDate(String(instrument.expire_date || ""))],
+      ["目录状态", ({active_observed: "目录收录 · 非交易许可", active: "存续"})[instrument.trading_status] || instrument.trading_status || "--"],
+      ["目录采集时间", futuresDateTime(instrument.known_at || instrument.ingested_at)], ["目录来源", instrument.source || "--"]
     ];
     els.futuresContractFacts.innerHTML = facts.map(([label, value]) => `<div><dt>${escapeHTML(label)}</dt><dd>${escapeHTML(String(value))}</dd></div>`).join("");
   }
@@ -1027,6 +1083,7 @@
     state.barsRows = [];
     state.barsMeta = null;
     state.barsError = "";
+    state.barsErrorDetail = "";
     state.barsLoaded = false;
     state.chartOrders = [];
     state.chartFills = [];
@@ -1066,6 +1123,7 @@
   }
 
   function currentSecurityID() {
+    if (/[^\x00-\x7F]/.test(els.symbolInput.value)) return "";
     const raw = normalizeSymbol(els.symbolInput.value);
     if (!raw) {
       return "";
@@ -1510,7 +1568,7 @@
         return;
       }
       state.marketSnapshot = snapshot;
-      state.marketMeta = payload.meta || { stale_data: false };
+      state.marketMeta = payload.meta || {};
       state.marketError = "";
       adoptFuturesChartDate(snapshot.trading_day);
       renderQuote();
@@ -2516,7 +2574,7 @@
   }
 
   async function loadSymbolSuggestions() {
-    const query = normalizeSymbol(els.symbolInput.value).replace(/\..*$/, "");
+    const query = String(els.symbolInput.value || "").trim().toUpperCase().replace(/\..*$/, "");
     const seq = ++state.suggestionSeq;
     if (futuresMarketSelected() || /^[A-Z]/.test(query)) {
       try {
@@ -2526,7 +2584,8 @@
           return;
         }
         state.symbolSuggestions = instruments
-          .filter((item) => item.symbol.startsWith(query) || item.security_id.startsWith(query) || item.name.includes(query))
+          .filter((item) => [item.symbol, item.security_id, item.source_instrument_id, item.name, item.product_id].some(value => String(value || "").toUpperCase().includes(query)))
+          .sort((a, b) => Number(b.symbol === query) - Number(a.symbol === query) || a.security_id.localeCompare(b.security_id))
           .map(instrumentSuggestion)
           .slice(0, 10);
         state.activeSuggestion = state.symbolSuggestions.length > 0 ? 0 : -1;
@@ -2622,10 +2681,14 @@
     if (exchange) params.set("exchange_ids", exchange);
     const items = [];
     const cursors = new Set();
+    let publication = "";
     for (let page = 0; ; page += 1) {
       if (page >= 20) throw new Error("合约目录超过分页上限");
       const data = await request("/v1/meridian/futures/instruments?" + params.toString());
       if (data.error) throw new Error(data.error.message || "Meridian futures catalog error");
+      const snapshotID = data.meta && data.meta.publication_snapshot_id;
+      if (publication && snapshotID !== publication) throw new Error("合约目录版本变化，请刷新重试");
+      if (snapshotID) { publication = snapshotID; params.set("publication_snapshot_id", publication); }
       items.push(...(Array.isArray(data.data) ? data.data : []));
       const cursor = data.meta && data.meta.next_cursor;
       if (!cursor) break;
@@ -6191,6 +6254,7 @@
         cursor = page.meta && page.meta.next_cursor;
       }
       state.barsError = "";
+      state.barsErrorDetail = "";
       state.barsRows = rows;
       state.barsMeta = data.meta || null;
       state.barsLoaded = true;
@@ -6227,7 +6291,8 @@
       state.barsRows = [];
       state.chartOrders = [];
       state.chartFills = [];
-      state.barsError = marketErrorMessage(err);
+      state.barsError = futures ? futuresBarsErrorMessage(err, securityID) : marketErrorMessage(err);
+      state.barsErrorDetail = marketErrorMessage(err);
       state.barsSecurityID = securityID;
       state.barsTradeDate = tradeDate;
       pushLog("warn", "Bars 查询失败", securityID + " " + err.message);
@@ -6326,6 +6391,8 @@
       return;
     }
     const rows = state.barsRows || [];
+    els.minuteChartEmpty.hidden = rows.length > 0;
+    els.minuteChartEmpty.textContent = state.barsError || "暂无分钟线";
     const chart = ensureMinuteChart();
     if (!chart) {
       return;
@@ -6333,7 +6400,7 @@
     if (rows.length === 0) {
       chart.clear();
       els.minuteChartStatus.textContent = state.barsError ? "分钟线：" + state.barsError : "暂无分钟线";
-      els.minuteChartStatus.title = els.minuteChartStatus.textContent;
+      els.minuteChartStatus.title = state.barsErrorDetail || els.minuteChartStatus.textContent;
       return;
     }
     const chartRows = rows.slice().sort(compareBarRows);
@@ -6883,6 +6950,7 @@
 
   function updateClock() {
     syncClock();
+    if (futuresMarketSelected()) renderFuturesQuoteStatus();
   }
 
   function updateSide(side) {
@@ -7920,14 +7988,18 @@
     els.marketSelector.addEventListener("change", () => {
       selectMarket(els.marketSelector.value).catch((err) => showToast(err.message, "error"));
     });
+    els.refreshFuturesMarketButton.addEventListener("click", refreshFuturesMarket);
     els.symbolInput.addEventListener("focus", () => {
       if (futuresMarketSelected()) loadSymbolSuggestions();
     });
-    els.symbolInput.addEventListener("input", () => {
-      const normalized = normalizeSymbol(els.symbolInput.value);
-      els.symbolInput.value = normalized.replace(/\..*$/, "");
-      if (normalized.includes(".")) els.exchangeInput.value = splitSecurityID(normalized).exchange;
-      if (els.symbolInput.value.length >= 1 && !normalized.includes(".")) {
+    els.symbolInput.addEventListener("input", (event) => {
+      if (event.isComposing) return;
+      const typed = String(els.symbolInput.value || "").trim();
+      const codeOnly = /^[A-Za-z0-9.]*$/.test(typed);
+      const normalized = codeOnly ? normalizeSymbol(typed) : typed;
+      if (codeOnly) els.symbolInput.value = normalized.replace(/\..*$/, "");
+      if (codeOnly && normalized.includes(".")) els.exchangeInput.value = splitSecurityID(normalized).exchange;
+      if (codeOnly && els.symbolInput.value.length >= 1 && !normalized.includes(".")) {
         els.exchangeInput.value = inferExchange(els.symbolInput.value);
       }
       state.futuresChartManualDate = false;
@@ -7943,6 +8015,7 @@
         }, 320);
       }
     });
+    els.symbolInput.addEventListener("compositionend", () => els.symbolInput.dispatchEvent(new Event("input")));
     els.symbolInput.addEventListener("keydown", (event) => {
       if (!els.symbolSuggest.classList.contains("open")) {
         return;

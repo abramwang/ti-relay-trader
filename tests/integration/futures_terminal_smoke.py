@@ -28,7 +28,7 @@ def live_readonly(args, output):
         page.goto(args.base_url + "/trade", wait_until="domcontentloaded")
         page.wait_for_function("document.querySelector('#orderAccount').options.length > 0")
         page.wait_for_timeout(1500)
-        for exchange, prefix, security in [("SHFE", "AU2612", "AU2612.SHFE"), ("CFFEX", "IF2612", "IF2612.CFFEX")]:
+        for exchange, prefix, security in [("SHFE", "AU2612", "AU2612.SHFE"), ("CFFEX", "IF2612", "IF2612.CFFEX"), ("DCE", "豆粕", "M2701.DCE"), ("DCE", "i2701", "I2701.DCE"), ("DCE", "l2701F", "L2701F.DCE")]:
             page.locator("#marketSelector").select_option(exchange)
             page.locator("#symbolInput").fill(prefix)
             page.locator("#symbolSuggest button").filter(has_text=security).click()
@@ -38,7 +38,16 @@ def live_readonly(args, output):
             assert page.locator("#submitOrderButton").is_disabled()
             assert page.locator("#assetPanel").is_hidden()
             observed.append({"exchange": exchange, "security_id": security, "name": page.locator("#quoteName").inner_text(), "last": page.locator("#quoteLast").inner_text(), "status": page.locator("#futuresQuoteStatus").inner_text(), "bars": page.locator("#minuteChartStatus").inner_text(), "tick": page.locator("#priceInput").get_attribute("step")})
-            page.screenshot(path=str(output / f"live-{exchange}.png"))
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            page.screenshot(path=str(output / f"live-{security}.png"), full_page=True)
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.locator("#marketPanel").scroll_into_view_if_needed()
+        page.wait_for_timeout(500)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        assert "l2701F" in page.locator("#futuresContractFacts").inner_text()
+        assert "非实时" in page.locator("#futuresQuoteStatus").inner_text()
+        assert "尚未发布" in page.locator("#minuteChartStatus").inner_text()
+        page.screenshot(path=str(output / "live-DCE-mobile.png"), full_page=True)
         browser.close()
     assert not errors and not writes, (errors, writes)
     (output / "live-result.json").write_text(json.dumps({"read_only": True, "observed": observed, "writes": writes, "errors": errors}, ensure_ascii=False, indent=2) + "\n")
@@ -60,6 +69,8 @@ def main():
         {"security_id": "AU2612.SHFE", "instrument_name": "黄金 AU2612", "exchange_id": "SHFE", "price_tick": 0.02, "volume_multiple": 1000, "trading_status": "active", "source": "shfe_official_business_parameters"},
         {"security_id": "RB2701.SHFE", "instrument_name": "螺纹钢 RB2701", "exchange_id": "SHFE", "price_tick": 1, "volume_multiple": 10, "trading_status": "active", "source": "shfe_official_business_parameters"},
         {"security_id": "IF2612.CFFEX", "instrument_name": "沪深300股指期货 IF2612", "exchange_id": "CFFEX", "price_tick": 0.2, "volume_multiple": 300, "trading_status": "active_observed", "source": "cffex_official_daily_observed_contract"},
+        {"security_id": "M2701.DCE", "source_instrument_id": "m2701", "instrument_name": "豆粕", "exchange_id": "DCE", "product_id": "M", "price_tick": 1, "volume_multiple": 10, "trading_status": "active_observed", "source": "dce_official_api_contract_info"},
+        {"security_id": "L2701F.DCE", "source_instrument_id": "l2701F", "instrument_name": "聚乙烯月均价", "exchange_id": "DCE", "product_id": "L-F", "price_tick": 1, "volume_multiple": 5, "trading_status": "active_observed", "source": "dce_official_api_contract_info"},
     ]
     errors, writes, requests, results = [], [], [], []
     failure = {"bars": False}
@@ -106,7 +117,7 @@ def main():
                 price = 830.02 if security.startswith("AU") else 4000.2
                 meta = {}
                 if parsed.path.endswith("/instruments"):
-                    exchanges = params.get("exchange_ids", ["CFFEX,SHFE"])[0].split(",")
+                    exchanges = params.get("exchange_ids", ["CFFEX,SHFE,DCE"])[0].split(",")
                     rows = [row for row in instruments if row["exchange_id"] in exchanges]
                     if len(rows) > 1:
                         if "cursor" in params:
@@ -119,7 +130,12 @@ def main():
                              "bids": [{"level": 1, "price": price - 0.02, "volume": 4, "available": True}, {"level": 2, "price": None, "volume": None, "available": False}],
                              "asks": [{"level": 1, "price": price + 0.02, "volume": 5, "available": True}]}]
                     meta = {"stale_data": False, "cache_status": "ready", "trade_date": "20261117"}
+                    if security.endswith(".DCE"):
+                        meta.update(stale_data=True, process_running=False, quarantined_snapshot_count=250, recovered_bootstrap_count=250, selected_quarantine_count=0)
                 else:
+                    if security.endswith(".DCE"):
+                        route.fulfill(status=400, json={"ok": False, "error": {"message": "meridian futures request failed", "detail": {"error": {"code": "invalid_argument", "message": "期货 security_id 必须形如 IF2609.CFFEX 或 AU2612.SHFE"}}}})
+                        return
                     if failure["bars"]:
                         route.fulfill(status=503, json={"ok": False, "error": {"message": "meridian futures request failed", "detail": {"error": {"code": "archive_incomplete", "message": "测试归档未通过门禁"}}}})
                         return
@@ -191,6 +207,26 @@ def main():
             page.wait_for_function("document.querySelector('#priceInput').step === '0.2'")
             assert page.locator("#futuresOffset option[value=CT]").evaluate("el => el.disabled")
             assert "沪深300" in page.locator("#quoteName").inner_text()
+            page.locator("#marketSelector").select_option("DCE")
+            for query, security, native in [("豆粕", "M2701.DCE", "m2701"), ("l2701F", "L2701F.DCE", "l2701F")]:
+                page.locator("#symbolInput").fill(query)
+                page.locator("#symbolSuggest button").filter(has_text=security).click()
+                page.locator("#priceInput").click()
+                page.wait_for_function("document.querySelector('#minuteChartStatus').textContent.includes('大商所分钟线尚未发布')")
+                assert page.locator("#quoteSymbol").inner_text() == security
+                assert native in page.locator("#futuresContractFacts").inner_text()
+                assert "非实时" in page.locator("#futuresQuoteStatus").inner_text()
+                assert "隔离" not in page.locator("#futuresQuoteStatus").inner_text()
+                assert page.locator("#priceInput").get_attribute("step") == "1"
+                assert page.locator("#qtyInput").get_attribute("step") == "1"
+                assert "invalid_argument" in page.locator("#minuteChartStatus").get_attribute("title")
+                assert page.locator("#submitOrderButton").is_disabled()
+            previous_catalog_calls = len([url for url in requests if "/instruments?" in url])
+            page.locator("#refreshFuturesMarketButton").click()
+            page.wait_for_function("!document.querySelector('#refreshFuturesMarketButton').disabled")
+            assert len([url for url in requests if "/instruments?" in url]) > previous_catalog_calls
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            page.screenshot(path=str(output / f"dce-{width}.png"), full_page=True)
             page.locator("#marketSelector").select_option("stock")
             page.wait_for_function("!document.querySelector('#terminalShell').classList.contains('market-futures')")
             assert page.locator("#qtyInput").get_attribute("step") == "100"

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Relay Trader - 交易终端</title>
-  <link rel="stylesheet" href="/assets/trade-terminal.css?v=20261118-ctp-preview-1">
+  <link rel="stylesheet" href="/assets/trade-terminal.css?v=20261123-dce-1">
   <link rel="stylesheet" href="/assets/futures-account.css?v=20261119-2">
   <link rel="stylesheet" href="/assets/research-costs.css?v=20261114-1">
 </head>
@@ -99,7 +99,7 @@
         <details class="research-movements"><summary id="researchMovementCount">成本转移与舍入</summary><div id="researchMovements"></div></details>
       </section>
       <section class="trade-panel market-panel" id="marketPanel" aria-label="行情与下单">
-        <label class="market-selector"><span>行情市场</span><select id="marketSelector"><option value="stock">股票 / ETF</option><option value="CFFEX">中金所 CFFEX</option><option value="SHFE">上期所 SHFE</option><option value="DCE">大商所 DCE</option></select></label>
+        <div class="market-selector"><label for="marketSelector">行情市场</label><select id="marketSelector"><option value="stock">股票 / ETF</option><option value="CFFEX">中金所 CFFEX</option><option value="SHFE">上期所 SHFE</option><option value="DCE">大商所 DCE</option></select><button type="button" id="refreshFuturesMarketButton" class="futures-only" title="刷新行情与合约目录" aria-label="刷新行情与合约目录">↻</button></div>
         <div class="quote-head">
           <div>
             <h1 id="quoteSymbol">600000.SH</h1>
@@ -124,7 +124,7 @@
           </label>
           <label class="futures-only"><span>期货账户</span><select id="futuresAccount" aria-label="期货账户" disabled><option>未配置账户</option></select></label>
           <label class="symbol-field">
-            <span>代码</span>
+            <span>代码 / 名称</span>
             <input id="symbolInput" value="600000" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="symbolSuggest">
             <div class="symbol-suggest" id="symbolSuggest" role="listbox"></div>
           </label>
@@ -191,6 +191,7 @@
         </div>
         <div class="minute-chart-shell trade-chart-shell">
           <div id="minuteChart" class="minute-chart"></div>
+          <div id="minuteChartEmpty" class="minute-chart-empty" role="status" hidden></div>
         </div>
       </section>
 
@@ -974,7 +975,7 @@
   <script defer src="/assets/echarts.min.js"></script>
   <script defer src="/assets/research-costs.js?v=20261114-1"></script>
   <script defer src="/assets/futures-execution.js?v=20261119-1"></script>
-  <script defer src="/assets/trade-terminal.js?v=20261119-execution-1"></script>
+  <script defer src="/assets/trade-terminal.js?v=20261123-dce-1"></script>
   <script defer src="/assets/futures-command-history.js?v=20261119-1"></script>
   <script defer src="/assets/futures-account.js?v=20261119-2"></script>
 </body>
