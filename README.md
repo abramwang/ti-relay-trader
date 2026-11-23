@@ -32,6 +32,8 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 ## 当前工作
 
+- **11-23 OC投递边界定版**：按用户决定，OC收到目标Redis Stream的XADD成功响应及entry ID即完成消息投递，不再确认Relay是否收到；取消最小持久收件确认接口待办。OC保留未确认发布、防重执行、必要原生身份和结算执行记录；Redis消息保留、续收、去重、落库与长期保存由Relay/运维承担。未知发布仍保留原文、不重复SDK报撤，已投递不等于订单终态或Redis零丢失。见[可直接转给OC的最新分工](docs/OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月23日以redis写入确认为交付边界)。仅更新协调文档，未清理状态、部署或改变生产环境。
+
 - **11-23 22:27飞泰r6接续**：新容量成对预算兼容已完成，8项材料摘要及回归通过。OC反馈宿主机manifest为6ed385e，首错为21:47:26请求3只读结算状态查询`handshake_timeout`，不是再次确认结算；此前4096队列背压与超时因果尚待核对。Relay实读同一session=`ctpproc-95183a53ab5df3fb386041c479605198`仍`assessment_broker_session_failed`、blocking4097，回调24688/100000未满且未继续增长。下一项是OC对齐响应/SPI/主循环与截止时序并最小修正，不再重复索取首错或扩大预算。生产及常驻worker未重新部署，未发柜台命令。见[交付与下一项](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#11-r6存储交付复验与现场接续)。
 
 - **11-23 19:55飞泰错误回放修正接续**：OC已说明RequestID=0外部错误误阻断的修复，现有Relay延期/阻断语义兼容、定向回归通过。线上新session=`ctpproc-2716e3863ffe5abaea85e0a7ea9bd70d`仍因`assessment_native_callback_failure`关闭全部业务，pending7393/deferred3297/blocking4096，journal callbacks8303/10000；实际部署提交及首错原文待OC反馈，不凭计数猜根因或宣称r3通过。Redis四键/run_id/epoch完整、淘汰0，两输入流0；主服务保持生产，未发命令、改权限或重启OC。当前最小交接见[新阻断与下一项](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#10-启动错误回放修正与新阻断)。
@@ -56,7 +58,7 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 - **11-20 Relay收件容量第一步**：新增000059及分状态事务计数，已交接历史不再占50,000条/64MiB处理额度，pending/quarantined仍计积压；常规状态不扫全部历史正文。原文/位点不删除，满额与写入失败整页回滚，旧原文仍可读/交接；迁移核对与超限降级保护保留。仅源码/隔离测试，线上未部署或迁移；worker满额自动排空/续读、命令注册容量及归档仍待。见[实际实现与剩余项](docs/OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月20日relay收件积压改造)。环境、权限和TEST暂停不变。
 
-- **11-20 OC持久化职责收口**：OC仅保留命令防重、原生身份关联、未交付消息和按日结算执行状态；长期原文、账本、历史关联和归档由Relay承担。纠正此前将OC全量存储/安全保留整体列为主线的要求，复用SQLite，不再扩建恢复/归档平台；优先普通转发、局部失败隔离与技术连接恢复。累计历史条数不应成为终身额度，但未决/未交付不删，XADD/XACK不等于Relay持久收件，自动交接清理尚未实现。见[可直接转给OC的边界](docs/OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月20日持久化职责重新收口)；仅更新计划，生产/权限及TEST暂停不变。
+- **11-20 OC持久化职责收口**：OC仅保留命令防重、原生身份关联、未交付消息和按日结算执行状态；长期原文、账本、历史关联和归档由Relay承担。纠正此前将OC全量存储/安全保留整体列为主线的要求，复用SQLite，不再扩建恢复/归档平台；优先普通转发、局部失败隔离与技术连接恢复。累计历史条数不应成为终身额度，未决/未确认发布不删；11-23已明确XADD成功确认即OC交付完成，不再等待Relay回执，未执行自动清理。见[可直接转给OC的边界](docs/OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月20日持久化职责重新收口)；仅更新计划，生产/权限及TEST暂停不变。
 
 - **11-20 CTP交易所中立接线**：通用命令/成交v2身份、Meridian精确目录映射/定价及终端去掉SHFE/CFFEX白名单；新增显式账户`execution.markets`，按市场配置手数、日盘和已支持的平仓模型，不自动扩大旧配置权限。DCE入口与目录驱动的其他市场候选已接；合并持仓普通C复用事务预留，CT/CY分桶仍待实现。仅源码/隔离验证，生产环境、权限和TEST暂停保持不变；Meridian本地DCE文档仍待实时发布验收，不能据目录有数据宣称实盘可交易。见[下一轮双方工作](docs/OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月20日交易所中立接线)。Chronos基线后续项继续保留。
 
