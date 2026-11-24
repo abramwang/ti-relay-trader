@@ -23,6 +23,7 @@ type HeartbeatAssessment struct {
 	CallbackPolicy                                                                                string
 	DeferredCallbacks, BlockingCallbacks                                                          int64
 	CallbackReconciliationComplete                                                                bool
+	callbackCountsUnavailable                                                                     bool
 	NativeDepthRequestID                                                                          *int64
 	Static                                                                                        *AssessmentStatic
 	Limits                                                                                        *AssessmentLimits
@@ -117,7 +118,7 @@ func decodeAssessmentHeartbeat(fields rawObject, h Heartbeat, route QueryRoute) 
 	if a.AssetScopeVerified {
 		return bad()
 	}
-	for key, dst := range map[string]*int64{"submit_attempts": &a.SubmitAttempts, "cancel_attempts": &a.CancelAttempts, "pending_callback_count": &a.PendingCallbacks} {
+	for key, dst := range map[string]*int64{"submit_attempts": &a.SubmitAttempts, "cancel_attempts": &a.CancelAttempts} {
 		n, e := nullableInteger(raw[key])
 		if e != nil || n == nil || *n < 0 {
 			return bad()
@@ -127,35 +128,8 @@ func decodeAssessmentHeartbeat(fields rawObject, h Heartbeat, route QueryRoute) 
 	if !a.relayExecution() && a.PermissionProfile == "" && (a.SubmitAttempts > 1 || a.CancelAttempts > 1) {
 		return bad()
 	}
-	policyKeys := []string{"callback_policy", "deferred_callback_count", "blocking_callback_count", "callback_reconciliation_complete"}
-	policyFields := 0
-	for _, key := range policyKeys {
-		if _, present := raw[key]; present {
-			policyFields++
-		}
-	}
-	a.CallbackReconciliationComplete = a.PendingCallbacks == 0
-	if policyFields != 0 {
-		policy := textField(raw, "callback_policy")
-		if policyFields != len(policyKeys) || (policy != "local_assessment_only.v1" && !((a.relayExecution() || a.PermissionProfile == "test_day_relay.v1") && policy == "reconcile_all")) {
-			return bad()
-		}
-		a.CallbackPolicy = policy
-		for key, dst := range map[string]*int64{"deferred_callback_count": &a.DeferredCallbacks, "blocking_callback_count": &a.BlockingCallbacks} {
-			n, e := nullableInteger(raw[key])
-			if e != nil || n == nil || *n < 0 || *n > a.PendingCallbacks {
-				return bad()
-			}
-			*dst = *n
-		}
-		if a.PendingCallbacks-a.DeferredCallbacks != a.BlockingCallbacks ||
-			(!literal(raw["callback_reconciliation_complete"], "true") && !literal(raw["callback_reconciliation_complete"], "false")) ||
-			literal(raw["callback_reconciliation_complete"], "true") != a.CallbackReconciliationComplete {
-			return bad()
-		}
-		if policy == "reconcile_all" && a.DeferredCallbacks != 0 {
-			return bad()
-		}
+	if err := a.decodeCallbackDiagnostics(raw, h); err != nil {
+		return bad()
 	}
 	if b, ok := raw["legacy_source"]; ok {
 		a.LegacySource, err = decodeAssessmentLegacy(b, route)
@@ -238,9 +212,76 @@ func decodeAssessmentHeartbeat(fields rawObject, h Heartbeat, route QueryRoute) 
 	return a, nil
 }
 
+func (a *HeartbeatAssessment) decodeCallbackDiagnostics(raw rawObject, h Heartbeat) error {
+	if _, present := raw["pending_callback_count"]; !present {
+		// A failed journal may be unreadable. Accept diagnostics only, never
+		// convert absent counts into an empty or reconciled callback backlog.
+		if !a.relayExecution() || h.StateText != "recovery_blocked" || a.RuntimeBlockedReason == "" ||
+			a.TransportRecoveryClear || h.Operations == nil || h.Operations.AcceptingQueryCommands ||
+			h.AcceptingTradeCommands || h.AcceptingCancelCommands {
+			return ErrQueryPublishGate
+		}
+		for _, key := range []string{"deferred_callback_count", "blocking_callback_count"} {
+			if _, present := raw[key]; present {
+				return ErrQueryPublishGate
+			}
+		}
+		if b, present := raw["callback_policy"]; present {
+			a.CallbackPolicy = textField(raw, "callback_policy")
+			if literal(b, "null") || !oneOf(a.CallbackPolicy, "local_assessment_only.v1", "reconcile_all") {
+				return ErrQueryPublishGate
+			}
+		}
+		if b, present := raw["callback_reconciliation_complete"]; present && !literal(b, "false") {
+			return ErrQueryPublishGate
+		}
+		a.callbackCountsUnavailable = true
+		return nil
+	}
+	n, err := nullableInteger(raw["pending_callback_count"])
+	if err != nil || n == nil || *n < 0 {
+		return ErrQueryPublishGate
+	}
+	a.PendingCallbacks = *n
+	policyKeys := []string{"callback_policy", "deferred_callback_count", "blocking_callback_count", "callback_reconciliation_complete"}
+	policyFields := 0
+	for _, key := range policyKeys {
+		if _, present := raw[key]; present {
+			policyFields++
+		}
+	}
+	a.CallbackReconciliationComplete = a.PendingCallbacks == 0
+	if policyFields != 0 {
+		policy := textField(raw, "callback_policy")
+		if policyFields != len(policyKeys) || (policy != "local_assessment_only.v1" && !((a.relayExecution() || a.PermissionProfile == "test_day_relay.v1") && policy == "reconcile_all")) {
+			return ErrQueryPublishGate
+		}
+		a.CallbackPolicy = policy
+		for key, dst := range map[string]*int64{"deferred_callback_count": &a.DeferredCallbacks, "blocking_callback_count": &a.BlockingCallbacks} {
+			n, e := nullableInteger(raw[key])
+			if e != nil || n == nil || *n < 0 || *n > a.PendingCallbacks {
+				return ErrQueryPublishGate
+			}
+			*dst = *n
+		}
+		if a.PendingCallbacks-a.DeferredCallbacks != a.BlockingCallbacks ||
+			(!literal(raw["callback_reconciliation_complete"], "true") && !literal(raw["callback_reconciliation_complete"], "false")) ||
+			literal(raw["callback_reconciliation_complete"], "true") != a.CallbackReconciliationComplete {
+			return ErrQueryPublishGate
+		}
+		if policy == "reconcile_all" && a.DeferredCallbacks != 0 {
+			return ErrQueryPublishGate
+		}
+	}
+	return nil
+}
+
 // Only the explicit TEST assessment profile can defer historical callbacks.
 // Transport/ACK safety remains an independent gate; deferred is not delivered.
 func (a HeartbeatAssessment) callbacksAllowAssessment() bool {
+	if a.callbackCountsUnavailable {
+		return false
+	}
 	if a.LegacySource != nil && a.LegacySource.Diagnostics.BlockingConflict {
 		return false
 	}

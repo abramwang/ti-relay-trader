@@ -2,6 +2,14 @@
 
 当前测试覆盖 Go 核心模块、Python SDK、交易日任务、临时 PostgreSQL migration/repository、9092 页面/API 轻量冒烟和关键运维页面 Playwright 交互。
 
+## 期货存储故障心跳
+
+`heartbeat_unavailable_test.go`为Relay合成故障注入，不是尚未收到的OC `blocked-heartbeats.json`。验证明确execution/recovery_blocked、原因非空、恢复未清且全部执行关闭时，可省略resource_usage及回调计数；原文不变、检查输出不补0/对账完成、查询发布仍拒绝。拒绝null、部分计数、伪就绪、伪恢复及正常profile缺字段，既有回调诊断保持。使用内存读取替身，不访问Redis/PG/柜台。
+
+复现：`go test -race ./internal/futures -run 'TestUnavailableJournalHeartbeat|TestAssessment|TestResidentProgress|TestExecutionAuthority|TestHeartbeatInspection' -count=1`。未配置隔离数据库的原有集成项会跳过，不算现场收件或部署通过；OC本轮完整原body到达后另行核验，不要求新增协议或材料格式。
+
+11-24验证：futures、inspect/capture/replies三个CLI及API相关包race回归和vet通过；本轮未设置数据库/Redis集成环境，不声称新增真实收件、存储回收或SDK测试通过。
+
 ## 期货DLQ交付独立复验
 
 `dlq_delivery_review*_test.go`读取两套OC脱敏报告的原字节，分别对应提交前工作区验证和8721871固定版复跑。各4场景覆盖JSON/SQLite在发布后未保存确认、确认保存后的窗口，共12条运输记录。校验报告/body/内层摘要、字节长度、观测身份、null、实际物理键及递增entry；发布未知后的两条body完全相同，确认后只有一条。不从这些离线记录推断宿主机已部署或真实SDK执行，OC的SDK调用0属于其报告。

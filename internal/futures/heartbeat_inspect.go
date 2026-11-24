@@ -202,12 +202,16 @@ func InspectTestHeartbeats(ctx context.Context, reader StreamReadClient, req Hea
 				g, ready := h.queryCollection()
 				a.ConnectionGeneration, a.QueryCollectionReady = g, &ready
 				a.RecoveryClear = &h.Assessment.TransportRecoveryClear
-				a.PendingCallbacks = &h.Assessment.PendingCallbacks
-				a.CallbackReconciliationComplete = &h.Assessment.CallbackReconciliationComplete
+				if !h.Assessment.callbackCountsUnavailable {
+					a.PendingCallbacks = &h.Assessment.PendingCallbacks
+					a.CallbackReconciliationComplete = &h.Assessment.CallbackReconciliationComplete
+				}
 				if h.Assessment.CallbackPolicy != "" {
 					a.CallbackPolicy = h.Assessment.CallbackPolicy
-					a.DeferredCallbacks = &h.Assessment.DeferredCallbacks
-					a.BlockingCallbacks = &h.Assessment.BlockingCallbacks
+					if !h.Assessment.callbackCountsUnavailable {
+						a.DeferredCallbacks = &h.Assessment.DeferredCallbacks
+						a.BlockingCallbacks = &h.Assessment.BlockingCallbacks
+					}
 				}
 			} else if h.Recovery != nil {
 				item.Classification = "transport_recovery_only"

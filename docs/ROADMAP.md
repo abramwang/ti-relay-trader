@@ -30,6 +30,8 @@
 
 ### 飞泰DCE前置测评
 
+11-24最新职责收口：按华鑫成功路径复用，不另建CTP专用协议、下游确认或恢复平台。OC本轮已确认正文缩减、未确认DLQ有界补充及存储故障心跳仅为工作树交付，待固定版本和原body核验；Relay已补仅关闭态的未知计数诊断兼容，合成回归不等于OC材料验收或在线部署。下一项固定修复、原目录升级验证稳定心跳和真实投递，再做授权DCE业务测试；不再以扩容、全量历史关联或重写共享客户端作为前置。细节见[职责收口](OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月24日以华鑫经验收口不另建ctp协议)。
+
 11-24 11:57 UTC最新：OC指定r7新session `ctpproc-b93d...`已有123条心跳，未见recovery_blocked、曾报告broker_ready=true，结算关闭；DLQ3856条真实原文及内层摘要/身份核验通过。当前缺口为末条心跳停在11:36:35.900 UTC，末次主文件预算仅剩671744字节但未报exhausted；请OC只读查存活/首错，不把早间d11a/r6失败带入新版本，不因Redis原文已发就推定当前ready或全量交付。Relay本轮只本地留证、未动PG位点/生产/权限，现场结果见[第15节](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#15-11月24日晚间新会话与真实dlq只读核验)。
 
 11-24 07:41现场接续：用户确认r7已部署，新会话仍出现`assessment_broker_session_failed/recovery_blocked`，未满额、两命令流0且DLQ不存在。Relay完成独立DLQ有界等待和原心跳位点续收，新会话37条原文核验一致；当前优先OC核对本会话首错/实际exe及调度，不重做协议或继续扩容。生产不变，不以离线交付通过替代真实握手及DLQ验收；详见[现场核对第14节](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#14-11月24日r7启动现场核对)。下述打包/部署状态为之前时点。
