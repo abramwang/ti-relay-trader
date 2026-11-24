@@ -651,3 +651,31 @@ OC已在源码定位`refreshDeferred`以`journal.recordRevision`失效分类缓�
 Relay持续接收reply/event、保留两条查询状态，独立处理DLQ的分类/积压；不把自己的收件进度作为OC交付门禁。明确结果和新鲜真实查询能力恢复后再发剩余持仓/资金，不重发前两笔。本轮仅材料及只读核对，未改OC、未启动新窗口或升级/重启服务；下一次正常停旧和升级仍保全原状态及未决消息。
 
 Relay相关定向futures及query/worker/replies CLI测试通过；这不是四查询、稳定性或交易验收。生产API PID1104025、worker PID1103954及388权限未变，未切环境、确认结算、发布报撤或修改Redis保留配置；本轮无新增wire/核心业务代码。
+
+## 19. r10新会话与启动恢复阻断
+
+**11月25日盘前接续，实读截至11-24 22:54 UTC（北京时间11-25 06:54）：已见新会话，尚未登录；当前是启动恢复阻断，不把r9背压超时或r8 FULL套到本版。** 用户确认r10已部署，材料注明固定业务提交`b9d88d1530a27c7ada74759cb3f6058894d27468`、程序SHA256=`a4ba5e00414488035d0ae3077409107c8875fcea8fb630a9b899a607a04f5851`。版本归属来自交付/用户，Relay未读取宿主机运行exe。
+
+### 离线材料与实际接收
+
+`reference/oc_ctp_feitai_r10_followup_20261124/`的5项摘要通过，连续查询JSON摘要=`72f0d0fc8ea7bf036a8dbeb82ac99bee8e4dc7937540082aebdc5cbbe7ab44df`。原`oc_ctp_feitai_r10_review_20261124`目录未在Relay本机找到，不能把OC报告的11项旧清单复核写成Relay独立完成；不为此阻塞现有报文兼容核验。
+
+- Relay用现有解析器独立复验8条心跳、订单/成交各一完整空页，原文保留、重复输入防重、另一查询不能完成当前请求均通过，无需改wire或放宽解析。
+- 这是`synthetic_only=true / real_sdk_calls=false / real_redis=false`的东吴旧范围离线样例，不是飞泰当前数据。OC报告55508历史加512新增、两查询SDK3/5、零结算确认/报撤；其测试ACK和完整空末页不核销现场查询。
+- 八条心跳的业务时刻均固定为2026-11-17T13:30:00+08:00；报告4870ms来自OC测试内部计时，不能从这些body独立复算，也不是现场延迟保证。两项CTest复跑属于OC提供日志，Relay未执行OC源码。
+
+22:50:02 UTC首次检查仍是旧r9于22:45:57.895发出的stopping，未沿用其ready。随后新session=`ctpproc-eab6a71ff0df2416ec0073816285401c`自22:50:31.935发布心跳；截至22:52:32.369共121条，最大间隔1020ms、全部recovery_blocked、broker_ready记录0。实际`runtime_blocked_reason=execution_startup_recovery_blocked`，TradingDay及连接代次为null，结算/查询/报撤关闭。pending/deferred均58011、callback blocking=0，主文件494718976/536870912、callbacks87787/100000，未报exhausted。这是启动恢复事实，不证明柜台连接/恢复/持续查询已通过，也不能仅凭旧命令pending1断言唯一阻因。
+
+### 原命令及DLQ责任
+
+旧成交命令仍为`relay-feitai-r9-20261124-1795529570179078587`、entry=`1795529570277-0`。本轮XPENDING精确读到同一entry/consumer，投递计数2；该计数不是SDK执行次数。PG仍仅两笔查询/一笔失败结果，交易命令0；本轮没有重新发布任何柜台命令。既有reply/event worker PID1245579持续等待，保留原owner/cursor和旧查询关联，未将新会话null交易日补成配置日期。
+
+本轮发现DLQ较原11712条新增16条，均为旧采集会话原文。按原owner/cursor经既有有界CLI续收16条，现11728条/61739669字节，与Redis原文/内层摘要及PG逐条相同；仍为原文pending，不产生订单/成交、查询结果或OC收件回执。最终owner=`ec01d94f822e690c7329494d494468063a3ddfe48b32ace5b070233d25d2cca0`，cursor=`1795560630546-0`，单次接收器已退出，reply/event服务未动。未改变64MiB本地待处理预算，DLQ分类/积压继续归Relay。
+
+证据`.runtime/feitai-test/r10-readonly-20261124T225233.000696084Z/`含121条新心跳、11728条DLQ、两原命令/一reply及PG逐条复验，原文SHA256=`b6c999e17b48feef9e9ba8ac188aa8b0e970e2bded3130645ce8f50b23361b40`。续收日志`relay-ctp-replies-20261124T225358.143672605Z.log`保留；新心跳本轮仅本地原文留存，未冒称推进PG心跳位点。生产API/worker、388权限、来源/run_id/epoch及OC状态未被Relay修改；无新登录、结算或报撤。
+
+### OC直接下一项
+
+请直接给新session的startup recovery具体reason及上述旧成交命令的持久记录，不再重复提交已通过的第一笔订单查询或整套材料。**若核对后唯一阻因是未完成的只读查询，应沿既有QUERY_FAILED和原命令关联如实收口中断/未完成，原结果发布确认后再处理ACK；不自动重新查询、不伪造空成功/SDK未调用，不把只读结果未知长期等同交易执行未知而封锁全账户。** 有可恢复的原结果则补投相同原文，不另造结果；实际身份/来源冲突、报撤执行未知及持久化故障仍单列处理，不能借上述原则清掉。
+
+r10调度修复已交付，下一步不再要求重复实现或扩容。当前仍缺具体恢复原因/原命令证据，不能由Relay强制ACK或代改OC journal；不为取证反复重启。明确旧责任及新鲜实际登录/查询能力后继续剩余持仓/资金采集，再推进原DCE测试批次。相关Relay解析/CLI定向测试通过，现场四查询和报撤仍未通过。

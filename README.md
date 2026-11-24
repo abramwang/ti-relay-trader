@@ -32,6 +32,8 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 ## 当前工作
 
+- **11-25盘前飞泰r10接续（实读11-24 22:54 UTC）**：材料5项摘要及8条心跳/两离线查询兼容复验通过，用户确认部署b9d88d15。实读新eab6会话121条心跳、最大间隔1.02秒，但全为`execution_startup_recovery_blocked`，交易日/代次null、broker_ready=false、callback blocking=0，不能称已登录。旧成交查询仍pending1，投递计数2不代表SDK执行两次；请OC核对具体启动恢复原因，若仅只读未完成则按原命令失败回执/发布后ACK收口，不重查或无限阻断全账户。新增16条DLQ已按原位点落库，现11728条/61739669字节原文及PG一致。reply/event服务保留、生产及388权限不变，无新柜台命令/结算/报撤；见[第19节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#19-r10新会话与启动恢复阻断)。
+
 - **11-24 14:29 UTC飞泰r9接续**：新材料6项摘要、7条相邻审计及独立故障记录校验通过；3条心跳/命令/reply与Relay原文相同，命令/reply与PG相同。订单SDK3为27.437秒后记录timeout，无行/无末页、错误null；成交仍未回、PEL pending1。首错明确是14:13:20.315653的4096回调队列背压等待超时，不是FULL或登录失败。OC已定位无关只读命令使分类缓存失效并全量重扫pending的代码路径，下一项收敛为缩小失效范围及有界分片，不扩容/延时/清历史；具体远端耗时仍未证明，SDK4也尚无父命令关联。现有11712条DLQ/61656828字节已原文落库，独立reply/event worker PID1245579继续等待。持仓/资金未发，无新结算/报撤，生产及388权限不变。见[第18节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#18-r9现场只读查询与回调阻断)。
 
 - **11-24 13:24 UTC飞泰r8现场**：用户确认r8启动，实读新session `ctpproc-174440f8b003426c08d9ce9497f5d5bf`、代次1、TradingDay20261124；13:17:06登录/查询可用，13:18:14.458首次明确`journal_sqlite_full/recovery_blocked`，随后故障心跳继续，未发送柜台命令。独立TEST reply/event worker已对齐本会话；现有5520条DLQ、29096733字节全部落PG，与Redis取证原文/SHA逐条一致，续读0新增，不生成业务事件或向OC发收件确认。OC下一项核对实际回收和已确认正文缩减，不继续扩容/反复登录；生产API/worker、388权限未变。见[当前现场交接第17节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#17-r8现场登录后sqlite-full与真实dlq收件)。下条是本轮开始前的准备状态。

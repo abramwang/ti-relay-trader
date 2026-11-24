@@ -1,6 +1,6 @@
 # relay 开发路线图
 
-更新时间：`2026-11-24`（Asia/Shanghai）
+更新时间：`2026-11-25`（Asia/Shanghai）
 
 ## 状态口径
 
@@ -29,6 +29,8 @@
 ## 当前优先级
 
 ### 飞泰DCE前置测评
+
+11-25盘前r10：用户确认已部署，Relay实读新eab6会话心跳连续但`execution_startup_recovery_blocked`，交易日/代次null，未登录；不能重复套用r9背压或r8 FULL。原成交查询仍pending1，本轮无新命令。**直接下一项是核对startup recovery及原查询记录，若仅只读未完成则沿原失败回执/发布后ACK机制收口，不重查、不伪造成功、不永久阻断全账户。** 实际交易未知/身份/来源冲突仍保留。r10已固定调度修复、5项材料摘要及Relay原报文兼容复验通过，不再重复开发或扩容；新增16条DLQ已续收，现11728条原文与PG一致。生产不变，详见[第19节](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#19-r10新会话与启动恢复阻断)。
 
 11-24 14:29 UTC r9接续：新材料6项摘要、7条相邻审计、命令/reply与Relay原文/PG比对通过；订单SDK3记录timeout而非空成功，成交未回、PEL pending1。首错已明确为14:13:20.315653的`native_trade_notification_backpressure_timeout`，不是FULL或登录失败。**当前优先OC修复无关只读命令引发的分类缓存全量失效，并将必要历史复查分片，让查询/回调/心跳有界调度；保留真正本地身份/dispatch变化的复查。** 源码风险已定位，远端单函数耗时未证实；第二条成交命令SDK关联及result/outbox/ACK仍缺，不由SDK4同步0推定。Relay保持独立收件、继续自身DLQ分类/积压工作，不增加下游确认。现有11712条DLQ已原文落PG；未发持仓/资金、结算或报撤，不重发或重启，不以扩容/延时/清历史代替修复。详见[第18节](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#18-r9现场只读查询与回调阻断)，下列r8首错待核对状态为历史。
 
