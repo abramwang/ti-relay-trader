@@ -32,6 +32,8 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 ## 当前工作
 
+- **11-24 11:57 UTC飞泰r7新会话只读复核**：实读`ctpproc-b93d55577d42f3375d0bda89650d1aa7`、代次1、TradingDay20261124；123条心跳无recovery_blocked，121条报告broker_ready=true，结算未确认/报撤false。DLQ已到Redis3856条，原文/内层摘要/观测身份校验通过，含六个采集会话，不当新交易。最新hb-123停在11:36:35.900 UTC，复查陈旧约21分钟；SQLite主文件距预算671744字节，不能据此直接认定停更原因。已请OC只查本会话本地首错/存活，不重启/确认结算；早间旧会话不作为本版失败。仅本地留证、PG位点不动，生产及388配置不变。见[新会话核验第15节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#15-11月24日晚间新会话与真实dlq只读核验)。
+
 - **11-24 恢复涌盈波动率307000051388**：按用户通知仅将私有生产配置该户`enabled/trading_enabled`由false恢复true，其他全部配置结构化比较一致；387保持false/false。复用现有二进制重启API/worker，指纹不变、不迁移，生产公网accounts及本机routes确认6配置/3启用/3允许交易；readiness仍因`HEARTBEAT_STALE`不可报单，不强制就绪。未启动OC、发单撤单、查询柜台或补跑历史任务；下一轮默认盘前/收盘/绩效任务重新选择388，不追认停用期间覆盖。配置/API定向回归通过，操作前后证据和受限配置备份在`.runtime/account-reenable-307000051388-20261124/`，均不入Git。
 
 - **11-24 07:41飞泰r7现场接续**：用户确认r7已部署；实读新session `ctpproc-d11a37205b4ace3d9d24760d724b864b`于07:38:31转为`assessment_broker_session_failed/recovery_blocked`，blocking4097、callbacks36977/100000未满额。run_id/epoch未变、命令0，90秒DLQ窗口新增0且流仍不存在。Relay按原位点补收14009条心跳，其中新会话37条与Redis原文/SHA逐条一致，最大消息时刻间隔27.409秒。已请求OC首错审计及运行程序指纹，不凭计数猜根因、不反复登录扩容。下一项见[现场核对第14节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#14-11月24日r7启动现场核对)；生产/权限不变，无柜台命令。

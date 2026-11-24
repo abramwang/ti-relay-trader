@@ -2,6 +2,12 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 11月24日晚间r7新会话核验
+
+新会话`ctpproc-b93d55577d42f3375d0bda89650d1aa7`与下节早间d11a及r6失败分开：本轮123条心跳无recovery_blocked、已报告broker_ready=true，结算/报撤关闭；3856条DLQ真实到Redis，原文编码/内层摘要及观测身份校验通过。交付边界不变，不要求OC等待Relay落库，本轮也未推进PG位点或发布任何柜台命令。
+
+当前需查的是心跳停更：最新hb-123为11:36:35.900 UTC，11:57复查已陈旧约21分钟。末条主文件预算剩671744字节、warning=true/exhausted=false，不单凭此认定根因。请OC只读核对进程存活和该时刻之后首条本地错误/发布记录，不重启、不再次确认结算、不清状态、不重新打材料包。此前旧会话失败不作为r7新会话结果，完整证据及边界见[第15节](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#15-11月24日晚间新会话与真实dlq只读核验)。
+
 ## 11月24日r7现场未通过
 
 用户确认已部署r7，Relay实读新会话`ctpproc-d11a37205b4ace3d9d24760d724b864b`，07:38:31转为`recovery_blocked / assessment_broker_session_failed`；callbacks36977/100000未满、blocking4097，输入命令0。run_id/epoch未变；90秒DLQ等待新增0、07:41复查流仍不存在，不能把仅本地保留当在线交付。
