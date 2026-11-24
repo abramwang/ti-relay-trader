@@ -544,3 +544,46 @@ Relay22:27:15独立读取同一session，心跳年龄589ms，仍为原阻断及2
 保留原config/data/flow/epoch/结算记录；`delivery_receipt`写入后不单独覆盖旧r7降级，不恢复旧状态重放。当前结算关闭不因升级自动打开，未确认过当日结算时另按已授权决定执行。若升级/启动/投递失败，只回该会话首错及必要相邻记录，不再生成大材料包、反复登录或换新路由。
 
 Relay六个独立CLI已构建到`.runtime/feitai-test/prepared-20261124/`，未覆盖运行中的二进制、替换worker或改业务接收位点。A开始前由Relay完成旧worker的准确PID停止/位点核对及新会话绑定，保留旧事实；这项不转给OC。不建立输出消费组或ACK OC。DCE此次不抵扣CFFEX三日日盘、生产资金范围或最终券商硬件采集验收。本轮只做代码、离线/隔离验证和在线只读准备，没有部署、结算、查询或交易。
+
+## 17. r8现场登录后SQLite FULL与真实DLQ收件
+
+**11-24 13:24 UTC现场结果：r8新会话曾登录/查询就绪，随后明确SQLite FULL；四查询和报撤尚未开始。** 用户已通知r8启动，版本归属依据用户及OC交接，Relay未直接读取宿主机运行exe。不将此前r6握手失败或r7停更作为本次结果，不以当前进程/心跳存活宣称柜台可执行。
+
+### 新会话与首个关闭态
+
+路由仍为`test / ctp_1022 / 600102001`，session=`ctpproc-174440f8b003426c08d9ce9497f5d5bf`，generation=1、TradingDay=20261124。来源run_id、epoch及两命令组未改变。
+
+| UTC时间（北京时间加8小时） | Redis原文事实 |
+| --- | --- |
+| 13:17:05.052 | hb-1，`broker_not_ready`；SQLite488394752字节、callbacks67690 |
+| 13:17:06.917 | 登录及查询可用；结算未确认，报单/撤单关闭 |
+| 13:18:14.320 | 最后正常心跳：file_bytes=536498176/536870912，剩372736字节；callbacks=80618/100000，pending/deferred58547，blocking0，commands0 |
+| 13:18:14.458 | 首条`recovery_blocked`，原因`journal_sqlite_full`；entry=`1795526294462-0`，broker/query/submit/cancel关闭 |
+| 13:22:06.718 | hb-285仍在发布故障诊断；本次保留285条心跳，52条报告broker_ready，最大produced_at间隔1.512秒，不冒称端到端延迟验收 |
+
+精简故障原文省略resource_usage和回调计数，Relay按未知处理，不能用内部结构体零值声称pending=0、责任解除或存储释放。心跳报告的是SQLite FULL，不证明物理磁盘耗尽；需结合OC第一条原生主/扩展码及失败语句。实际限制并非100000回调条数已用尽。Relay首读13:17后尚在核对接收，未发送任何柜台查询；故障后没有抢发或重试。
+
+### 已完成的Relay接收
+
+- 保持生产API PID1104025、worker PID1103954及388权限不变。仅对旧独立TEST worker PID422790发送SIGTERM、确认退出并保留旧PID/log/config，然后用已验证CLI和新会话配置启动PID1228297。沿用原service_id、source/epoch与独立PG，不迁移或清除原接收责任。
+- reply/event接收器已运行，但两流尚不存在，仍为`waiting_stream`；不虚构owner/成功查询或业务投影。实际配置`.runtime/feitai-test/capture-r8.json`、日志`worker-r8.log`、PID记录`worker-r8.pid`。这不是生产服务部署或OC重启。
+- 13:22:30至13:22:43 UTC，既有DLQ通过XREAD全部收至独立PG：**5520条/29096733原文UTF-8字节**，范围`1795519992925-0`至`1795526294236-0`。此前3856条之后新增1664条仍保留旧采集会话/原produced_at，不重写成r8采集，不把回放当新成交。
+- 5520条的单body、路由/原生身份、内层摘要/长度、观测ID及null关联全部通过；4097条订单通知、1412条成交通知、11条报单错误，来自六个旧采集会话。无同观测ID异正文冲突或相同ID重复；这不是柜台经济成交去重或全历史交付证明。
+- Redis取证文件与PG全部entry/body/长度/SHA逐条一致。PG仍pending5520、delivered0，业务事件/成交/命令登记均0，表示Relay后续原文处理责任，不是OC命令PEL或OC等待收件确认。没有向OC发送回执，没有创建输出消费组、XACK、裁剪或删除Redis消息。
+- 有界DLQ接收正常结束后，显式携原owner/cursor续读，新增0条，位点保持；没有靠清空收件记录“重验”。当前DLQ owner=`91d1dd41a103a1ba2c42b943844b84e166bcb720ff50af6664f7f6a4a568f676`、cursor=`1795526294236-0`。本次DLQ采集已退出，持续reply/event接收保留，不能将其描述为已有DLQ常驻服务。
+
+独立数据库仍为`relay_ctp_feitai_20261123_test`，Unix socket端口15435。原hb PG位点`1795477150141-0`、14459条/41912696字节未跳转；本次285条新心跳保留在本地原文证据，不冒称已补齐整段hb PG积压。
+
+13:24:52 UTC复查：原run_id/epoch不变，Redis7.0.15/master、AOF/everysec、noeviction、evicted_keys=0，两命令流长度0，两组pending/lag实读0。reply/event不存在、DLQ5520条。Redis设置正常不替代存储持久性认证，也不是OC本地SQLite可写证明。
+
+本地证据仅保留受限路径，不提交账户原始回报：
+
+- `.runtime/feitai-test/r8-readonly-20261124T132207.514013461Z/`：285条hb及5520条DLQ原文、统计、PG逐条验证；`originals.jsonl` SHA256=`103fbb4305abaeaaa50320445a12aaa360b2403609806cee506ce9d6ce9a18a8`。
+- `.runtime/feitai-test/relay-ctp-replies-20261124T132229.996391138Z.log`及`...132416.554366367Z.log`：首次落库和0新增续读；保留首次owner及最终owner，不伪造delivered。
+- `.runtime/feitai-test/preflight-20261124T132453.026862143Z.json`及`heartbeat-inspection-*.json`：源/epoch/命令流和心跳只读检查。单个预检工具的`capture_started=false`仅指该工具自身无启动副作用，不覆盖本节已完成的接收操作。
+
+### 直接下一项
+
+已请求OC仅提供本会话首次FULL、启动prepare真实回收结果、已确认delivery_receipt数量、未确认DLQ正文数量/字节及失败语句。重点核对**已确认正文的运行中缩减是否实际生效、旧积压是否在交付前占满可写空间**；这些是待核实的问题，不把推测写成既定根因。修复当前交付后保留/调度缺陷，不再提高预算、不等待Relay落库确认、不清未确认责任或换路由重跑。
+
+Stage A只完成登录观察、独立故障诊断及现有DLQ收件，四查询和交易均未执行。待真实查询ready恢复后按当前会话继续四查询，不重新做材料/协议回签；第16节B仍是日盘候选，先解决这一实际阻断，不以赶时间放开发送。生产未切换、OC未被Relay启停，未确认结算或发布报撤。
