@@ -32,6 +32,8 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 ## 当前工作
 
+- **11-24 14:17 UTC飞泰r9现场**：材料14项摘要通过，用户已部署a5b81646；实读新session `ctpproc-cceb83429d44d83ee830423b6cf21099`、代次1、TradingDay20261124，先登录/查询就绪。本会话仅发布订单和成交两查询：订单返回`failed/query_not_complete_success`、raw_completed=false；成交未返回，OC命令PEL pending1。14:13:36.695首次`assessment_native_callback_failure/recovery_blocked`，本轮未见FULL；查询同期心跳间隔57.276秒及46.741秒，不能称稳定性通过。Relay已将现有11712条DLQ/61656828字节及两命令/一回执核验落库，reply/event独立worker PID1245579继续等待。持仓/资金未发，无结算/报撤，生产及388权限不变。OC直接核对查询首错、原生回调reason和未决成交查询，不重做协议或回收整改；见[第18节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#18-r9现场只读查询与回调阻断)。
+
 - **11-24 13:24 UTC飞泰r8现场**：用户确认r8启动，实读新session `ctpproc-174440f8b003426c08d9ce9497f5d5bf`、代次1、TradingDay20261124；13:17:06登录/查询可用，13:18:14.458首次明确`journal_sqlite_full/recovery_blocked`，随后故障心跳继续，未发送柜台命令。独立TEST reply/event worker已对齐本会话；现有5520条DLQ、29096733字节全部落PG，与Redis取证原文/SHA逐条一致，续读0新增，不生成业务事件或向OC发收件确认。OC下一项核对实际回收和已确认正文缩减，不继续扩容/反复登录；生产API/worker、388权限未变。见[当前现场交接第17节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#17-r8现场登录后sqlite-full与真实dlq收件)。下条是本轮开始前的准备状态。
 
 - **11-24 r8原文与联调准备**：收到`RELAY_HANDOFF.md`确认固定48ab0e68、包已完成但未部署；六条1515字节故障body及摘要核验通过，新增精简关闭态诊断兼容、原文落库及换owner续读回归，不新增wire。现场13:06 UTC仍旧b93d心跳陈旧约89分钟、命令0；独立worker仍旧会话，未冒称新收件已运行。安排原目录升级后先登录/心跳/DLQ，再于Meridian新鲜日盘行情下整批DCE报撤；见[可转OC的第16节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#16-r8原文复验与联合执行安排)。仅源码/隔离测试/只读检查，生产及388权限未变，无柜台动作。

@@ -587,3 +587,48 @@ Relay六个独立CLI已构建到`.runtime/feitai-test/prepared-20261124/`，未�
 已请求OC仅提供本会话首次FULL、启动prepare真实回收结果、已确认delivery_receipt数量、未确认DLQ正文数量/字节及失败语句。重点核对**已确认正文的运行中缩减是否实际生效、旧积压是否在交付前占满可写空间**；这些是待核实的问题，不把推测写成既定根因。修复当前交付后保留/调度缺陷，不再提高预算、不等待Relay落库确认、不清未确认责任或换路由重跑。
 
 Stage A只完成登录观察、独立故障诊断及现有DLQ收件，四查询和交易均未执行。待真实查询ready恢复后按当前会话继续四查询，不重新做材料/协议回签；第16节B仍是日盘候选，先解决这一实际阻断，不以赶时间放开发送。生产未切换、OC未被Relay启停，未确认结算或发布报撤。
+
+## 18. r9现场只读查询与回调阻断
+
+**截至11-24 14:17 UTC：r9实际登录，订单查询失败、成交查询未决，进入原生回调阻断；不能宣布四查询或交易测试通过。** 已收到`reference/oc_ctp_feitai_r8_full_20261124/RELAY_RESPONSE.md`，本目录14项摘要通过。固定源码`a5b81646c45ac0b06b8c7b4ce5638c1d3fb8dc61`、发布exe SHA256=`352ea8b98c4c5da99e0efd6ca3c65ce298a96461e84c7376c06b5ff174fd205f`，部署归属来自用户，未直接读取宿主机运行文件。
+
+### r8核对已闭合的部分
+
+OC提供的宿主机原文明确首次SQLite `operation=step code=13 primary_code=13`在21:18:14；其后才出现journal不可用及队列4096。prepare已经缩减3856条、回收48402432字节，运行中又缩减1648条；不能继续写成未升级或未回收。全journal含delivery_receipt5504、已确认仍带正文16、无本地确认的已编码DLQ25328、未编码延期33203。未确认不等于Redis必无原文，其他16567条非pending记录也不据数量判定可删除。
+
+r9将80%容量预警时的顺序改为先投递/保存确认/缩减，再摄取至多16条新回调；未改512MiB/100000、wire、授权或下游确认。OC慢速对照及10项CTest为其离线验证，Relay只核验材料摘要/语义，没有重跑OC源码或将临时目录安装演练当宿主机验收。
+
+### 当前会话及两笔只读命令
+
+同一固定路由/来源/epoch；session=`ctpproc-cceb83429d44d83ee830423b6cf21099`、generation=1、TradingDay20261124。14:09:33.337 UTC首条新心跳，14:09:35.373登录/查询ready。结算始终false、报单/撤单始终false。14:08首次读取仍是陈旧r8，未将其FULL归于r9。
+
+| 动作 | 实际登记/发布及回执 | 本轮结论 |
+| --- | --- | --- |
+| `order.list.query` | PG command1；message=`relay-feitai-r9-20261124-1795529486038791755`；14:11:26.150 UTC发布entry=`1795529486150-0`；reply=`1795529514315-0` | failed/QUERY_FAILED，message=`query_not_complete_success`；ticket1、SDK3、同步0、raw_completed=false、snapshot_applied=false、callback_error_id=null。失败回执已落库并关联，不是完整空订单或柜台成功 |
+| `fill.list.query` | PG command2；message=`relay-feitai-r9-20261124-1795529570179078587`；14:12:50.277 UTC发布entry=`1795529570277-0` | 首笔失败后等到同会话新鲜query ready才发布；目前没有reply，OC命令PEL pending1。不能据无回执猜SDK未调用、失败或空成交，也不补发 |
+| 持仓/资金 | 未登记、未发布 | 后续阻断后停止，不能写成四查询已执行 |
+
+两笔均经现有CLI先登记PG再发`cmd.query`，新消息/幂等身份；未手工XADD业务命令。首次本地准备误用了UTC `Z`时间格式，被既有`+08:00`命令校验在登记/发送前拒绝，PG/Stream仍0；保留原失败文件后修正本地生成器，未放宽协议。上表是随后实际发出的两笔，不隐去准备失败，也不将其当第三笔柜台查询。
+
+### 新阻断和心跳停顿
+
+- 订单查询同期心跳从14:11:26.788至14:12:24.064间隔**57.276秒**，随后同进程恢复query ready；不是Relay重启或再次登录。
+- 成交查询同期心跳从14:12:49.954至14:13:36.695间隔**46.741秒**；后一条首次报告`assessment_native_callback_failure/recovery_blocked`，entry=`1795529617362-0`。查询/报撤关闭，后续故障心跳持续。
+- 当前主文件529657856/536870912字节，callbacks87787/100000，均未报exhausted；pending58855、deferred54758、blocking4097。这是心跳观测，不据4097推定队列先满、经济冲突或4097笔交易；本轮没有SQLite FULL心跳。
+- 已请OC只查首次原生回调reason/stage/sequence、两查询的原始请求/行/末页及同步返回；尤其核对成交命令的dispatch/result/outbox/ACK。普通查询期间的长停顿是事实，是否由SDK调用、主循环处理或背压导致仍待本地审计，不只凭时间相关性定根因。
+
+### 收件与保留范围
+
+只替换独立TEST receiver：准确停止PID1228297，保留旧配置/日志/位点，启动PID1245579，使用`capture-r9.json`及原service_id；未启停OC或生产API/worker。reply receiver owner=`26d2c35cbdd1295773612b08e55fe44dad863993b58dbebce43aa336af3d08d9`、cursor=`1795529514315-0`。失败reply已交给命令结果处理，`delivered`不代表订单查询成功；event流仍不存在。
+
+DLQ从原5520条位点分两段再收3072和3120条，现有**11712条/61656828字节**均与Redis原文、内层摘要、观测ID/null关联核验一致；无同ID异正文冲突。两条实际命令及一条失败reply也逐字节/SHA与PG一致。DLQ终点=`1795529612659-0`，owner=`9996c586519d19c18958a5bb16e4e22ea3aa0a07e9ebc664b202ba617b2d4282`。包含六个旧采集会话，新增6192条发布不改原采集身份，也不当成r9新订单/成交。
+
+DLQ的11712条仍pending、业务事件/成交投影0；此为Relay后续分类责任，与OC命令PEL pending1分别记录，无OC收件回执或业务清零。两段有界采集均已退出，reply/event worker继续等待。DLQ原文积压已占约58.8MiB/64MiB，后续须按Relay自己的处理/保留能力续收，不能伪标delivered或将该工作反推OC。本轮没有因该预算拒收数据，也不将当前尾部核验写成OC全部历史已交付。
+
+证据在`.runtime/feitai-test/r9-readonly-20261124T141517.215705555Z/`：198条本会话心跳、11712条DLQ、两条命令和一条reply及PG验证；原文文件SHA256=`5c28bd6f34415c27b7ae6bd9d8a7ad059a86f1ab70efbd530550884e5bc78deb`。收件日志为`relay-ctp-replies-20261124T141200.482044256Z.log`、`...141617.127341690Z.log`。14:12的前一份只读取证摘要中`broker_commands=0`仅指该取证程序没有发送命令，不覆盖独立query CLI实际发布；最终证据明确区分观察计数与工具副作用。原始材料、配置、命令原文和证据均不提交Git。
+
+### 当前推进边界
+
+OC直接修复现有查询/回调处理的实际故障并核对未决成交查询；不重做r8回收证明、协议、容量平台或大材料包，不清pending/重建路由，不以新ID绕过未决查询。Relay保持持续reply/event收件，等待明确结果及真实能力恢复后再发剩余持仓/资金，不重发前两笔。下一次变更/重启仍须保全原状态，不能借“只读查询”忽略未决消息责任。
+
+Relay相关定向futures及query/worker/replies CLI测试通过；这不是四查询、稳定性或交易验收。生产API PID1104025、worker PID1103954及388权限未变，未切环境、确认结算、发布报撤或修改Redis保留配置；本轮无新增wire/核心业务代码。
