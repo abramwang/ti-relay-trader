@@ -4,9 +4,13 @@
 
 ## 期货存储故障心跳
 
-`heartbeat_unavailable_test.go`为Relay合成故障注入，不是尚未收到的OC `blocked-heartbeats.json`。验证明确execution/recovery_blocked、原因非空、恢复未清且全部执行关闭时，可省略resource_usage及回调计数；原文不变、检查输出不补0/对账完成、查询发布仍拒绝。拒绝null、部分计数、伪就绪、伪恢复及正常profile缺字段，既有回调诊断保持。使用内存读取替身，不访问Redis/PG/柜台。
+11-24原文接续：`ctp_blocked_heartbeat_review_20261124.json`原样保存用户附件，SHA256=`fe973c0030366fe9725d555f529487eb1dda594a5505070f8d4c7242ecfb24f2`。JSON/SQLite两组各3条`published_blocked_heartbeats[].body`，均1515字节；另有2条启动观察。全部是OC测试替身输出，真实SDK/Redis均false，禁止向业务账户流投递。
 
-复现：`go test -race ./internal/futures -run 'TestUnavailableJournalHeartbeat|TestAssessment|TestResidentProgress|TestExecutionAuthority|TestHeartbeatInspection' -count=1`。未配置隔离数据库的原有集成项会跳过，不算现场收件或部署通过；OC本轮完整原body到达后另行核验，不要求新增协议或材料格式。
+`heartbeat_blocked_review*_test.go`直接校验原body/长度/摘要/物理键及观察一致性，验证实际精简的5项admission、空缺事实不补造、所有执行关闭、伪ready/身份/镜像/部分字段拒绝；隔离PG按原body留存并换owner续读，原摘要/顺序/pending不变，历史诊断不恢复许可。首次测试路由误选旧asset-retest后改为材料PM范围，再复现并修正原解析缺口；未改OC字节。专项隔离PG/本地Redis及race命令沿用下节，`-run 'TestBlockedReview|TestHeartbeatAudit|TestHeartbeatCannotDispatch|TestDLQ|TestResidentCaptureBounds' -timeout 5m`，7.143秒通过；不冒称重新运行OC存储修复或真实部署。
+
+`heartbeat_unavailable_test.go`为前一轮Relay合成故障注入，不替代上面的OC原body。验证明确execution/recovery_blocked、原因非空、恢复未清且全部执行关闭时，可省略resource_usage及回调计数；原文不变、检查输出不补0/对账完成、查询发布仍拒绝。拒绝null、部分计数、伪就绪、伪恢复及正常profile缺字段，既有回调诊断保持。使用内存读取替身，不访问Redis/PG/柜台。
+
+复现：`go test -race ./internal/futures -run 'TestUnavailableJournalHeartbeat|TestAssessment|TestResidentProgress|TestExecutionAuthority|TestHeartbeatInspection' -count=1`。未配置隔离数据库的原有集成项会跳过，不算现场收件或部署通过；原body到达后的独立核验见上方，不要求新增协议或材料格式。
 
 11-24验证：futures、inspect/capture/replies三个CLI及API相关包race回归和vet通过；本轮未设置数据库/Redis集成环境，不声称新增真实收件、存储回收或SDK测试通过。
 

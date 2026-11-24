@@ -24,6 +24,7 @@ type HeartbeatAssessment struct {
 	DeferredCallbacks, BlockingCallbacks                                                          int64
 	CallbackReconciliationComplete                                                                bool
 	callbackCountsUnavailable                                                                     bool
+	minimalBlockedDiagnostics                                                                     bool
 	NativeDepthRequestID                                                                          *int64
 	Static                                                                                        *AssessmentStatic
 	Limits                                                                                        *AssessmentLimits
@@ -70,6 +71,9 @@ func decodeAssessmentHeartbeat(fields rawObject, h Heartbeat, route QueryRoute) 
 	if _, present := raw["authorization_owner"]; present {
 		if err := a.decodeRelayExecution(raw, h); err != nil {
 			return bad()
+		}
+		if a.minimalBlockedDiagnostics {
+			return a, nil
 		}
 	} else {
 		if !validID(a.AssessmentID) || len(a.AssessmentID) > 128 || !native(a.Symbol, 80, false) || a.Exchange != "SHFE" || !validTime(textField(raw, "expires_at")) {

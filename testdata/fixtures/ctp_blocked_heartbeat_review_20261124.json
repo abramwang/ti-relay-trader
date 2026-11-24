@@ -1,0 +1,700 @@
+[
+  {
+    "heartbeats": [
+      {
+        "accepting_cancel_commands": false,
+        "accepting_query_commands": false,
+        "accepting_trade_commands": false,
+        "adapter_context": {
+          "admission_evidence": {
+            "asset_scope_verified": false,
+            "authorization_owner": "relay",
+            "blocking_callback_count": 0,
+            "callback_policy": "local_assessment_only.v1",
+            "callback_reconciliation_complete": true,
+            "cancel_attempts": 0,
+            "deferred_callback_count": 0,
+            "instrument_reason": "instrument_missing",
+            "instrument_usable": false,
+            "local_orders_only": true,
+            "native_depth_request_id": null,
+            "native_limits_fresh": false,
+            "native_order_snapshot_ready": false,
+            "order_projection_ready": false,
+            "order_ref_ready": false,
+            "order_snapshot_scope": "full_native_current_session",
+            "pending_callback_count": 0,
+            "per_command_native_validation": false,
+            "position_snapshot_ready": false,
+            "process_lifecycle": {
+              "mode": "resident_execution.v1",
+              "process_duration_seconds": 0
+            },
+            "query_execution": {
+              "ready": false,
+              "reason": "broker_not_ready"
+            },
+            "resource_usage": {
+              "journal": {
+                "exhausted": false,
+                "metrics": {
+                  "callbacks": {
+                    "exhausted": false,
+                    "limit": 10000,
+                    "remaining": 10000,
+                    "used": 0,
+                    "warning": false
+                  },
+                  "commands": {
+                    "exhausted": false,
+                    "limit": 2000,
+                    "remaining": 2000,
+                    "used": 0,
+                    "warning": false
+                  },
+                  "conflicts": {
+                    "exhausted": false,
+                    "limit": 10000,
+                    "remaining": 10000,
+                    "used": 0,
+                    "warning": false
+                  },
+                  "deliveries": {
+                    "exhausted": false,
+                    "limit": 10000,
+                    "remaining": 10000,
+                    "used": 0,
+                    "warning": false
+                  },
+                  "events": {
+                    "exhausted": false,
+                    "limit": 10000,
+                    "remaining": 10000,
+                    "used": 0,
+                    "warning": false
+                  },
+                  "file_bytes": {
+                    "exhausted": false,
+                    "limit": 67108864,
+                    "remaining": 67108477,
+                    "used": 387,
+                    "warning": false
+                  },
+                  "messages": {
+                    "exhausted": false,
+                    "limit": 10000,
+                    "remaining": 10000,
+                    "used": 0,
+                    "warning": false
+                  }
+                },
+                "revision": 1,
+                "warning": false
+              },
+              "query_commands_received": 0
+            },
+            "submit_attempts": 0,
+            "trade_preparation_pending": false,
+            "trade_response_pending": false
+          },
+          "connection_generation": null,
+          "operation_reasons": {
+            "cancel": "broker_not_ready",
+            "query": "broker_not_ready",
+            "submit": "broker_not_ready"
+          },
+          "runtime_mode": "test_broker_assessment",
+          "transport_recovery_clear": true
+        },
+        "broker_ready": false,
+        "counter_session_id": "ctpproc-5bd5ba857833a05676c239881c726afa",
+        "message_id": "ctpproc-5bd5ba857833a05676c239881c726afa-hb-1",
+        "message_type": "heartbeat",
+        "order_snapshot_ready": false,
+        "payload": {
+          "accepting_cancel_commands": false,
+          "accepting_query_commands": false,
+          "accepting_trade_commands": false,
+          "broker_ready": false,
+          "counter_session_id": "ctpproc-5bd5ba857833a05676c239881c726afa",
+          "order_snapshot_ready": false,
+          "product_type": "futures",
+          "redis_ready": true,
+          "schema_version": "ctp.f0.draft.2",
+          "settlement_confirmed": false,
+          "state": "DEGRADED",
+          "state_text": "broker_not_ready",
+          "trade_date": null
+        },
+        "produced_at": "2026-11-17T13:30:00+08:00",
+        "protocol": "relay.stream.v1",
+        "redis_ready": true,
+        "routing": {
+          "account_id": "300052141",
+          "broker_id": "ctp_4900",
+          "env": "test",
+          "gateway_id": "ctp-dongwu-assessment-pm-20261117"
+        },
+        "settlement_confirmed": false,
+        "state": "DEGRADED",
+        "state_text": "broker_not_ready"
+      },
+      {
+        "accepting_cancel_commands": false,
+        "accepting_query_commands": false,
+        "accepting_trade_commands": false,
+        "adapter_context": {
+          "admission_evidence": {
+            "authorization_owner": "relay",
+            "per_command_native_validation": false,
+            "process_lifecycle": {
+              "mode": "resident_execution.v1",
+              "process_duration_seconds": 0
+            },
+            "query_execution": {
+              "ready": false,
+              "reason": "recovery_blocked"
+            },
+            "runtime_blocked_reason": "journal_callback_conflict"
+          },
+          "connection_generation": 1,
+          "operation_reasons": {
+            "cancel": "recovery_blocked",
+            "query": "recovery_blocked",
+            "submit": "recovery_blocked"
+          },
+          "runtime_mode": "test_broker_assessment",
+          "transport_recovery_clear": false
+        },
+        "broker_ready": false,
+        "counter_session_id": "ctpproc-5bd5ba857833a05676c239881c726afa",
+        "message_id": "ctpproc-5bd5ba857833a05676c239881c726afa-hb-3",
+        "message_type": "heartbeat",
+        "order_snapshot_ready": false,
+        "payload": {
+          "accepting_cancel_commands": false,
+          "accepting_query_commands": false,
+          "accepting_trade_commands": false,
+          "broker_ready": false,
+          "counter_session_id": "ctpproc-5bd5ba857833a05676c239881c726afa",
+          "order_snapshot_ready": false,
+          "product_type": "futures",
+          "redis_ready": true,
+          "schema_version": "ctp.f0.draft.2",
+          "settlement_confirmed": false,
+          "state": "DEGRADED",
+          "state_text": "recovery_blocked",
+          "trade_date": "20261117"
+        },
+        "produced_at": "2026-11-17T13:30:00+08:00",
+        "protocol": "relay.stream.v1",
+        "redis_ready": true,
+        "routing": {
+          "account_id": "300052141",
+          "broker_id": "ctp_4900",
+          "env": "test",
+          "gateway_id": "ctp-dongwu-assessment-pm-20261117"
+        },
+        "settlement_confirmed": false,
+        "state": "DEGRADED",
+        "state_text": "recovery_blocked"
+      },
+      {
+        "accepting_cancel_commands": false,
+        "accepting_query_commands": false,
+        "accepting_trade_commands": false,
+        "adapter_context": {
+          "admission_evidence": {
+            "authorization_owner": "relay",
+            "per_command_native_validation": false,
+            "process_lifecycle": {
+              "mode": "resident_execution.v1",
+              "process_duration_seconds": 0
+            },
+            "query_execution": {
+              "ready": false,
+              "reason": "recovery_blocked"
+            },
+            "runtime_blocked_reason": "journal_callback_conflict"
+          },
+          "connection_generation": 1,
+          "operation_reasons": {
+            "cancel": "recovery_blocked",
+            "query": "recovery_blocked",
+            "submit": "recovery_blocked"
+          },
+          "runtime_mode": "test_broker_assessment",
+          "transport_recovery_clear": false
+        },
+        "broker_ready": false,
+        "counter_session_id": "ctpproc-5bd5ba857833a05676c239881c726afa",
+        "message_id": "ctpproc-5bd5ba857833a05676c239881c726afa-hb-4",
+        "message_type": "heartbeat",
+        "order_snapshot_ready": false,
+        "payload": {
+          "accepting_cancel_commands": false,
+          "accepting_query_commands": false,
+          "accepting_trade_commands": false,
+          "broker_ready": false,
+          "counter_session_id": "ctpproc-5bd5ba857833a05676c239881c726afa",
+          "order_snapshot_ready": false,
+          "product_type": "futures",
+          "redis_ready": true,
+          "schema_version": "ctp.f0.draft.2",
+          "settlement_confirmed": false,
+          "state": "DEGRADED",
+          "state_text": "recovery_blocked",
+          "trade_date": "20261117"
+        },
+        "produced_at": "2026-11-17T13:30:00+08:00",
+        "protocol": "relay.stream.v1",
+        "redis_ready": true,
+        "routing": {
+          "account_id": "300052141",
+          "broker_id": "ctp_4900",
+          "env": "test",
+          "gateway_id": "ctp-dongwu-assessment-pm-20261117"
+        },
+        "settlement_confirmed": false,
+        "state": "DEGRADED",
+        "state_text": "recovery_blocked"
+      },
+      {
+        "accepting_cancel_commands": false,
+        "accepting_query_commands": false,
+        "accepting_trade_commands": false,
+        "adapter_context": {
+          "admission_evidence": {
+            "authorization_owner": "relay",
+            "per_command_native_validation": false,
+            "process_lifecycle": {
+              "mode": "resident_execution.v1",
+              "process_duration_seconds": 0
+            },
+            "query_execution": {
+              "ready": false,
+              "reason": "recovery_blocked"
+            },
+            "runtime_blocked_reason": "journal_callback_conflict"
+          },
+          "connection_generation": 1,
+          "operation_reasons": {
+            "cancel": "recovery_blocked",
+            "query": "recovery_blocked",
+            "submit": "recovery_blocked"
+          },
+          "runtime_mode": "test_broker_assessment",
+          "transport_recovery_clear": false
+        },
+        "broker_ready": false,
+        "counter_session_id": "ctpproc-5bd5ba857833a05676c239881c726afa",
+        "message_id": "ctpproc-5bd5ba857833a05676c239881c726afa-hb-5",
+        "message_type": "heartbeat",
+        "order_snapshot_ready": false,
+        "payload": {
+          "accepting_cancel_commands": false,
+          "accepting_query_commands": false,
+          "accepting_trade_commands": false,
+          "broker_ready": false,
+          "counter_session_id": "ctpproc-5bd5ba857833a05676c239881c726afa",
+          "order_snapshot_ready": false,
+          "product_type": "futures",
+          "redis_ready": true,
+          "schema_version": "ctp.f0.draft.2",
+          "settlement_confirmed": false,
+          "state": "DEGRADED",
+          "state_text": "recovery_blocked",
+          "trade_date": "20261117"
+        },
+        "produced_at": "2026-11-17T13:30:00+08:00",
+        "protocol": "relay.stream.v1",
+        "redis_ready": true,
+        "routing": {
+          "account_id": "300052141",
+          "broker_id": "ctp_4900",
+          "env": "test",
+          "gateway_id": "ctp-dongwu-assessment-pm-20261117"
+        },
+        "settlement_confirmed": false,
+        "state": "DEGRADED",
+        "state_text": "recovery_blocked"
+      }
+    ],
+    "published_blocked_heartbeats": [
+      {
+        "body": "{\"accepting_cancel_commands\":false,\"accepting_query_commands\":false,\"accepting_trade_commands\":false,\"adapter_context\":{\"admission_evidence\":{\"authorization_owner\":\"relay\",\"per_command_native_validation\":false,\"process_lifecycle\":{\"mode\":\"resident_execution.v1\",\"process_duration_seconds\":0},\"query_execution\":{\"ready\":false,\"reason\":\"recovery_blocked\"},\"runtime_blocked_reason\":\"journal_callback_conflict\"},\"connection_generation\":1,\"operation_reasons\":{\"cancel\":\"recovery_blocked\",\"query\":\"recovery_blocked\",\"submit\":\"recovery_blocked\"},\"runtime_mode\":\"test_broker_assessment\",\"transport_recovery_clear\":false},\"broker_ready\":false,\"counter_session_id\":\"ctpproc-5bd5ba857833a05676c239881c726afa\",\"message_id\":\"ctpproc-5bd5ba857833a05676c239881c726afa-hb-3\",\"message_type\":\"heartbeat\",\"order_snapshot_ready\":false,\"payload\":{\"accepting_cancel_commands\":false,\"accepting_query_commands\":false,\"accepting_trade_commands\":false,\"broker_ready\":false,\"counter_session_id\":\"ctpproc-5bd5ba857833a05676c239881c726afa\",\"order_snapshot_ready\":false,\"product_type\":\"futures\",\"redis_ready\":true,\"schema_version\":\"ctp.f0.draft.2\",\"settlement_confirmed\":false,\"state\":\"DEGRADED\",\"state_text\":\"recovery_blocked\",\"trade_date\":\"20261117\"},\"produced_at\":\"2026-11-17T13:30:00+08:00\",\"protocol\":\"relay.stream.v1\",\"redis_ready\":true,\"routing\":{\"account_id\":\"300052141\",\"broker_id\":\"ctp_4900\",\"env\":\"test\",\"gateway_id\":\"ctp-dongwu-assessment-pm-20261117\"},\"settlement_confirmed\":false,\"state\":\"DEGRADED\",\"state_text\":\"recovery_blocked\"}",
+        "body_bytes": 1515,
+        "sha256": "5e602dbca4835cf735586734c7c42c6d875c6957d92437faa557e6feccb07bd6",
+        "stream": "relay:test:v1:ctp_4900:ctp-dongwu-assessment-pm-20261117:hb",
+        "stream_id": "102-0"
+      },
+      {
+        "body": "{\"accepting_cancel_commands\":false,\"accepting_query_commands\":false,\"accepting_trade_commands\":false,\"adapter_context\":{\"admission_evidence\":{\"authorization_owner\":\"relay\",\"per_command_native_validation\":false,\"process_lifecycle\":{\"mode\":\"resident_execution.v1\",\"process_duration_seconds\":0},\"query_execution\":{\"ready\":false,\"reason\":\"recovery_blocked\"},\"runtime_blocked_reason\":\"journal_callback_conflict\"},\"connection_generation\":1,\"operation_reasons\":{\"cancel\":\"recovery_blocked\",\"query\":\"recovery_blocked\",\"submit\":\"recovery_blocked\"},\"runtime_mode\":\"test_broker_assessment\",\"transport_recovery_clear\":false},\"broker_ready\":false,\"counter_session_id\":\"ctpproc-5bd5ba857833a05676c239881c726afa\",\"message_id\":\"ctpproc-5bd5ba857833a05676c239881c726afa-hb-4\",\"message_type\":\"heartbeat\",\"order_snapshot_ready\":false,\"payload\":{\"accepting_cancel_commands\":false,\"accepting_query_commands\":false,\"accepting_trade_commands\":false,\"broker_ready\":false,\"counter_session_id\":\"ctpproc-5bd5ba857833a05676c239881c726afa\",\"order_snapshot_ready\":false,\"product_type\":\"futures\",\"redis_ready\":true,\"schema_version\":\"ctp.f0.draft.2\",\"settlement_confirmed\":false,\"state\":\"DEGRADED\",\"state_text\":\"recovery_blocked\",\"trade_date\":\"20261117\"},\"produced_at\":\"2026-11-17T13:30:00+08:00\",\"protocol\":\"relay.stream.v1\",\"redis_ready\":true,\"routing\":{\"account_id\":\"300052141\",\"broker_id\":\"ctp_4900\",\"env\":\"test\",\"gateway_id\":\"ctp-dongwu-assessment-pm-20261117\"},\"settlement_confirmed\":false,\"state\":\"DEGRADED\",\"state_text\":\"recovery_blocked\"}",
+        "body_bytes": 1515,
+        "sha256": "f6a95eea17b0f34dae4fa4b291b1bd6ef4909a280c603817e38a0eb9688834b0",
+        "stream": "relay:test:v1:ctp_4900:ctp-dongwu-assessment-pm-20261117:hb",
+        "stream_id": "103-0"
+      },
+      {
+        "body": "{\"accepting_cancel_commands\":false,\"accepting_query_commands\":false,\"accepting_trade_commands\":false,\"adapter_context\":{\"admission_evidence\":{\"authorization_owner\":\"relay\",\"per_command_native_validation\":false,\"process_lifecycle\":{\"mode\":\"resident_execution.v1\",\"process_duration_seconds\":0},\"query_execution\":{\"ready\":false,\"reason\":\"recovery_blocked\"},\"runtime_blocked_reason\":\"journal_callback_conflict\"},\"connection_generation\":1,\"operation_reasons\":{\"cancel\":\"recovery_blocked\",\"query\":\"recovery_blocked\",\"submit\":\"recovery_blocked\"},\"runtime_mode\":\"test_broker_assessment\",\"transport_recovery_clear\":false},\"broker_ready\":false,\"counter_session_id\":\"ctpproc-5bd5ba857833a05676c239881c726afa\",\"message_id\":\"ctpproc-5bd5ba857833a05676c239881c726afa-hb-5\",\"message_type\":\"heartbeat\",\"order_snapshot_ready\":false,\"payload\":{\"accepting_cancel_commands\":false,\"accepting_query_commands\":false,\"accepting_trade_commands\":false,\"broker_ready\":false,\"counter_session_id\":\"ctpproc-5bd5ba857833a05676c239881c726afa\",\"order_snapshot_ready\":false,\"product_type\":\"futures\",\"redis_ready\":true,\"schema_version\":\"ctp.f0.draft.2\",\"settlement_confirmed\":false,\"state\":\"DEGRADED\",\"state_text\":\"recovery_blocked\",\"trade_date\":\"20261117\"},\"produced_at\":\"2026-11-17T13:30:00+08:00\",\"protocol\":\"relay.stream.v1\",\"redis_ready\":true,\"routing\":{\"account_id\":\"300052141\",\"broker_id\":\"ctp_4900\",\"env\":\"test\",\"gateway_id\":\"ctp-dongwu-assessment-pm-20261117\"},\"settlement_confirmed\":false,\"state\":\"DEGRADED\",\"state_text\":\"recovery_blocked\"}",
+        "body_bytes": 1515,
+        "sha256": "0bb58a32a72edcfe9e8fbffd48d00cd872e2699eb844ee63dd19108ee137fdf3",
+        "stream": "relay:test:v1:ctp_4900:ctp-dongwu-assessment-pm-20261117:hb",
+        "stream_id": "104-0"
+      }
+    ],
+    "real_redis": false,
+    "real_sdk_calls": false,
+    "storage": "json",
+    "synthetic_only": true
+  },
+  {
+    "heartbeats": [
+      {
+        "accepting_cancel_commands": false,
+        "accepting_query_commands": false,
+        "accepting_trade_commands": false,
+        "adapter_context": {
+          "admission_evidence": {
+            "asset_scope_verified": false,
+            "authorization_owner": "relay",
+            "blocking_callback_count": 0,
+            "callback_policy": "local_assessment_only.v1",
+            "callback_reconciliation_complete": true,
+            "cancel_attempts": 0,
+            "deferred_callback_count": 0,
+            "instrument_reason": "instrument_missing",
+            "instrument_usable": false,
+            "local_orders_only": true,
+            "native_depth_request_id": null,
+            "native_limits_fresh": false,
+            "native_order_snapshot_ready": false,
+            "order_projection_ready": false,
+            "order_ref_ready": false,
+            "order_snapshot_scope": "full_native_current_session",
+            "pending_callback_count": 0,
+            "per_command_native_validation": false,
+            "position_snapshot_ready": false,
+            "process_lifecycle": {
+              "mode": "resident_execution.v1",
+              "process_duration_seconds": 0
+            },
+            "query_execution": {
+              "ready": false,
+              "reason": "broker_not_ready"
+            },
+            "resource_usage": {
+              "journal": {
+                "exhausted": false,
+                "metrics": {
+                  "callbacks": {
+                    "exhausted": false,
+                    "limit": 100000,
+                    "remaining": 100000,
+                    "used": 0,
+                    "warning": false
+                  },
+                  "commands": {
+                    "exhausted": false,
+                    "limit": 2000,
+                    "remaining": 2000,
+                    "used": 0,
+                    "warning": false
+                  },
+                  "conflicts": {
+                    "exhausted": false,
+                    "limit": 10000,
+                    "remaining": 10000,
+                    "used": 0,
+                    "warning": false
+                  },
+                  "deliveries": {
+                    "exhausted": false,
+                    "limit": 10000,
+                    "remaining": 10000,
+                    "used": 0,
+                    "warning": false
+                  },
+                  "events": {
+                    "exhausted": false,
+                    "limit": 10000,
+                    "remaining": 10000,
+                    "used": 0,
+                    "warning": false
+                  },
+                  "file_bytes": {
+                    "exhausted": false,
+                    "limit": 536870912,
+                    "remaining": 536858624,
+                    "used": 12288,
+                    "warning": false
+                  },
+                  "messages": {
+                    "exhausted": false,
+                    "limit": 10000,
+                    "remaining": 10000,
+                    "used": 0,
+                    "warning": false
+                  }
+                },
+                "revision": 1,
+                "warning": false
+              },
+              "query_commands_received": 0
+            },
+            "submit_attempts": 0,
+            "trade_preparation_pending": false,
+            "trade_response_pending": false
+          },
+          "connection_generation": null,
+          "operation_reasons": {
+            "cancel": "broker_not_ready",
+            "query": "broker_not_ready",
+            "submit": "broker_not_ready"
+          },
+          "runtime_mode": "test_broker_assessment",
+          "transport_recovery_clear": true
+        },
+        "broker_ready": false,
+        "counter_session_id": "ctpproc-32558f8612d0962594cd16a18ee32d0a",
+        "message_id": "ctpproc-32558f8612d0962594cd16a18ee32d0a-hb-1",
+        "message_type": "heartbeat",
+        "order_snapshot_ready": false,
+        "payload": {
+          "accepting_cancel_commands": false,
+          "accepting_query_commands": false,
+          "accepting_trade_commands": false,
+          "broker_ready": false,
+          "counter_session_id": "ctpproc-32558f8612d0962594cd16a18ee32d0a",
+          "order_snapshot_ready": false,
+          "product_type": "futures",
+          "redis_ready": true,
+          "schema_version": "ctp.f0.draft.2",
+          "settlement_confirmed": false,
+          "state": "DEGRADED",
+          "state_text": "broker_not_ready",
+          "trade_date": null
+        },
+        "produced_at": "2026-11-17T13:30:00+08:00",
+        "protocol": "relay.stream.v1",
+        "redis_ready": true,
+        "routing": {
+          "account_id": "300052141",
+          "broker_id": "ctp_4900",
+          "env": "test",
+          "gateway_id": "ctp-dongwu-assessment-pm-20261117"
+        },
+        "settlement_confirmed": false,
+        "state": "DEGRADED",
+        "state_text": "broker_not_ready"
+      },
+      {
+        "accepting_cancel_commands": false,
+        "accepting_query_commands": false,
+        "accepting_trade_commands": false,
+        "adapter_context": {
+          "admission_evidence": {
+            "authorization_owner": "relay",
+            "per_command_native_validation": false,
+            "process_lifecycle": {
+              "mode": "resident_execution.v1",
+              "process_duration_seconds": 0
+            },
+            "query_execution": {
+              "ready": false,
+              "reason": "recovery_blocked"
+            },
+            "runtime_blocked_reason": "journal_callback_conflict"
+          },
+          "connection_generation": 1,
+          "operation_reasons": {
+            "cancel": "recovery_blocked",
+            "query": "recovery_blocked",
+            "submit": "recovery_blocked"
+          },
+          "runtime_mode": "test_broker_assessment",
+          "transport_recovery_clear": false
+        },
+        "broker_ready": false,
+        "counter_session_id": "ctpproc-32558f8612d0962594cd16a18ee32d0a",
+        "message_id": "ctpproc-32558f8612d0962594cd16a18ee32d0a-hb-3",
+        "message_type": "heartbeat",
+        "order_snapshot_ready": false,
+        "payload": {
+          "accepting_cancel_commands": false,
+          "accepting_query_commands": false,
+          "accepting_trade_commands": false,
+          "broker_ready": false,
+          "counter_session_id": "ctpproc-32558f8612d0962594cd16a18ee32d0a",
+          "order_snapshot_ready": false,
+          "product_type": "futures",
+          "redis_ready": true,
+          "schema_version": "ctp.f0.draft.2",
+          "settlement_confirmed": false,
+          "state": "DEGRADED",
+          "state_text": "recovery_blocked",
+          "trade_date": "20261117"
+        },
+        "produced_at": "2026-11-17T13:30:00+08:00",
+        "protocol": "relay.stream.v1",
+        "redis_ready": true,
+        "routing": {
+          "account_id": "300052141",
+          "broker_id": "ctp_4900",
+          "env": "test",
+          "gateway_id": "ctp-dongwu-assessment-pm-20261117"
+        },
+        "settlement_confirmed": false,
+        "state": "DEGRADED",
+        "state_text": "recovery_blocked"
+      },
+      {
+        "accepting_cancel_commands": false,
+        "accepting_query_commands": false,
+        "accepting_trade_commands": false,
+        "adapter_context": {
+          "admission_evidence": {
+            "authorization_owner": "relay",
+            "per_command_native_validation": false,
+            "process_lifecycle": {
+              "mode": "resident_execution.v1",
+              "process_duration_seconds": 0
+            },
+            "query_execution": {
+              "ready": false,
+              "reason": "recovery_blocked"
+            },
+            "runtime_blocked_reason": "journal_callback_conflict"
+          },
+          "connection_generation": 1,
+          "operation_reasons": {
+            "cancel": "recovery_blocked",
+            "query": "recovery_blocked",
+            "submit": "recovery_blocked"
+          },
+          "runtime_mode": "test_broker_assessment",
+          "transport_recovery_clear": false
+        },
+        "broker_ready": false,
+        "counter_session_id": "ctpproc-32558f8612d0962594cd16a18ee32d0a",
+        "message_id": "ctpproc-32558f8612d0962594cd16a18ee32d0a-hb-4",
+        "message_type": "heartbeat",
+        "order_snapshot_ready": false,
+        "payload": {
+          "accepting_cancel_commands": false,
+          "accepting_query_commands": false,
+          "accepting_trade_commands": false,
+          "broker_ready": false,
+          "counter_session_id": "ctpproc-32558f8612d0962594cd16a18ee32d0a",
+          "order_snapshot_ready": false,
+          "product_type": "futures",
+          "redis_ready": true,
+          "schema_version": "ctp.f0.draft.2",
+          "settlement_confirmed": false,
+          "state": "DEGRADED",
+          "state_text": "recovery_blocked",
+          "trade_date": "20261117"
+        },
+        "produced_at": "2026-11-17T13:30:00+08:00",
+        "protocol": "relay.stream.v1",
+        "redis_ready": true,
+        "routing": {
+          "account_id": "300052141",
+          "broker_id": "ctp_4900",
+          "env": "test",
+          "gateway_id": "ctp-dongwu-assessment-pm-20261117"
+        },
+        "settlement_confirmed": false,
+        "state": "DEGRADED",
+        "state_text": "recovery_blocked"
+      },
+      {
+        "accepting_cancel_commands": false,
+        "accepting_query_commands": false,
+        "accepting_trade_commands": false,
+        "adapter_context": {
+          "admission_evidence": {
+            "authorization_owner": "relay",
+            "per_command_native_validation": false,
+            "process_lifecycle": {
+              "mode": "resident_execution.v1",
+              "process_duration_seconds": 0
+            },
+            "query_execution": {
+              "ready": false,
+              "reason": "recovery_blocked"
+            },
+            "runtime_blocked_reason": "journal_callback_conflict"
+          },
+          "connection_generation": 1,
+          "operation_reasons": {
+            "cancel": "recovery_blocked",
+            "query": "recovery_blocked",
+            "submit": "recovery_blocked"
+          },
+          "runtime_mode": "test_broker_assessment",
+          "transport_recovery_clear": false
+        },
+        "broker_ready": false,
+        "counter_session_id": "ctpproc-32558f8612d0962594cd16a18ee32d0a",
+        "message_id": "ctpproc-32558f8612d0962594cd16a18ee32d0a-hb-5",
+        "message_type": "heartbeat",
+        "order_snapshot_ready": false,
+        "payload": {
+          "accepting_cancel_commands": false,
+          "accepting_query_commands": false,
+          "accepting_trade_commands": false,
+          "broker_ready": false,
+          "counter_session_id": "ctpproc-32558f8612d0962594cd16a18ee32d0a",
+          "order_snapshot_ready": false,
+          "product_type": "futures",
+          "redis_ready": true,
+          "schema_version": "ctp.f0.draft.2",
+          "settlement_confirmed": false,
+          "state": "DEGRADED",
+          "state_text": "recovery_blocked",
+          "trade_date": "20261117"
+        },
+        "produced_at": "2026-11-17T13:30:00+08:00",
+        "protocol": "relay.stream.v1",
+        "redis_ready": true,
+        "routing": {
+          "account_id": "300052141",
+          "broker_id": "ctp_4900",
+          "env": "test",
+          "gateway_id": "ctp-dongwu-assessment-pm-20261117"
+        },
+        "settlement_confirmed": false,
+        "state": "DEGRADED",
+        "state_text": "recovery_blocked"
+      }
+    ],
+    "published_blocked_heartbeats": [
+      {
+        "body": "{\"accepting_cancel_commands\":false,\"accepting_query_commands\":false,\"accepting_trade_commands\":false,\"adapter_context\":{\"admission_evidence\":{\"authorization_owner\":\"relay\",\"per_command_native_validation\":false,\"process_lifecycle\":{\"mode\":\"resident_execution.v1\",\"process_duration_seconds\":0},\"query_execution\":{\"ready\":false,\"reason\":\"recovery_blocked\"},\"runtime_blocked_reason\":\"journal_callback_conflict\"},\"connection_generation\":1,\"operation_reasons\":{\"cancel\":\"recovery_blocked\",\"query\":\"recovery_blocked\",\"submit\":\"recovery_blocked\"},\"runtime_mode\":\"test_broker_assessment\",\"transport_recovery_clear\":false},\"broker_ready\":false,\"counter_session_id\":\"ctpproc-32558f8612d0962594cd16a18ee32d0a\",\"message_id\":\"ctpproc-32558f8612d0962594cd16a18ee32d0a-hb-3\",\"message_type\":\"heartbeat\",\"order_snapshot_ready\":false,\"payload\":{\"accepting_cancel_commands\":false,\"accepting_query_commands\":false,\"accepting_trade_commands\":false,\"broker_ready\":false,\"counter_session_id\":\"ctpproc-32558f8612d0962594cd16a18ee32d0a\",\"order_snapshot_ready\":false,\"product_type\":\"futures\",\"redis_ready\":true,\"schema_version\":\"ctp.f0.draft.2\",\"settlement_confirmed\":false,\"state\":\"DEGRADED\",\"state_text\":\"recovery_blocked\",\"trade_date\":\"20261117\"},\"produced_at\":\"2026-11-17T13:30:00+08:00\",\"protocol\":\"relay.stream.v1\",\"redis_ready\":true,\"routing\":{\"account_id\":\"300052141\",\"broker_id\":\"ctp_4900\",\"env\":\"test\",\"gateway_id\":\"ctp-dongwu-assessment-pm-20261117\"},\"settlement_confirmed\":false,\"state\":\"DEGRADED\",\"state_text\":\"recovery_blocked\"}",
+        "body_bytes": 1515,
+        "sha256": "db9aad7f03a4b30bb5fd9cd3915ba301f3d56a8e7e1d1a1c12436816cb4fadd6",
+        "stream": "relay:test:v1:ctp_4900:ctp-dongwu-assessment-pm-20261117:hb",
+        "stream_id": "102-0"
+      },
+      {
+        "body": "{\"accepting_cancel_commands\":false,\"accepting_query_commands\":false,\"accepting_trade_commands\":false,\"adapter_context\":{\"admission_evidence\":{\"authorization_owner\":\"relay\",\"per_command_native_validation\":false,\"process_lifecycle\":{\"mode\":\"resident_execution.v1\",\"process_duration_seconds\":0},\"query_execution\":{\"ready\":false,\"reason\":\"recovery_blocked\"},\"runtime_blocked_reason\":\"journal_callback_conflict\"},\"connection_generation\":1,\"operation_reasons\":{\"cancel\":\"recovery_blocked\",\"query\":\"recovery_blocked\",\"submit\":\"recovery_blocked\"},\"runtime_mode\":\"test_broker_assessment\",\"transport_recovery_clear\":false},\"broker_ready\":false,\"counter_session_id\":\"ctpproc-32558f8612d0962594cd16a18ee32d0a\",\"message_id\":\"ctpproc-32558f8612d0962594cd16a18ee32d0a-hb-4\",\"message_type\":\"heartbeat\",\"order_snapshot_ready\":false,\"payload\":{\"accepting_cancel_commands\":false,\"accepting_query_commands\":false,\"accepting_trade_commands\":false,\"broker_ready\":false,\"counter_session_id\":\"ctpproc-32558f8612d0962594cd16a18ee32d0a\",\"order_snapshot_ready\":false,\"product_type\":\"futures\",\"redis_ready\":true,\"schema_version\":\"ctp.f0.draft.2\",\"settlement_confirmed\":false,\"state\":\"DEGRADED\",\"state_text\":\"recovery_blocked\",\"trade_date\":\"20261117\"},\"produced_at\":\"2026-11-17T13:30:00+08:00\",\"protocol\":\"relay.stream.v1\",\"redis_ready\":true,\"routing\":{\"account_id\":\"300052141\",\"broker_id\":\"ctp_4900\",\"env\":\"test\",\"gateway_id\":\"ctp-dongwu-assessment-pm-20261117\"},\"settlement_confirmed\":false,\"state\":\"DEGRADED\",\"state_text\":\"recovery_blocked\"}",
+        "body_bytes": 1515,
+        "sha256": "b90c52a65e778c8c80c63c004140c1cad1fa9ba4ad7425bea159f55a121a6f74",
+        "stream": "relay:test:v1:ctp_4900:ctp-dongwu-assessment-pm-20261117:hb",
+        "stream_id": "103-0"
+      },
+      {
+        "body": "{\"accepting_cancel_commands\":false,\"accepting_query_commands\":false,\"accepting_trade_commands\":false,\"adapter_context\":{\"admission_evidence\":{\"authorization_owner\":\"relay\",\"per_command_native_validation\":false,\"process_lifecycle\":{\"mode\":\"resident_execution.v1\",\"process_duration_seconds\":0},\"query_execution\":{\"ready\":false,\"reason\":\"recovery_blocked\"},\"runtime_blocked_reason\":\"journal_callback_conflict\"},\"connection_generation\":1,\"operation_reasons\":{\"cancel\":\"recovery_blocked\",\"query\":\"recovery_blocked\",\"submit\":\"recovery_blocked\"},\"runtime_mode\":\"test_broker_assessment\",\"transport_recovery_clear\":false},\"broker_ready\":false,\"counter_session_id\":\"ctpproc-32558f8612d0962594cd16a18ee32d0a\",\"message_id\":\"ctpproc-32558f8612d0962594cd16a18ee32d0a-hb-5\",\"message_type\":\"heartbeat\",\"order_snapshot_ready\":false,\"payload\":{\"accepting_cancel_commands\":false,\"accepting_query_commands\":false,\"accepting_trade_commands\":false,\"broker_ready\":false,\"counter_session_id\":\"ctpproc-32558f8612d0962594cd16a18ee32d0a\",\"order_snapshot_ready\":false,\"product_type\":\"futures\",\"redis_ready\":true,\"schema_version\":\"ctp.f0.draft.2\",\"settlement_confirmed\":false,\"state\":\"DEGRADED\",\"state_text\":\"recovery_blocked\",\"trade_date\":\"20261117\"},\"produced_at\":\"2026-11-17T13:30:00+08:00\",\"protocol\":\"relay.stream.v1\",\"redis_ready\":true,\"routing\":{\"account_id\":\"300052141\",\"broker_id\":\"ctp_4900\",\"env\":\"test\",\"gateway_id\":\"ctp-dongwu-assessment-pm-20261117\"},\"settlement_confirmed\":false,\"state\":\"DEGRADED\",\"state_text\":\"recovery_blocked\"}",
+        "body_bytes": 1515,
+        "sha256": "d65b7bda581ee4b02634fcfed28b5b78a000b2ac73c1463ba27a05d8b222644f",
+        "stream": "relay:test:v1:ctp_4900:ctp-dongwu-assessment-pm-20261117:hb",
+        "stream_id": "104-0"
+      }
+    ],
+    "real_redis": false,
+    "real_sdk_calls": false,
+    "storage": "sqlite",
+    "synthetic_only": true
+  }
+]

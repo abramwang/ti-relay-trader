@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// These are Relay fault injections, not OC's pending blocked-heartbeats bundle.
+// Relay fault injections, separate from OC's recorded blocked-heartbeat bodies.
 func unavailableJournalHeartbeat(t *testing.T) []byte {
 	t.Helper()
 	return editBody(t, syntheticResidentHeartbeat(t, 0, true), func(m map[string]any) {

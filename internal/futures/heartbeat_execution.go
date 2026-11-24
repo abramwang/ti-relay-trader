@@ -33,12 +33,37 @@ func (a *HeartbeatAssessment) decodeRelayExecution(raw rawObject, h Heartbeat) e
 			return ErrQueryPublishGate
 		}
 	}
+	a.AuthorizationOwner, a.ResidentDurationSeconds = "relay", *n
+	if err := a.decodeResidentDiagnostics(raw, h); err != nil {
+		return err
+	}
+	if _, present := raw["trade_preparation_pending"]; !present {
+		// OC can publish a fault after its journal becomes unreadable. This
+		// exact diagnostic shape carries no snapshot or execution-state claim.
+		keys := []string{"authorization_owner", "per_command_native_validation", "process_lifecycle", "query_execution", "runtime_blocked_reason"}
+		if len(raw) != len(keys) {
+			return ErrQueryPublishGate
+		}
+		for _, key := range keys {
+			if _, present := raw[key]; !present {
+				return ErrQueryPublishGate
+			}
+		}
+		if h.State != "DEGRADED" || h.StateText != "recovery_blocked" || a.RuntimeBlockedReason == "" ||
+			a.TransportRecoveryClear || h.BrokerReady || h.SettlementConfirmed || h.OrderSnapshotReady ||
+			h.AcceptingTradeCommands || h.AcceptingCancelCommands || h.Operations.AcceptingQueryCommands ||
+			h.Operations.QueryReason != "recovery_blocked" || h.Operations.SubmitReason != "recovery_blocked" || h.Operations.CancelReason != "recovery_blocked" ||
+			!literal(raw["per_command_native_validation"], "false") {
+			return ErrQueryPublishGate
+		}
+		a.callbackCountsUnavailable, a.minimalBlockedDiagnostics = true, true
+		return nil
+	}
 	for key, dst := range map[string]*bool{"trade_preparation_pending": &a.TradePreparationPending, "trade_response_pending": &a.TradeResponsePending} {
 		if !literal(raw[key], "true") && !literal(raw[key], "false") {
 			return ErrQueryPublishGate
 		}
 		*dst = literal(raw[key], "true")
 	}
-	a.AuthorizationOwner, a.ResidentDurationSeconds = "relay", *n
-	return a.decodeResidentDiagnostics(raw, h)
+	return nil
 }
