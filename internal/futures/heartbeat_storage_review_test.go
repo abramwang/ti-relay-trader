@@ -129,6 +129,97 @@ func TestStorageReviewBudgetBoundaries(t *testing.T) {
 	}
 }
 
+func TestStorageReviewCallbackBudgetCanDecrease(t *testing.T) {
+	// Synthetic compatibility check for 112 compact receipts no longer charged
+	// against 128 rows. This does not execute OC's compaction or count its rows.
+	for revision, used := range []int64{128, 16} {
+		raw := editBody(t, syntheticResidentHeartbeat(t, 0, false), func(m map[string]any) {
+			a := m["adapter_context"].(map[string]any)["admission_evidence"].(map[string]any)
+			u := syntheticSQLiteUsage(t, used, 493961216)
+			u["journal"].(map[string]any)["revision"] = revision + 1
+			a["resource_usage"] = u
+			a["callback_policy"] = "local_assessment_only.v1"
+			a["pending_callback_count"], a["deferred_callback_count"] = 16, 16
+			a["blocking_callback_count"] = 0
+			a["callback_reconciliation_complete"] = false
+		})
+		h, err := DecodeHeartbeat(raw, responsibilityRoute())
+		if err != nil {
+			t.Fatal(used, err)
+		}
+		a := h.Assessment
+		j := a.ResourceUsage.Journal
+		metric := j.Metrics["callbacks"]
+		if metric.Used != used || metric.Remaining != 100000-used || metric.Warning || metric.Exhausted || j.Revision != int64(revision+1) || !bytes.Equal(h.Raw, raw) {
+			t.Fatal("charged-row observation changed", used)
+		}
+		if !j.Warning || j.Exhausted || j.Metrics["file_bytes"].Used != 493961216 {
+			t.Fatal("callback reduction changed file capacity")
+		}
+		if a.PendingCallbacks != 16 || a.DeferredCallbacks != 16 || a.BlockingCallbacks != 0 || a.CallbackReconciliationComplete || a.AssetScopeVerified {
+			t.Fatal("budget reduction reconciled unrelated responsibility")
+		}
+		if _, ready := h.queryCollection(); !ready || h.AcceptingTradeCommands || h.AcceptingCancelCommands {
+			t.Fatal("budget reduction changed advertised capabilities")
+		}
+		target := publicationTarget()
+		target.CounterSessionID, target.TradeDate = h.CounterSessionID, h.TradeDate
+		scope := CommandScope{Route: responsibilityRoute(), NativeBrokerID: "4900", UserID: "300052141", InvestorID: "300052141"}
+		row := StreamInput{"1-0", raw}
+		if _, err := testQueryHeartbeatProof(row, scope, target, h.ProducedAt); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := testQueryHeartbeatProof(row, scope, target, h.ProducedAt.Add(5*time.Second)); err == nil {
+			t.Fatal("lower budget bypassed heartbeat freshness")
+		}
+	}
+}
+
+func TestStorageReviewCallbackBudgetDoesNotClearBlockedState(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		callbacks int64
+		fileBytes int64
+	}{
+		{"remaining_five", 99995, 493961216},
+		{"receipts_excluded", 16, 493961216},
+		{"no_charged_rows", 0, 493961216},
+		{"file_still_exhausted", 16, 512 * 1024 * 1024},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := editBody(t, syntheticResidentHeartbeat(t, 0, true), func(m map[string]any) {
+				a := m["adapter_context"].(map[string]any)["admission_evidence"].(map[string]any)
+				a["resource_usage"] = syntheticSQLiteUsage(t, tc.callbacks, tc.fileBytes)
+				a["runtime_blocked_reason"] = "journal_callback_limit"
+			})
+			h, err := DecodeHeartbeat(raw, responsibilityRoute())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h.Assessment.RuntimeBlockedReason != "journal_callback_limit" || h.Assessment.ResourceUsage.Journal.Metrics["callbacks"].Used != tc.callbacks || !bytes.Equal(h.Raw, raw) {
+				t.Fatal("latched failure or capacity evidence changed")
+			}
+			if _, ready := h.queryCollection(); ready || h.AcceptingTradeCommands || h.AcceptingCancelCommands {
+				t.Fatal("remaining capacity cleared a runtime failure")
+			}
+			target := publicationTarget()
+			target.CounterSessionID, target.TradeDate = h.CounterSessionID, h.TradeDate
+			scope := CommandScope{Route: responsibilityRoute(), NativeBrokerID: "4900", UserID: "300052141", InvestorID: "300052141"}
+			if _, err := testQueryHeartbeatProof(StreamInput{"1-0", raw}, scope, target, h.ProducedAt); err == nil {
+				t.Fatal("fresh blocked heartbeat permitted a query")
+			}
+			for _, capability := range []string{"accepting_query_commands", "accepting_trade_commands", "accepting_cancel_commands"} {
+				invalid := editBody(t, raw, func(m map[string]any) {
+					m[capability], m["payload"].(map[string]any)[capability] = true, true
+				})
+				if _, err := DecodeHeartbeat(invalid, scope.Route); err == nil {
+					t.Fatal("lower budget permitted contradictory readiness", capability)
+				}
+			}
+		})
+	}
+}
+
 func TestStorageReviewRejectsMixedAndMalformedBudgets(t *testing.T) {
 	// Recompute remaining so a mixed pair cannot fail only on arithmetic.
 	for _, pair := range [][2]int64{{64 * 1024 * 1024, 100000}, {512 * 1024 * 1024, 10000}, {1024 * 1024 * 1024, 200000}} {

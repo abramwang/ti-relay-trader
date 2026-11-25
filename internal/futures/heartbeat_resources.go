@@ -16,6 +16,9 @@ type JournalResourceUsage struct {
 }
 
 type JournalResourceMetric struct {
+	// Callbacks used is OC's charged-row count, excluding validated compact
+	// delivery receipts in newer builds. It may decrease; it is neither a
+	// lifetime callback count nor proof of Relay receipt or reconciliation.
 	Used      int64 `json:"used"`
 	Limit     int64 `json:"limit"`
 	Remaining int64 `json:"remaining"`
