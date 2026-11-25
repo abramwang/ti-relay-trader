@@ -748,3 +748,40 @@ DLQ此前11728条/61739669字节与Redis/PG原文及摘要一致，owner=`ec01d9
 本轮本地原文及只读PG对照在`.runtime/feitai-test/r11-live-20261125T100053Z/`，originals SHA256=`9fa5a10d17f4afffe02302841e8f70432c85840e10c8ad645cc77458689fa70b`；旧全量DLQ对照在`r11-readonly-20261125T095606.380387808Z/`。新心跳仅本地留证，未声称推进PG心跳位点；受限配置/日志/真实材料不提交Git。
 
 **OC直接下一项是上述两新查询的已有请求/结果及迟到回调证据。** 最新回复已解决版本/新心跳/旧ACK问题，但尚未回答这两笔的实际原因；无需重复旧材料、大包、重启、登录、结算或重新查询。Relay并行继续DLQ收件/积压处理。四查询完整快照和飞泰报撤仍未验收，不能将本次失败收件通过包装成业务查询通过。
+
+## 22. r11两查询审计复核与后续回调限额阻断
+
+2026-11-25 10:24 UTC（北京时间18:24）接续。新增材料`reference/oc_ctp_feitai_r11_queries_20261125/`的5项SHA256清单通过；本轮只读核验材料、固定TEST Redis与独立PG，没有新柜台命令、结算、报撤或进程启停，生产链接保持原样。
+
+### 已确认的请求结果
+
+Relay独立复算13条audit record摘要及10处相邻previous链接，原文SHA256=`e4d3f2c2b9228daa6b6f8fefd695082cbb640c4349a3adf7ee97f346afed5a74`。序号412408至412418、412421至412430之间是摘录缺口，不是完整链，也不能当作停更。4条心跳、2条命令和2条reply共8条body与Relay上一轮独立保存的Redis原文逐字节相同；两条命令/reply的body、SHA、entry、关联与当前PG一致，结果仍failed，不改快照/业务状态。
+
+| 项目 | 持仓SDK3 / ticket1 | 资金SDK4 / ticket2 |
+| --- | --- | --- |
+| 原始state | timeout | submit_failed |
+| 原始started_at，北京时间 | 17:58:38.509 | 17:59:07.123 |
+| 原始completed_at，北京时间 | 17:58:53.680 | 17:59:07.136 |
+| 耗时 | 15171ms | 13ms |
+| submit_return_code | 0 | -2 |
+| 行 / last_seen / callback_error | 0 / false / null | 0 / false / null |
+| 原生请求结构体审计 | 本批没有 | ReqQryTradingAccount，BizType=31，BrokerID=1022、InvestorID=600102001；AccountID/CurrencyID为空 |
+| 本地ACK审计 | sequence412421，17:58:53.731 | sequence412435，17:59:07.186 |
+
+两条command_received < query_result < command_output_published < command_ack_state的顺序与原command_key/entry/group一一对应，各自acked=true。旧失败reply的entry/摘要见第21节，本次无新reply或重新发查询。两条原文再次通过共享v1/v2 schema及语义校验；没有为此次失败放宽解析规则。
+
+本批已证明的是**OC记录持仓超时及资金SDK同步失败**，并非柜台无持仓/资金、市场拒单或BizType响应异常。资金有调用前BizType=31证据，但没有资金响应；不能沿用东吴响应00的结论。两次SDK started_at相隔28.614秒，不支持把这两次本身说成每秒密集查询；所有其他内部请求/SDK在途状态仍需OC代码与审计核对。
+
+材料的`verify_evidence.py`会从OC机上的gzip源重新生成并覆盖交付文件，因此Relay没有直接运行它或修改材料。源gzip未在本机提供；原stdout同步提交时刻只见于汇总，不冒称独立验证原日志。持仓请求结构体、逐条被过滤/迟到的原回调也未包含。核验报告`.runtime/feitai-test/r11-query-evidence-20261125T102226Z.json`保留上述边界；PG的native_audit_verified=false不因一份有缺口摘录而被直接改true。
+
+### 新发生的容量阻断
+
+18:22:53只读检查发现新`journal_callback_limit`；沿保留Stream向前核对同一session `ctpproc-8c516a438e3d8984f97f5e1136d88ecf`全部hb-1至hb-1394，17:57:04.204至18:23:55.920，最大消息时刻间隔1879ms。首次报告锁存的是hb-385，18:06:56.575；前一hb-384在18:06:56.061仍query ready、broker_ready=true。两条原文均为callbacks99995/100000、remaining5、file_bytes493961216/536870912、exhausted=false；新原因明确后broker_ready与全部accepting变false，transport_recovery_clear=false。后续诊断心跳持续，不是进程已恢复执行。
+
+这是查询失败后约8分钟的新观察，不拿它替代前述查询根因。剩5条却不能接受下一批可能符合批次限额，但材料没有失败批次条数；不猜128条、不补剩余0、不误称SQLite FULL或物理磁盘已满。OC应核对是否仍按累计历史回调计数限制未交付额度，以及已XADD确认凭证的计数归属；不再扩容，不清未确认责任。
+
+新心跳原文及只读PG复核在`.runtime/feitai-test/r11-live-20261125T102356Z/`，originals SHA256=`0ae62756f3f1c2251c52fe10de1ce3e17e4cc314761c016c8583675829308214`；来源run_id/epoch不变，仍4查询/4失败/0交易、查询PEL=0。DLQ Redis36208条、尾位点`1795601216293-0`，PG仍11728条，差额24480条尚未收齐，owner/cursor没有变动，不声称已全部落库。新心跳仅本地留证，未推进PG心跳位点。
+
+### 双方下一项
+
+OC并行检查查询SPI/请求关联与本地超时后SDK在途状态，以及上述累计回调限额；现有记录不足的位置只补最小诊断，不扩协议或新建恢复/存储系统，不自动重查或反复重启。无法从现有记录恢复的历史回调，不要求补造过去审计。Relay继续本地DLQ续收/分类能力，接收积压不反向变成OC等待PG确认。保持失败结果、无新命令，待代码定位后再安排固定修正和必要的真实复测，不直接用旧命令获取新采样。
