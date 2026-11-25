@@ -32,6 +32,8 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 ## 当前工作
 
+- **11-25 18:00北京时间飞泰r11现场**：14项交付摘要及72条离线输出通过；旧成交查询已真实返回`QUERY_FAILED/startup_recovery`并落库，Redis PEL归零，OC补报原entry本地持久ACK=true。新8c516会话/代次1/TradingDay20261125已登录且查询可用，157条心跳最大间隔1879ms，结算及报撤仍关闭。新发持仓、资金各一查询均失败：SDK3同步0但未完成，SDK4同步-2，失败原文/PG一致且进程继续；不重发、不解释为空仓/零资金。OC下一项仅提供这两笔现有请求/结果及迟到回调审计，最新回复尚未包含该证据。独立TEST接收器PID1695069续接原来源/位点，生产不动；DLQ此时Redis21728条、PG11728条，差额10000条仍由Relay续收处理，不增加OC确认。见[第21节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#21-r11真实恢复与新会话查询)。下条未发布/未登录状态已被本轮事实替代。
+
 - **11-25 09:32 UTC飞泰恢复接线**：OC新材料13项摘要、选定6条审计/2条SQLite记录与Relay PG核对通过，SDK4已确定属于旧成交查询。Relay已兼容严格`QUERY_FAILED/startup_recovery`且ticket未知的失败回执，不补末页/空成功或新会话快照；OC1136字节候选通过，两份schema同步。116项Python、futures/三个CLI及隔离PG恢复测试通过；仅更新独立TEST接收器PID1682063，原reply位点`1795529514315-0`续接、生产不动。现场r10仍登录前阻断，待OC固定工作树修正、原状态正常升级后实际发布旧查询失败并ACK；不再索取SDK4证明，不自动重查/结算/报撤。见[当前交接第20节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#20-旧查询恢复失败接收已接通)，下列待证明状态为历史。
 
 - **11-25盘前飞泰r10接续（实读11-24 22:54 UTC）**：材料5项摘要及8条心跳/两离线查询兼容复验通过，用户确认部署b9d88d15。实读新eab6会话121条心跳、最大间隔1.02秒，但全为`execution_startup_recovery_blocked`，交易日/代次null、broker_ready=false、callback blocking=0，不能称已登录。旧成交查询仍pending1，投递计数2不代表SDK执行两次；请OC核对具体启动恢复原因，若仅只读未完成则按原命令失败回执/发布后ACK收口，不重查或无限阻断全账户。新增16条DLQ已按原位点落库，现11728条/61739669字节原文及PG一致。reply/event服务保留、生产及388权限不变，无新柜台命令/结算/报撤；见[第19节](docs/OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#19-r10新会话与启动恢复阻断)。

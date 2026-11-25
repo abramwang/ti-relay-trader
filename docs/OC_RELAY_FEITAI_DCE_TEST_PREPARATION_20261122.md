@@ -709,3 +709,42 @@ r10调度修复已交付，下一步不再要求重复实现或扩容。当前�
 **请OC直接固定现有恢复修正，采用更新schema完成本地回归，交正常升级版本。** 不再索取同一SDK4材料，不新增审批/额度/恢复平台；用户安排原目录停旧、保全state/epoch/once并升级。恢复时优先原结果；确无结果的已dispatch只读查询按原身份持久保存真实失败body，再XADD确认和原命令ACK。未知发布复用原body，ACK不明/真实交易未知/来源身份冲突仍保留，不重新查询补造旧结果。
 
 随后Relay核对真实reply原文、历史失败归属、旧PEL和新会话实际登录/查询能力；再以新身份继续尚未发出的持仓/资金查询。此文不是新的登录、结算或报撤授权。生产主服务及388权限不变；DCE报撤、CFFEX日盘和生产资金验收仍未完成。
+
+## 21. r11真实恢复与新会话查询
+
+2026-11-25 18:00:53北京时间（10:00:53 UTC）现场收口。用户确认r11部署，OC补报版本`9ca0d5acb93753ad37c0958ad891aadeeb8aa470`、PID2020344及运行程序SHA与发布值一致；Relay未直接读取远端exe。生产API PID1104025、worker PID1103954及active-config生产链接未变，仅独立TEST接收继续。
+
+### 材料与旧查询收口
+
+`reference/oc_ctp_feitai_r11_release_20261125/`的14项摘要通过。120组合成恢复场景中的72条实际输出body逐条摘要及两份共享query schema通过，各组SDK调用前后计数相同；这些是OC离线材料，不是重新执行OC SDK/Redis测试。现有解析器无需再改。Go futures/worker/replies回归通过；本轮未重新运行上一轮隔离PG测试，现场PG对照仅使用只读事务。
+
+旧成交查询`relay-feitai-r9-20261124-1795529570179078587`于17:54:47.877真实返回`failed / QUERY_FAILED / startup_recovery`：reply entry=`1795600487893-0`、1136字节、SHA256=`2d992ca49020e265827de65966c7b3f6a18776ee8144ed73bae4cc1fe37b550e`。原cceb会话/20261124/代次1/SDK4/同步0保留，ticket、callback_error、raw_completed为null，snapshot_applied=false，无items/chunk。与先前候选只在message_id、produced_at不同；本次保存的是实际Redis原文，不是将候选投流。
+
+Relay收件并投影为原命令失败，Redis查询组pending=0/lag=0。OC随后补报原命令entry=`1795529570277-0`的失败结果/outbox/发布entry已持久保存，local acked=true，两条记录摘要通过；这是OC核验，不能仅凭PEL=0推导。**旧查询结果未知造成的启动阻断已解除，但该查询仍为失败，不升级成历史成交已完整取得。**
+
+### 实际新会话与两笔查询
+
+新session=`ctpproc-8c516a438e3d8984f97f5e1136d88ecf`，连接代次1、TradingDay20261125。Relay保留17:57:04.204至18:00:52.347的157条原心跳，其中156条broker_ready=true，最大produced_at间隔1879ms；这是消息时刻间隔，不是端到端延迟保证。末条query ready、transport_recovery_clear=true、blocking=0、runtime_blocked_reason空；settlement_confirmed及报撤均false，状态settlement_not_confirmed。没有代OC确认结算或强制ready。
+
+17:58正常停止原独立TEST worker PID1682063，沿原service/source/epoch/PG位点启动同一接线版本PID1695069，绑定实测新session。旧publication保留原session，不作为新查询结果。通过既有可信登记/发送CLI依次发布两条新身份只读命令，没有手工XADD或重发旧查询：
+
+| 项目 | 持仓查询 | 资金查询 |
+| --- | --- | --- |
+| message_id | `relay-feitai-r11-20261125-1795600717789982823` | `relay-feitai-r11-20261125-1795600746318608244` |
+| command entry | `1795600717923-0` | `1795600746469-0` |
+| ticket / SDK / 同步码 | 1 / 3 / 0 | 2 / 4 / -2 |
+| reply produced_at，北京时间 | 17:58:53.694 | 17:59:07.150 |
+| reply entry | `1795600733710-0` | `1795600747165-0` |
+| reply SHA256 | `3690533da430eded49ba0962a1c2dc91f689ecf7aab81123249418a59fa1c7ec` | `7a3dd69068683e2a55f86496645fecf660fbd380bfc7b7fd32e83a21cd9917a5` |
+
+两条均`failed / QUERY_FAILED / query_not_complete_success`，failure_stage=query、raw_completed=false、callback_error=null、snapshot_applied=false，没有items/chunk。持仓发布至失败约15.8秒，尚无本轮OC原始state/末页或迟到回调，不能只凭时长证明超时原因。资金同步-2也不能套用东吴BizType问题。失败后进程仍可查询，PEL=0/lag=0；Relay不再发下一笔、不自动重试，也不建立空仓/零资金基线。
+
+### 接收证据及剩余工作
+
+固定来源/run_id/epoch均未变。只读逐字节核对4条累计命令与4条失败reply及PG，全部一致；业务交易命令0，无新订单/成交投影。reply共4428字节，owner=`2e158f4d6681a5c0b8139c001120de09dbaab650ed270eeb792567bde965e754`、cursor=`1795600747165-0`。独立reply/event worker继续运行，不等于生产API已开放飞泰交易。
+
+DLQ此前11728条/61739669字节与Redis/PG原文及摘要一致，owner=`ec01d94f822e690c7329494d494468063a3ddfe48b32ace5b070233d25d2cca0`、cursor=`1795560630546-0`不变。18:00:53 Redis已21728条、尾位点`1795600853823-0`，**另10000条未入PG，不能宣称全量收件完成**。Relay后续负责续收和内部处理，现有64MiB待处理预算/分类限制未在本轮改动；不为清零伪造delivered，不增加OC收件确认或正文保留责任。
+
+本轮本地原文及只读PG对照在`.runtime/feitai-test/r11-live-20261125T100053Z/`，originals SHA256=`9fa5a10d17f4afffe02302841e8f70432c85840e10c8ad645cc77458689fa70b`；旧全量DLQ对照在`r11-readonly-20261125T095606.380387808Z/`。新心跳仅本地留证，未声称推进PG心跳位点；受限配置/日志/真实材料不提交Git。
+
+**OC直接下一项是上述两新查询的已有请求/结果及迟到回调证据。** 最新回复已解决版本/新心跳/旧ACK问题，但尚未回答这两笔的实际原因；无需重复旧材料、大包、重启、登录、结算或重新查询。Relay并行继续DLQ收件/积压处理。四查询完整快照和飞泰报撤仍未验收，不能将本次失败收件通过包装成业务查询通过。
