@@ -2,13 +2,17 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
-## 11月25日盘前r10：收口只读查询恢复
+## 11月25日只读恢复失败兼容已就绪
 
-已收到r10 followup，5项摘要、8条离线心跳/两查询原文兼容及重复/错请求隔离通过，不改wire，不重复开发已固定`b9d88d15`的调度修复。用户确认已部署；22:50:31 UTC（北京时间06:50:31）起实读新session=`ctpproc-eab6a71ff0df2416ec0073816285401c`，121条心跳最大间隔1.02秒，但全部`execution_startup_recovery_blocked`，TradingDay/代次null、柜台未就绪、callback blocking=0。旧r9首错不作为本次结果。
+收到`oc_ctp_feitai_r10_startup_20261125`，13项摘要及所交6条原始审计、两处相邻链接、2条SQLite document校验通过；原命令与Relay PG逐字节一致。**SDK4已明确属于旧成交查询，不再索取同一关联证明。** 旧dispatch保存同步0/原session及交易日，但没有ticket/result/outbox或持久ACK；不能猜ticket=2或补空成功。OC全量58017条的核验属于其报告，Relay本机只有选定摘录，不冒称独立验证全量。
 
-**OC现在只需给具体startup recovery原因及旧成交查询持久责任。** 原message=`relay-feitai-r9-20261124-1795529570179078587`、entry=`1795529570277-0`仍pending；投递计数2不是SDK次数。若唯一阻因确为这笔只读查询，在原命令身份下如实返回上次查询未完成，沿已有发布确认后ACK流程收口；已有原结果优先恢复原文，不自动重查、不伪造空成功，也不把只读未知长期耦合为全账户不能登录。身份/来源冲突、交易未知和持久化失败不按此消除。不要新协议、扩容、清pending或为取证重启。
+Relay已补四类查询的`failed / QUERY_FAILED / failure_stage=startup_recovery`分支：未知ticket保持null，保留正SDK请求号、原session/代次/交易日及可空同步码，callback_error与raw_completed为null，snapshot_applied=false，无chunk/items。1136字节OC候选通过两份共享schema和Go解析；只产生历史失败结果，不产生快照、重试许可或新会话ready。before_enqueue和成功页校验不放宽，原命令登记/来源/关联仍检查。
 
-Relay已经补收新增16条DLQ，11728条/61739669字节全部与Redis/PG原文一致；无下游收件确认，原文业务分类仍由Relay承担。reply/event持续等待，生产及权限不变，无新柜台命令。完整取证、位点和边界见[飞泰第19节](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#19-r10新会话与启动恢复阻断)；下节r9修复清单为历史，不重复安排。
+09:32 UTC（北京时间17:32）仅更新独立TEST reply/event接收器，按原来源和持久位点接管，仍保留旧查询session归属。生产API/worker、388权限、OC进程和Redis命令未动；尚未收到这笔真实恢复失败回执。116项Python、Go futures/三个CLI及隔离PG回归通过。最新实读r10仍为eab6会话、recovery_blocked、柜台未就绪、命令pending1，不宣称修正版已上线。
+
+**OC下一步直接固定现有修复并交正常升级包。** 使用更新后的[查询schema](../testdata/ctp/query-page.schema.json)及[fill-v2 schema](../testdata/ctp/query-page-fill-v2.schema.json)，不需要再次原则回签或重新设计协议。用户安排原目录停旧/升级，原scope/epoch/state/结算记录保留；按原message/entry保存真实失败结果、XADD确认后ACK，不重新调用该SDK查询。已保存结果优先原文重投，实际交易未知、来源/身份冲突、ACK不明仍单列，不能顺手解除。
+
+升级后Relay核对该条真实reply/PG失败结果、旧PEL及新session登录；只有新鲜查询能力就绪才继续新的持仓/资金采集。候选不投真实流，旧query不重发，结算/报撤另按既定实际准入执行。具体摘要与证据见[飞泰第20节](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#20-旧查询恢复失败接收已接通)。下列r9/r8及第19节中的待补证明是历史状态。
 
 ## 11月24日r9：修复只读查询触发全量重扫
 

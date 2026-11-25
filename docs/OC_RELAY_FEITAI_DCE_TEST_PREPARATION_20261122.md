@@ -678,4 +678,34 @@ Relay相关定向futures及query/worker/replies CLI测试通过；这不是四�
 
 请直接给新session的startup recovery具体reason及上述旧成交命令的持久记录，不再重复提交已通过的第一笔订单查询或整套材料。**若核对后唯一阻因是未完成的只读查询，应沿既有QUERY_FAILED和原命令关联如实收口中断/未完成，原结果发布确认后再处理ACK；不自动重新查询、不伪造空成功/SDK未调用，不把只读结果未知长期等同交易执行未知而封锁全账户。** 有可恢复的原结果则补投相同原文，不另造结果；实际身份/来源冲突、报撤执行未知及持久化故障仍单列处理，不能借上述原则清掉。
 
-r10调度修复已交付，下一步不再要求重复实现或扩容。当前仍缺具体恢复原因/原命令证据，不能由Relay强制ACK或代改OC journal；不为取证反复重启。明确旧责任及新鲜实际登录/查询能力后继续剩余持仓/资金采集，再推进原DCE测试批次。相关Relay解析/CLI定向测试通过，现场四查询和报撤仍未通过。
+r10调度修复已交付，下一步不再要求重复实现或扩容。当前仍缺具体恢复原因/原命令证据，不能由Relay强制ACK或代改OC journal；不为取证反复重启。明确旧责任及新鲜实际登录/查询能力后继续剩余持仓/资金采集，再推进原DCE测试批次。相关Relay解析/CLI定向测试通过，现场四查询和报撤仍未通过。此为当时状态，新增证据和下一项见第20节。
+
+## 20. 旧查询恢复失败接收已接通
+
+2026-11-25 09:32 UTC（北京时间17:32）：Relay完成接收兼容并更新独立TEST worker；OC恢复修正仍为未发布工作树，现场尚未解除阻断。无需新协议、扩容、下游确认或再次原则回签。
+
+### 原因和独立核验
+
+`reference/oc_ctp_feitai_r10_startup_20261125/`的13项清单通过。Relay独立验证所交6条原audit的record摘要、两处连续序号previous链接，以及2条SQLite原始document字节摘要；原命令、pending观察与Relay PG命令2/publication的原body、entry及旧session/交易日一致。完整41MB源文件未在本机提供，58017条/58014处全量核验仅是OC报告，不冒称Relay重跑。
+
+持久dispatch明确`fill.list.query / sdk_request_id=4 / return_code=0`，原session为cceb、代次1、交易日20261124；原message/entry见第19节。没有ticket、query_result、行/末页或callback_error证明，record.blocked=false、result=null、outbox=false、published空、delivery.acked=false。**SDK4归属缺口已解除，ticket不能猜2。** r10恢复记录的outcome_unknown/local_delivery_unresolved/pending_unresolved均指向该笔查询；运行失败时driver=stopped、last_submit_request_id=0，不是新的柜台拒绝或握手超时。
+
+### Relay兼容和验证
+
+- 只允许四查询的`failed / QUERY_FAILED / failure_stage=startup_recovery`表达这类恢复失败。ticket可为null；SDK请求号/连接代次为正，原命令/session/交易日严格匹配，同步码可空且不补0；callback_error_id与standard_validation.raw_completed必须明确null。
+- snapshot_applied=false、无chunk/items；不生成完整空、快照、经济成交、独立审计已确认或retry_safe。成功页、before_enqueue和交易回执规则不放宽；同ID异正文仍冲突。没有扩展instrument.constraints.query恢复或允许未知交易重发。
+- OC候选1136字节/SHA256=`212c1bec00aad2483abf9508d9666b5c0aa49030d6718bfafb6aacfd9981822d`，两份schema及Go组装器均通过，仅离线验证，未写Redis或PG收件表。
+- 共享`testdata/ctp/query-page.schema.json` SHA256=`45ebbb6d1c4b4d10db89752f28db552b6417ebfbeb710502dceabe38766c453c`；`query-page-fill-v2.schema.json` SHA256=`4d29a116467e8735431a5724660804bd57a646e3e1d5b2144f56cc74465bf2ef`。历史OC交付原文不修改。
+- Go futures/worker/replies/query包通过；116项Python通过；隔离临时PG的9个定向测试入口及子用例带race通过，覆盖四查询失败落库、原文保留、重启续读/陈旧owner拒绝、重复不建快照和同ID冲突。系统Python缺jsonschema、默认PG路径无initdb的首次工具检查失败；改用已有专用venv和本地PG工具链完成，不安装或修改生产依赖。
+
+离线对照报告保存在`.runtime/feitai-test/startup-recovery-verification-20261125T093134Z.json`，只读PG，不修改OC原材料。代码与合成测试提交Git，真实材料/配置/构建和运行证据继续留在忽略目录。
+
+### 接收就绪与OC直接下一项
+
+09:29:49 UTC实读仍为r10 eab6会话，心跳年龄843ms、TradingDay/代次null、broker_ready=false、callback blocking=0，查询PEL仍为原entry pending1；来源run_id/epoch未变。09:32:06仅向独立TEST worker PID1245579发送SIGTERM，正常停止后用更新二进制启动PID1682063；没有操作OC或生产API/worker。
+
+沿原service/source绑定接管，reply cursor仍`1795529514315-0`、1条/1090字节，新owner=`cdb8e32c96ec15bcb5965d48e30873eddc7d9453d6b906ddecfae1a3b7ad0ad7`；配置保留旧查询target以归属历史结果，不借新会话改写旧publication。event仍无流。DLQ owner/cursor及11728条原文未动；新心跳本轮仅本地留证。日志`worker-recovery-20261125.log`及新二进制在`.runtime/feitai-test/prepared-20261125/`。PG仍2笔查询/1笔失败结果/0交易；未收到恢复失败回执，不能提前清掉未决查询。
+
+**请OC直接固定现有恢复修正，采用更新schema完成本地回归，交正常升级版本。** 不再索取同一SDK4材料，不新增审批/额度/恢复平台；用户安排原目录停旧、保全state/epoch/once并升级。恢复时优先原结果；确无结果的已dispatch只读查询按原身份持久保存真实失败body，再XADD确认和原命令ACK。未知发布复用原body，ACK不明/真实交易未知/来源身份冲突仍保留，不重新查询补造旧结果。
+
+随后Relay核对真实reply原文、历史失败归属、旧PEL和新会话实际登录/查询能力；再以新身份继续尚未发出的持仓/资金查询。此文不是新的登录、结算或报撤授权。生产主服务及388权限不变；DCE报撤、CFFEX日盘和生产资金验收仍未完成。

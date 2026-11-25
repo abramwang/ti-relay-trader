@@ -503,7 +503,7 @@ func TestBatchContextValidation(t *testing.T) {
 		func(c *QueryContext) { c.Route.BrokerID = "CTP" },
 		func(c *QueryContext) { c.NativeBrokerID = " 4900" },
 		func(c *QueryContext) { c.OriginMessageID = "" },
-		func(c *QueryContext) { c.Ticket = "" },
+		func(c *QueryContext) { c.Ticket, c.ConnectionGeneration = "", nil },
 		func(c *QueryContext) { c.CounterSessionID = "" },
 		func(c *QueryContext) { c.ConnectionGeneration = nil },
 		func(c *QueryContext) { *c.SDKRequestID = 0 },

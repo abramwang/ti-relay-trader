@@ -40,6 +40,17 @@
     }
   },
   "allOf": [
+    {"if": {"properties": {"adapter_context": {"properties": {"query_evidence": {
+       "required": ["failure_stage"], "properties": {"failure_stage": {"const": "startup_recovery"}}
+     }}}}},
+     "then": {"properties": {
+       "status": {"const": "failed"}, "code": {"const": "QUERY_FAILED"},
+       "payload": {"required": ["trade_date"]},
+       "adapter_context": {"required": ["standard_validation"], "properties": {
+         "standard_validation": {"type": "object", "required": ["raw_completed"],
+           "properties": {"raw_completed": {"type": "null"}}}
+       }}
+     }}},
     {"if": {"properties": {"action": {"const": "account.asset.query"}}},
      "then": {"properties": {"result_type": {"const": "asset_page"}, "payload": {"properties": {"items": {"minItems": 1, "items": {"$ref": "#/$defs/asset"}}}}}}},
     {"if": {"properties": {"action": {"const": "account.positions.query"}}},
@@ -94,11 +105,19 @@
       },
       "allOf": [
         {"if": {"properties": {"ticket": {"type": "null"}}},
-         "then": {"required": ["failure_stage"], "properties": {
-           "failure_stage": {"const": "before_enqueue"}, "snapshot_applied": {"const": false},
-           "sdk_request_id": {"type": "null"}, "sdk_return_code": {"type": "null"}, "callback_error_id": {"type": "null"}
-         }},
+         "then": {"required": ["failure_stage"], "oneOf": [
+           {"properties": {
+             "failure_stage": {"const": "before_enqueue"}, "snapshot_applied": {"const": false},
+             "sdk_request_id": {"type": "null"}, "sdk_return_code": {"type": "null"}, "callback_error_id": {"type": "null"}
+           }},
+           {"properties": {"failure_stage": {"const": "startup_recovery"}}}
+         ]},
          "else": {"properties": {"connection_generation": {"type": "integer", "minimum": 1}}}},
+        {"if": {"required": ["failure_stage"], "properties": {"failure_stage": {"const": "startup_recovery"}}},
+         "then": {"properties": {
+           "sdk_request_id": {"type": "integer", "minimum": 1}, "connection_generation": {"type": "integer", "minimum": 1},
+           "callback_error_id": {"type": "null"}, "snapshot_applied": {"const": false}
+         }}},
         {"if": {"required": ["failure_stage"], "properties": {"failure_stage": {"const": "before_enqueue"}}},
          "then": {"properties": {"ticket": {"type": "null"}}}},
         {"if": {"required": ["failure_stage"], "properties": {"failure_stage": {"const": "queue_expired"}}},

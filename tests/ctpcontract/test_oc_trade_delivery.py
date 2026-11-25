@@ -27,8 +27,10 @@ class OCTradeDeliveryTest(unittest.TestCase):
                          "b60073574d767acad27866d7727ea1f28c7ed77902984757d129c7a5ec7a640b")
         self.assertEqual(hashlib.sha256((DELIVERY / TRADE).read_bytes()).hexdigest(),
                          "2357304ca1be22e8132c02c6b6815f572596c09c1b17afc37e98adb54faa4fa4")
+        # The received bodies remain immutable; the maintained schema now also
+        # admits explicit startup-recovery failures without a saved ticket.
         self.assertEqual(hashlib.sha256((ROOT / "query-page.schema.json").read_bytes()).hexdigest(),
-                         "988891918ed1abc6889832d1aa446a515d77e52ca8d5e9d359f566f63beee47c")
+                         "45ebbb6d1c4b4d10db89752f28db552b6417ebfbeb710502dceabe38766c453c")
 
     def test_all_actual_bodies_and_budget(self):
         count = successes = 0

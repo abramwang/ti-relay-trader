@@ -153,7 +153,7 @@ func NewQueryBatch(c QueryContext, now, deadline time.Duration, limits BatchLimi
 	}
 	if (c.ConnectionGeneration != nil && *c.ConnectionGeneration <= 0) ||
 		(c.SDKRequestID != nil && *c.SDKRequestID <= 0) ||
-		(c.Ticket == "" && c.SDKRequestID != nil) || (c.Ticket != "" && c.ConnectionGeneration == nil) {
+		((c.Ticket != "" || c.SDKRequestID != nil) && c.ConnectionGeneration == nil) {
 		return nil, fmt.Errorf("inconsistent request evidence")
 	}
 	max := DefaultBatchLimits()
@@ -489,7 +489,15 @@ func decodeQueryPage(raw []byte, c QueryContext) (queryPage, error) {
 		if p.code == "OK" || hasItems || hasChunk || !literal(e["snapshot_applied"], "false") {
 			return bad("failed reply must not publish items")
 		}
-		if (ticket == "" || stage == "before_enqueue") && (ticket != "" || stage != "before_enqueue" || request != nil || syncCode != nil || callback != nil) {
+		if stage == "startup_recovery" {
+			// A persisted dispatch may survive without its scheduler ticket or result.
+			var validation rawObject
+			if json.Unmarshal(adapter["standard_validation"], &validation) != nil ||
+				!literal(validation["raw_completed"], "null") || p.code != "QUERY_FAILED" ||
+				request == nil || generation == nil || callback != nil || !validDay(textField(payload, "trade_date")) {
+				return bad("startup recovery failure evidence")
+			}
+		} else if (ticket == "" || stage == "before_enqueue") && (ticket != "" || stage != "before_enqueue" || request != nil || syncCode != nil || callback != nil) {
 			return bad("before enqueue evidence")
 		}
 		if stage == "queue_expired" && (request != nil || syncCode != nil || callback != nil) {
@@ -499,7 +507,7 @@ func decodeQueryPage(raw []byte, c QueryContext) (queryPage, error) {
 	}
 	if !oneOf(status, "partial", "completed") || p.code != "OK" || ticket == "" || request == nil || generation == nil ||
 		syncCode == nil || *syncCode != 0 || (callback != nil && *callback != 0) || !literal(e["snapshot_applied"], "true") ||
-		!validDay(textField(payload, "trade_date")) || stage == "before_enqueue" || stage == "queue_expired" {
+		!validDay(textField(payload, "trade_date")) || stage == "before_enqueue" || stage == "queue_expired" || stage == "startup_recovery" {
 		return bad("success without complete evidence")
 	}
 	chunk, err := shape(obj["chunk"], []string{"index", "is_last"}, nil)
