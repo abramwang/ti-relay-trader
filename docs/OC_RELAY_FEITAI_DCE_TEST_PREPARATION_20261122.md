@@ -850,3 +850,44 @@ DLQ现82496条，尾entry=`1795619773120-0`，最后采样3条原文保留；其
 完整成功报告在`.runtime/feitai-test/r12-readonly-20261126T112029Z/`，originals SHA256=`209bb899b6b8b17b0c36613c9eac23063de0e3124d81cfccef65da7e7d4045f6`。此前只读工具首次因结果集未关闭时嵌套PG读取报conn busy，事务回滚；已改关联读取，失败留存不作为柜台或验收结果。原始材料、取证和受限配置不入Git。
 
 Relay补“容量未满但原生回调故障”的合成回归，保持原原因/分类、不误标耗尽或恢复查询；不改运行协议。`go test ./internal/futures ./cmd/relay-ctp-inspect ./cmd/relay-ctp-worker ./cmd/relay-ctp-replies -count=1`及StorageReview/常驻阻断定向`-race`通过，未部署程序或重新执行隔离PG集成。OC当前直接下一项见[职责清单顶部](OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月26日r12交接先定位新会话原生回调首错)。取得首错并恢复实际查询能力后，再接一笔新持仓查询；当前不发查询，更不绕过关闭态报撤。
+
+## 25. r13新会话与单笔持仓复测
+
+2026-11-26，Asia/Shanghai。`reference/oc_ctp_r12_first_error_20261126/`全部15项SHA256通过；目录名包含r12，因为它同时交付旧首错和r13修正。以下明确区分OC报告、离线输出和Relay真实Redis/PG核验，不接收二进制。
+
+### 旧首错与固定修正
+
+OC基于宿主机导出报告：r12于11-25 23:16:12.822554出现`native_trade_order_capacity`，stage=order_cache、cached_orders=10000、queued4081/4096、sequence50001；23:16:19.510审计记录同原因，与Relay第24节首个故障心跳23:16:19.513相邻吻合。该原宿主机导出未在Relay本机提供，不能冒称独立验证完整审计链；所交`before-fix.log`是离线复现而非现场原日志。既有r11 timeout/-2原因仍未证明，不用这个后发缓存故障倒推。
+
+r13固定提交`c62af70926b1a89b385edefb4e280152e136d409`，程序SHA256=`75dd9a4ab8fddacdb20b7318bf8f7358b89c2d15e46522db05302f49cc3ca0b2`，包SHA256=`109c7f97c419182c76a9a9ef726808df684a342d6453c15f35e035cc1747bf2e`。用户/OC本轮确认宿主机PID2025265、运行程序摘要一致；Relay未读取宿主机exe，不能以Redis心跳代替二进制证明。材料中“未部署”是打包当时状态，已被本次用户反馈更新。
+
+OC将全历史累计的撤单查找副本改为10000项近期原生更新缓存，不删除原回调、扩大接收队列或预算。缓存未命中不能借已知过时working快照绕过终态；明确未dispatch的缺失/终态目标沿现有command_admission失败，不能冒充柜台拒撤或cancelled。保留执行未知及身份冲突保护，XADD确认即交付终点。20项定向CTest/2项非PIE sanitizer通过来自OC实际日志，43项安装测试已含在20项中；Relay没有独立执行OC测试、全量测试或线上恢复验收。
+
+离线`cancel-rejection-example.json`原字节复制到`testdata/fixtures/oc_ctp_cancel_cache_miss_20261126.json`，SHA256=`5d5cbb6c51f3e96e8c672c3ac1b91a2eec7fc57f40afc052d4984ae1303ed5e7`。使用虚构账户/路由，不投业务Stream；匹配的父命令由Relay测试构造，不冒称OC交付。回归验证失败/重复原文、空SDK请求/返回、sdk_calls=0，以及错会话/代次/交易日/订单/撤单/请求关联、矛盾SDK证据和同ID异正文拒绝；结果不会生成订单终态或自动重试。现有解析兼容，无新增schema/运行协议。
+
+### 本次在线结果
+
+固定`test / ctp_1022 / 600102001`来源、run_id=`b7a136be84772c8de07bd7fdad5ba8f7e6a3ba08`、epoch=`feitai-test-12a8e30174034e609f08a1781939557c`未变。新session=`ctpproc-702f710ebb53c39bf378db95234eacc7`，连接代次1、柜台TradingDay20261126；从20:21:48.792首条至20:27:57.404第223条，编号连续、消息时刻最大间隔2044ms，全部无runtime_blocked_reason。最新登录/查询ready、transport_recovery_clear=true、blocking0；pending/deferred38872是未关联原文责任，不能当作38872笔新交易。callbacks72869/100000、文件429662208/536870912预警但未满。结算及报撤关闭，未将“settlement_not_confirmed”解释为不能只读查询。
+
+Relay按约定只发一笔新持仓查询，未重用旧message/幂等身份：
+
+| 项目 | 真实值 |
+| --- | --- |
+| message_id / PG command_id | `relay-feitai-r13-20261126-1795695878276624986` / 5 |
+| command entry / body SHA | `1795695878951-0` / `3ed7de48b74dd605bc9b66b0a58d496797a70d02617905b429204ecc601f61aa` |
+| reply entry / 采集时刻 | `1795695894406-0` / 20:24:54.389 |
+| ticket / SDK请求 / 同步返回 | 1 / 3 / 0 |
+| reply | failed / QUERY_FAILED / query_not_complete_success |
+| 证据 | raw_completed=false、snapshot_applied=false、callback_error_id=null，未提供成功末页/items |
+
+发布至失败约15.4秒是Relay可见运输时间，不冒充原SDK精确超时或柜台未响应证明。查询PEL=0、lag=0，失败后同进程仍登录/查询ready；没有自动重查、继续发资金、确认结算或报撤。累计5命令/5失败原文及SHA与PG逐条一致，交易流0、event不存在。PG结果response_validated=true、native_audit_verified=false、retry_safe=false、无快照；本次原始SDK诊断及持久ACK尚待OC核对。
+
+独立TEST worker原PID1695069先沿原位点收下失败原文，但旧session结果投影报告foreign_publication_target，未误应用。20:26:10正常停止该接收器，使用同一版本程序、新会话目标及原持久服务绑定重启为PID2414842；20:26:11完成已收原文的失败解析，无查询重发。reply owner正常接管为`4aa376fea74e8fdbc1ef47609bf1b2f4d791574803efa645d3c8e0d556f6ec36`，cursor不回退，仍`1795695894406-0`，5532字节/5条、delivered5。这里delivered表示失败报文已交结果处理，不是柜台查询成功。生产API1104025/worker1103954、3户权限均未动，OC未由Relay启停。
+
+20:27:58只读观察DLQ94641条、PG11728条，差82913条未收齐，原PG cursor=`1795560630546-0`/owner未变。取证保存新会话全223条心跳、5条命令/5条reply及DLQ尾3条；新心跳未推进PG历史hb位点，不宣称所有输出均落库。报告位于`.runtime/feitai-test/r13-readonly-20261126T122758.468557129Z/`，originals SHA256=`3a9a960336d31a0305285a1cbc091d208688dd84ae0c5026d8fe28548cba8b14`。本地原文、配置及查询命令不入Git。
+
+### 当前下一项
+
+OC只查本次message/ticket/SDK3的请求字段、SPI入口/锁后/匹配或迟到原因、真实行/末页及发布/ACK，不重启、重查或补旧审计。资料已能证明r13本轮未重现旧缓存阻断，但**不能证明持仓查询成功、历史回放完整或飞泰交易验收通过**。Relay继续独立DLQ续收/分类，不把接收积压变为OC等待PG确认。给OC的简短执行单见[职责清单顶部](OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月26日r13现场只定位本次持仓查询)。
+
+Relay本轮五包`go test ./internal/futures ./cmd/relay-ctp-inspect ./cmd/relay-ctp-worker ./cmd/relay-ctp-replies ./cmd/relay-ctp-query -count=1`通过；新拒撤原body及既有交易回执/StorageReview定向`-race`通过。没有改运行代码、生产部署或迁移；仅TEST接收目标重载与上述一笔只读发布。
