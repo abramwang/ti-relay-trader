@@ -891,3 +891,30 @@ Relay按约定只发一笔新持仓查询，未重用旧message/幂等身份：
 OC只查本次message/ticket/SDK3的请求字段、SPI入口/锁后/匹配或迟到原因、真实行/末页及发布/ACK，不重启、重查或补旧审计。资料已能证明r13本轮未重现旧缓存阻断，但**不能证明持仓查询成功、历史回放完整或飞泰交易验收通过**。Relay继续独立DLQ续收/分类，不把接收积压变为OC等待PG确认。给OC的简短执行单见[职责清单顶部](OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月26日r13现场只定位本次持仓查询)。
 
 Relay本轮五包`go test ./internal/futures ./cmd/relay-ctp-inspect ./cmd/relay-ctp-worker ./cmd/relay-ctp-replies ./cmd/relay-ctp-query -count=1`通过；新拒撤原body及既有交易回执/StorageReview定向`-race`通过。没有改运行代码、生产部署或迁移；仅TEST接收目标重载与上述一笔只读发布。
+
+## 26. r13查询结果与诊断盲区复核
+
+2026-11-26 20:36，北京时间。`reference/oc_ctp_r13_query_20261126/`本次只有交接和`review.json`，两项SHA256通过；review摘要为`c31e2264cf5a2e497f9980db888acd6884fc0a5f9737d34fb7879041e0eadf2f`。源`r13-query-evidence-GdUm9D.txt.gz`未附，不能把汇总中的verified字段当作Relay已经取得原始audit/SQLite进行独立链校验。OC报告源摘要`7191bed1560a8cad24b367d638d46d94f6340bff86a7566d9f553372718679cd`，4条审计摘要、2处相邻链接、2条SQLite摘要核对通过；无需为重复本轮结论再索取旧整包。
+
+### 已确认与未确认
+
+| 项目 | 本轮结论 / 验证方 |
+| --- | --- |
+| 命令身份 | 沿第25节唯一持仓查询message、command entry及session，未新增命令；Relay原文核对 |
+| 请求字段 | ReqQryInvestorPosition，BrokerID1022/InvestorID600102001；InstrumentID/ExchangeID/InvestUnitID全零，未设置筛选；OC源导出报告 |
+| 调用及结果 | 调用前20:24:39.064、返回0为20:24:39.069；原结果20:24:39.059至20:24:54.374、timeout15315ms、无行/末页/回调错误；OC报告，时间差已复算 |
+| 失败reply | entry1795695894406-0，1104字节，SHA256=`c409dc5df7e2456a7770cdd62e5bd9ac5a3193ad5223439929b95ab473abf958`；与Relay原始收件及只读PG逐字节一致 |
+| 发布与ACK | OC报告一个dispatch、outbox=true、发布entry及delivery.acked=true，审计与SQLite相符；与Relay此前命令PEL=0/原reply对应，不是Relay读取了宿主机SQLite |
+| 根因 | 仍未知。诊断筛选截至20:28:10只有submit/request/return，不能证明SPI未进入或柜台未响应；SDK请求超时后是否仍在途未知 |
+
+Reply中的action、origin、session/代次/交易日、ticket、SDK请求/同步返回、失败码、raw_completed和snapshot_applied与新review逐项一致；此前私有取证原文与PG也一致。PG command5继续failed/query_not_complete_success、response_validated=true、native_audit_verified=false、retry_safe=false，无持仓快照或订单状态变化。本轮仅只读查询PG，不更改这些标记；失败/发布/ACK交接已收口，不能据此恢复成成功。
+
+OC源码核对发现：`OnRspQryInvestorPosition`虽在函数入口取entered_at，实际`[CTP query callback]`日志却在取得`m_session_mutex`并执行`QueryBook::row`之后。因此“没有callback日志”与“没有进入SPI”并不等价；也没有证据直接判定锁竞争就是根因。现有错请求/错代次/late分支是否走过不能猜填，不能倒填历史日志。
+
+### 下一项与现场边界
+
+OC仅补锁前轻量入口与锁后等待/匹配的可关联诊断，避免诊断依赖原锁或同步外部I/O；复用现有测试证明锁竞争、正常末页和超时后迟到分离。保留实际身份与空值、不延时、不扩容、不自动重发。可并行用上述已有账户/接口/请求号/时间向飞泰核查服务端接收和响应，不新增查询来取证；本轮并未联系券商。具体清单见[职责清单顶部](OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月26日r13查询复核补锁前诊断不重查旧请求)，无需再次原则回签。
+
+20:35:24.243只读核验：同702f会话最新hb-518，produced_at20:35:23.961，代次1/TradingDay20261126，broker/query=true、recovery_clear=true、runtime_blocked_reason为空、blocking0、结算/报撤false；callbacks63429/100000，文件429662208/536870912，未满。两组pending/lag=0，累计5查询/0交易，未再发送资金或持仓。该次完整心跳与组信息留在`.runtime/feitai-test/heartbeat-inspection-20261126T123524.263225291Z.json`；没有推进PG hb/DLQ位点，也没有重新测量第25节DLQ总数/差额，不把旧数称为本轮现值。
+
+生产API1104025、worker1103954及3户权限保持；独立TEST接收器未重载。仅文档协调更新，没有新运行代码/协议、部署、迁移或柜台操作。既有查询审查Python测试13项通过、1项历史私有材料测试因未指定输入而跳过；Go查询失败/页矛盾/终端显示定向回归通过。材料原文继续忽略、不入Git。
