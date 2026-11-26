@@ -220,6 +220,40 @@ func TestStorageReviewCallbackBudgetDoesNotClearBlockedState(t *testing.T) {
 	}
 }
 
+func TestStorageReviewNativeFailureBelowBudget(t *testing.T) {
+	// Synthetic shape based on the r12 handoff's live failure observation,
+	// not a replay of the private account heartbeat or a diagnosis of its cause.
+	raw := editBody(t, syntheticResidentHeartbeat(t, 0, true), func(m map[string]any) {
+		a := m["adapter_context"].(map[string]any)["admission_evidence"].(map[string]any)
+		a["resource_usage"] = syntheticSQLiteUsage(t, 67532, 429821952)
+		a["runtime_blocked_reason"] = "assessment_native_callback_failure"
+		a["callback_policy"] = "local_assessment_only.v1"
+		a["pending_callback_count"], a["deferred_callback_count"], a["blocking_callback_count"] = 37842, 33745, 4097
+		a["callback_reconciliation_complete"] = false
+	})
+	h, err := DecodeHeartbeat(raw, responsibilityRoute())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := h.Assessment
+	j := a.ResourceUsage.Journal
+	if a.RuntimeBlockedReason != "assessment_native_callback_failure" || j.Exhausted || j.Metrics["callbacks"].Exhausted || j.Metrics["file_bytes"].Exhausted || !bytes.Equal(h.Raw, raw) {
+		t.Fatal("native failure relabeled as exhaustion or original evidence changed")
+	}
+	if a.PendingCallbacks != 37842 || a.DeferredCallbacks != 33745 || a.BlockingCallbacks != 4097 || a.CallbackReconciliationComplete {
+		t.Fatal("callback counters treated as budget usage or cleared")
+	}
+	if _, ready := h.queryCollection(); ready || h.BrokerReady || h.AcceptingTradeCommands || h.AcceptingCancelCommands {
+		t.Fatal("available capacity reopened a failed native callback path")
+	}
+	target := publicationTarget()
+	target.CounterSessionID, target.TradeDate = h.CounterSessionID, h.TradeDate
+	scope := CommandScope{Route: responsibilityRoute(), NativeBrokerID: "4900", UserID: "300052141", InvestorID: "300052141"}
+	if _, err := testQueryHeartbeatProof(StreamInput{"1-0", raw}, scope, target, h.ProducedAt); err == nil {
+		t.Fatal("fresh diagnostic heartbeat permitted a query")
+	}
+}
+
 func TestStorageReviewRejectsMixedAndMalformedBudgets(t *testing.T) {
 	// Recompute remaining so a mixed pair cannot fail only on arithmetic.
 	for _, pair := range [][2]int64{{64 * 1024 * 1024, 100000}, {512 * 1024 * 1024, 10000}, {1024 * 1024 * 1024, 200000}} {

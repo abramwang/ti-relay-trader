@@ -814,3 +814,39 @@ Relay本轮`go test ./internal/futures ./cmd/relay-ctp-inspect ./cmd/relay-ctp-w
 新版本实际运行后，Relay先核对新会话与查询就绪，只发一笔新持仓查询；完整成功后再单独发资金查询。首笔失败则停止追加命令，按新请求/SPI/匹配/末页及reply/ACK证据定位，不沿用旧命令、不自动补发。结算及报撤不随这轮复测开放，不等DLQ全量经济关联才查询。具体执行单在[职责清单顶部](OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月25日r11修正复核固定版本后直接复测)。
 
 第22节的24480条DLQ收件差额仍属Relay后续工作，本轮没有推进位点或修改处理状态，不以此要求OC保留已交付正文或增加收件确认。保留旧失败与历史完整性未知；修正说明不能替代真实柜台查询成功或飞泰报撤验收。
+
+## 24. r12固定发布与新会话原生回调故障
+
+2026-11-26 11:20:32 UTC（北京时间19:20:32）现场核对。主服务保持生产，API PID1104025、worker PID1103954及3户交易配置未变；独立TEST reply/event接收器PID1695069仍使用原绑定。没有新柜台命令、结算、报撤或进程启停。
+
+### 发布材料与实际版本边界
+
+`reference/oc_ctp_feitai_r12_release_20261125/`全部9项摘要通过，固定提交`84dadbd115f3859b47544debf4fc6ea42b6d015e`。包摘要`bd23d31ba567f7197b86390eaf2ec13e199ec9a56143e677cb355f27c6e493a9`，安装后预期程序摘要`505b862fdeb5a17dce6d404c86a29cb377aad233fe608ef5892bc5c74076f1c1`。两者来自OC发布记录，Relay没有接收二进制或读取宿主机exe；不冒称已独立验证运行版本。
+
+OC本次日志记录固定版本9项关键CTest通过（16.83秒）、43项安装单测通过，以及解包摘要、动态库与help检查。上一轮25项实现回归未全部重跑，没有全项目/sanitizer/现场成功声明。代码包保留原配置/SDK/state/结算记录，无新wire，Relay既有解析兼容；不再把这份交付列为未提交工作树或要求重复打包。文件中的未部署指OC打包当时未远程操作，不能据此否认已出现的新会话，也不能凭其断言当前exe就是r12。
+
+### 新会话真实时序
+
+固定路由`test / ctp_1022 / 600102001`的run_id、epoch与之前一致。新session=`ctpproc-5d8c23148cb572b00b1200e8af75c0a9`，从hb-1到hb-799的原文连续编号已逐条核验；下列时间均北京时间。
+
+| 观察 | 心跳原值 |
+| --- | --- |
+| 会话首条 | 11-25 22:52:55.438，hb-1，尚未登录，代次/交易日未知；callbacks63787、file_bytes317534208 |
+| 首次故障前一条 | 11-25 23:16:12.421，hb-798，broker_ready/query=true，settlement=false，blocking=0，callbacks63451 |
+| 首次报告故障 | 11-25 23:16:19.513，hb-799，entry1795619779705-0；assessment_native_callback_failure/recovery_blocked，broker/query/trade/cancel全false，transport_recovery_clear=false |
+| 故障容量与责任 | callbacks67532/100000，file_bytes429821952/536870912，均exhausted=false；pending37842、deferred33745、blocking4097；query_commands_received=0 |
+| 本轮最新 | 11-26 19:20:30.720，hb-72328，同一故障及计数，代次1、TradingDay仍20261125；不是11月26日新登录证明 |
+
+首799条最大消息时刻间隔7092ms，正是hb-798到799；近期尾部256条覆盖11-26 19:16:13.173至19:20:30.720，最大间隔1014ms。中间全部心跳未在本轮逐条采集，不将两段样本说成整日时延验收。诊断持续不等于恢复成功。
+
+这是该新会话的原生回调故障，**没有证据将其定性为r11 journal_callback_limit、SQLite FULL或旧查询超时**。4097是分类计数，不能仅凭它猜4096队列溢出/背压超时，更不是4097笔交易。实际部署指纹、底层native failure reason/stage及调度耗时已请OC核对现有审计，不要求重启、重新结算或重查取证。
+
+### 接收责任与下一项
+
+Redis累计旧4查询/4失败reply与PG原文和摘要逐条一致，命令交易流0条、event不存在，两命令组pending=0、lag=0；不存在本轮新查询。reply仍4428字节、owner=`2e158f4d6681a5c0b8139c001120de09dbaab650ed270eeb792567bde965e754`、cursor=`1795600747165-0`。本轮以只读事务核对，不改快照、结果或owner。
+
+DLQ现82496条，尾entry=`1795619773120-0`，最后采样3条原文保留；其中混有旧会话采集记录，不能全当新会话新交易。PG仍11728条/61739669字节，owner=`ec01d94f822e690c7329494d494468063a3ddfe48b32ace5b070233d25d2cca0`、cursor=`1795560630546-0`。**差70768条尚未收齐**，不称全量落库或把pending伪造为delivered；续收/分类是Relay后续工作，不是OC等待下游确认的理由。hb/reply/dlq三个现有PG位点的body和SHA均与Redis对应entry一致；新心跳仅本地取证，不宣称推进PG心跳位点。
+
+完整成功报告在`.runtime/feitai-test/r12-readonly-20261126T112029Z/`，originals SHA256=`209bb899b6b8b17b0c36613c9eac23063de0e3124d81cfccef65da7e7d4045f6`。此前只读工具首次因结果集未关闭时嵌套PG读取报conn busy，事务回滚；已改关联读取，失败留存不作为柜台或验收结果。原始材料、取证和受限配置不入Git。
+
+Relay补“容量未满但原生回调故障”的合成回归，保持原原因/分类、不误标耗尽或恢复查询；不改运行协议。`go test ./internal/futures ./cmd/relay-ctp-inspect ./cmd/relay-ctp-worker ./cmd/relay-ctp-replies -count=1`及StorageReview/常驻阻断定向`-race`通过，未部署程序或重新执行隔离PG集成。OC当前直接下一项见[职责清单顶部](OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月26日r12交接先定位新会话原生回调首错)。取得首错并恢复实际查询能力后，再接一笔新持仓查询；当前不发查询，更不绕过关闭态报撤。
