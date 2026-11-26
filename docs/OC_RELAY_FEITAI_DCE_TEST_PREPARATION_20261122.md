@@ -918,3 +918,45 @@ OC仅补锁前轻量入口与锁后等待/匹配的可关联诊断，避免诊�
 20:35:24.243只读核验：同702f会话最新hb-518，produced_at20:35:23.961，代次1/TradingDay20261126，broker/query=true、recovery_clear=true、runtime_blocked_reason为空、blocking0、结算/报撤false；callbacks63429/100000，文件429662208/536870912，未满。两组pending/lag=0，累计5查询/0交易，未再发送资金或持仓。该次完整心跳与组信息留在`.runtime/feitai-test/heartbeat-inspection-20261126T123524.263225291Z.json`；没有推进PG hb/DLQ位点，也没有重新测量第25节DLQ总数/差额，不把旧数称为本轮现值。
 
 生产API1104025、worker1103954及3户权限保持；独立TEST接收器未重载。仅文档协调更新，没有新运行代码/协议、部署、迁移或柜台操作。既有查询审查Python测试13项通过、1项历史私有材料测试因未指定输入而跳过；Go查询失败/页矛盾/终端显示定向回归通过。材料原文继续忽略、不入Git。
+
+## 27. 9ab77a0诊断版交付与单笔持仓复测
+
+2026-11-26，Asia/Shanghai。本节接续第26节；收到用户明确授权后只发一笔新持仓查询，失败停止追加。主服务保持生产，未重启OC、确认结算、报撤、清状态或切环境。
+
+### 交付核验
+
+`reference/oc_ctp_9ab77a0_release_20261126/`外层9项SHA256通过，`implementation_review/`内层5项也通过，两份清单包含重叠文件，不称14份独立材料。源码`9ab77a0369fa400ab2474aaac7297d7e726ead0f`；包SHA256=`db7d524ccc2ff82abaf7990032a1b648791192c1416675dffc4fc8622315b8ad`，预期运行程序SHA256=`a7083e76dc899363481877443f7db57b2e7067d987c3eeb36d9baa52d15dc84c`。SDK不变。用户/OC确认运行摘要一致；Relay核验发布记录及真实Redis，不冒称已读取宿主机exe。
+
+交付记录包括构建/help/动态依赖检查、解包5项摘要、43项安装单测、14项定向CTest（3.31秒）和2项非PIE sanitizer（0.48秒）。这是OC提供的实际离线日志，Relay未重跑C++或验收物理故障。离线配对样例是锁前代次null、锁后代次1、同ingress_sequence=1、lock_wait_us=30206，不是飞泰真实SPI回包。
+
+此前待明确的计时口径已收口：lock_wait_us从锁前glog调用返回之后开始，到取得会话锁为止，**不包含锁前日志I/O耗时**。同步glog仍可能阻塞/丢诊断；固定六槽采样不改变业务行处理，诊断序号不是业务ID。版本增加观测不等于已修复timeout；无入口记录不能单独证明SDK未回调。发布记录中的未部署是打包时状态，后被用户运行反馈更新。
+
+### 新会话与实际发送
+
+来源`feitai-test-redis-20261123`、run_id=`b7a136be84772c8de07bd7fdad5ba8f7e6a3ba08`、epoch=`feitai-test-12a8e30174034e609f08a1781939557c`及固定账户路由未变。新session=`ctpproc-2f6b2f19a65cfe5a69fbd047d266843c`，真实代次1、TradingDay20261126。新会话首条21:02:21.378尚未登录、日期/代次未知；至21:11:02.486第415条连续，最大消息时刻间隔1810ms，全部无运行锁存。最新broker/query/recovery_clear=true、blocking0；pending/deferred13不是13笔新交易。callbacks56737/100000、file_bytes430047232/536870912，预警但未满；结算和报撤始终关闭。
+
+21:06:13正常停止独立TEST旧接收器PID2414842，沿原持久服务/来源/位点、使用既有程序重载新会话解析目标，21:06:14接收器PID2468210接管；不是OC重启或生产部署。原5笔查询归属及结果保留。
+
+21:06:21新持仓命令6已登记，但发布前检查失败。独立PG核对无`futures_test_query_publications`记录，Redis仍5查询/0交易且该message未出现；源码先持久attempt、后XADD，未进入append。初次检查没有细分失败记录，不猜测网络或柜台原因。21:10只读来源/组/心跳检查通过后，显式发布**同一已登记但未发送的命令**，保持原message/幂等/body；登记返回replayed仅表示已有登记，publication.replayed=false，实际首次发布。没有删除登记、换ID、放宽检查或重试执行未知。
+
+| 项目 | 实际值 |
+| --- | --- |
+| message_id / PG command_id | `relay-feitai-9ab77a0-20261126-1795698381955009558` / 6 |
+| 命令 entry / body SHA | `1795698616802-0` / `3f0a909fffc53c15dd22b99b6de90731356e59c9089292153b9ce9bcf2363937` |
+| reply entry / produced_at | `1795698632081-0` / 21:10:32.066 |
+| ticket / SDK request_id / 同步返回 | 1 / 3 / 0 |
+| 结果 | failed / QUERY_FAILED / query_not_complete_success |
+| 完成证据 | raw_completed=false、snapshot_applied=false、callback_error_id=null，无成功items/末页 |
+| reply原文 | 1120字节，SHA256=`2fec7540818d400bd42887f784b9a9b5ebfb932f84c01d10d240b56db16af9fd` |
+
+发布至reply约15.3秒是Relay可见运输间隔，不冒充SDK精确timeout或“柜台未响应”的证明。失败已落PG，response_validated=true、native_audit_verified=false、retry_safe=false，无快照/订单状态变化；查询PEL=0、lag=0，OC同进程继续查询ready。按用户授权停止，**没有继续资金查询、结算或报撤**。本次锁前/锁后及持久ACK已请OC按现有SDK3核对，不重启或重新采样；不能用同步0或PEL=0替代成功回包与本地持久ACK。
+
+### 原文与收件边界
+
+累计6查询/6失败reply的原字节及SHA与PG逐条一致，交易流0、event不存在。reply新owner=`107a50c3226b611a95e0750563a0246158211b70eb2f3e3e497460da83e2d4a5`，cursor=`1795698632081-0`，6条/6652字节、delivered6；delivered指失败结果已交处理，不是查询成功。
+
+本次只读取证目录`.runtime/feitai-test/diagnostic-readonly-20261126T131103.225733066Z/`保留415条新心跳、6命令/6回复及DLQ尾3条；originals SHA256=`3c27ba08b41f2fbdad6db63fed3e1e244b6e5654875b0d225d14e189aec0bdf0`。Redis与PG并非跨系统原子快照，计数是采集时观测。新心跳仅本地证据，没有假称推进历史PG hb位点。
+
+此时DLQ Redis224424条，PG仍11728条/61739669字节、cursor1795560630546-0，差212696条尚未收齐；已有PG pending不伪造为delivered。此项为Relay续收/隔离分类及容量处理待办，不是OC等待下游确认的理由；不能因本次查询reply已落库就宣称所有输出已收齐，也不通过提高预算、删原文或清pending掩盖积压。
+
+生产API1104025、worker1103954及3户交易配置经status复核正常、未动。本轮无运行协议/源码修改或业务迁移；`go test ./internal/futures ./cmd/relay-ctp-worker ./cmd/relay-ctp-query ./cmd/relay-ctp-replies -count=1`通过。临时只读门禁诊断只使用现有检查、无XADD，结束后已移除，不把私有测试/证据/配置加入Git。当前可转OC的最小下一项见[职责清单顶部](OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月26日诊断版已复测只核对本次sdk3)。

@@ -2,6 +2,30 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 11月26日诊断版已复测：只核对本次SDK3
+
+本节替代下节的打包/部署/待发查询安排。`oc_ctp_9ab77a0_release_20261126`外层9项和内层5项摘要通过（有重叠），14项CTest、2项非PIE sanitizer及43项安装测试原日志已核对；不是Relay重新执行OC测试。用户/OC已确认9ab77a0运行指纹，Relay不接收二进制、不再索取同一发布材料。`lock_wait_us`从锁前glog调用返回后计到取得会话锁，不含入口日志I/O；同步日志/采样限制继续保留，不新增诊断平台。
+
+Relay已核验真实新session=`ctpproc-2f6b2f19a65cfe5a69fbd047d266843c`、代次1、TradingDay20261126。21:02:21.378至21:11:02.486前415条心跳连续，最大消息时刻间隔1810ms，无runtime_blocked_reason；最新broker/query/recovery_clear=true、blocking0，结算/报撤false。不是仍停在journal_open，也不把历史r13故障算到本版。
+
+独立TEST接收及结果解析目标先沿原位点切到本会话，之后按用户授权实际发布唯一新持仓查询：
+
+| 项目 | 本次值 |
+| --- | --- |
+| message_id / PG command_id | `relay-feitai-9ab77a0-20261126-1795698381955009558` / 6 |
+| 命令 entry / 发布时刻 | `1795698616802-0` / 北京时间21:10:16 |
+| ticket / SDK请求 / 同步返回 | 1 / 3 / 0 |
+| reply entry / produced_at | `1795698632081-0` / 21:10:32.066 |
+| 结果 | failed / QUERY_FAILED / query_not_complete_success |
+| 原始完成证据 | raw_completed=false、snapshot_applied=false、callback_error_id=null，无成功items/末页 |
+| 原文 | 1120字节；SHA256=`2fec7540818d400bd42887f784b9a9b5ebfb932f84c01d10d240b56db16af9fd` |
+
+失败原文和结果已落PG；累计6条命令/6条reply与Redis逐字节一致，查询组pending/lag=0。进程仍查询ready，不追加资金、结算或交易。Redis PEL归零不是OC本地持久ACK的替代证明，`native_audit_verified=false`保持。
+
+**OC现在只需核对这笔已有请求：** 找到对应SDK3的`[CTP query ingress]`锁前与锁后同ingress_sequence记录、lock_wait_us、实际匹配/迟到分支、真实行/末页及原请求/结果；附本笔发布确认和持久ACK摘要即可。无入口日志时说明所查文件与时间范围、采样/输出边界，不能直接断言柜台未回调；有入口无锁后则检查本地等待路径。可用现有账户/接口及上述时间窗口请飞泰协查，不预判责任。本清单不授权重启、重查、结算或报撤，不要求整库、新协议或再次打包。
+
+21:06首次登记后发布前检查曾关闭；Relay已核对没有publication attempt、Redis仍旧5条，21:10重新只读检查通过后显式发布同一尚未发送的命令，身份/原文未改、实际只有一次XADD。初次检查未保留细分原因，不猜成柜台错误；没有放宽门禁或重试未知发布。详细取证、原位点和Relay后续DLQ收件责任见[第27节](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#27-9ab77a0诊断版交付与单笔持仓复测)。生产API1104025/worker1103954及3户权限未变。以下章节保留历史过程。
+
 ## 11月26日锁前诊断已固定：进入诊断包准备
 
 收到OC固定提交`9ab77a0369fa400ab2474aaac7297d7e726ead0f`的说明。本节替代下节“补锁前诊断”的开发待办，**可直接准备原目录代码升级包，不再扩展诊断功能或重复原则回签。** 本次只有用户转交说明，Relay本机未找到对应`paired-example.log`、CTest及sanitizer日志，以下实现/测试结论均为OC报告，不能写成Relay已独立验收。
