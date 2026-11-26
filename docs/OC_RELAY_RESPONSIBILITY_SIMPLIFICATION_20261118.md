@@ -2,6 +2,24 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 11月26日锁前诊断已固定：进入诊断包准备
+
+收到OC固定提交`9ab77a0369fa400ab2474aaac7297d7e726ead0f`的说明。本节替代下节“补锁前诊断”的开发待办，**可直接准备原目录代码升级包，不再扩展诊断功能或重复原则回签。** 本次只有用户转交说明，Relay本机未找到对应`paired-example.log`、CTest及sanitizer日志，以下实现/测试结论均为OC报告，不能写成Relay已独立验收。
+
+OC报告已覆盖四类查询、合约查询和通用错误的锁前入口/锁后关联；入口仅使用回调实参及固定进程session、observed_generation=null，锁后记录实际代次/匹配和单调等待时长。每SDK线程固定六槽采样，不改变业务行处理；ingress_sequence仅为进程内诊断关联，不能替代业务ID、请求号或连接代次。14项定向CTest、2项非PIE sanitizer、构建/help通过及30206us离线锁竞争样例均不是飞泰现场证据，**本笔timeout根因仍未知**。
+
+同步glog可用于本轮有限诊断，不要求为此另建异步日志平台。但其I/O可能阻塞，采样/尾部遗漏仍有边界；没有入口日志依然不能单独证明SDK没有回调。交付说明应注明lock_wait_us的计时区间是否包含入口日志耗时，避免将日志耗时全归因于互斥锁；这是解释观测的口径，不新增业务门禁或wire。
+
+下一步按现有流程推进：
+
+1. **OC准备包。** 固定上述源码，复用原安装器与SDK，提供包/运行程序摘要和既有离线预检结果。已有配对样例/测试摘要随小型交接附上即可，不重新生成大材料、整库或交换私有配置；二进制只交用户，Relay不接收。当前未有新包或部署，不自取新版本名。
+2. **用户安排原目录升级。** 在明确的TEST维护窗口正常停旧、保全当前state后覆盖代码，保留原`ctp_1022 / 600102001`、SourceID/run_id/epoch、组、SQLite、flow、身份、原输出和结算记录。不能新目录初始化或清pending；升级包不自动启动。实际启动由用户安排，本轮说明不触发重启、登录、结算或报撤，当前r13继续运行。
+3. **Relay对齐后复测。** 收到实际运行程序指纹、新session/代次/TradingDay与新鲜broker/query ready后，先沿原owner/cursor对齐独立TEST接收及结果解析目标，保留旧5查询归属；不能只确认XREAD在跑就认为新会话结果可处理。窗口明确后登记并发送一笔全新身份持仓查询。完整成功才安排一笔资金；失败则停止追加，按同一请求的锁前/锁后/SPI/末页及原reply定位。旧命令不重用、旧超时不被新结果覆盖，结算/报撤不随诊断复测开放。
+
+有锁前无锁后记录时先检查本地等待路径；有锁后记录时按真实匹配/迟到分支分析；无入口记录时先确认日志采样和输出链路，再结合飞泰对既有请求3/20:24:39–54的服务端记录，不能只凭日志缺失定责。无需先做全部DLQ经济关联或等Relay积压归零；XADD成功即OC投递终点不变。
+
+**本轮只读状态（20:48:59，北京时间）：** 仍为r13 session=`ctpproc-702f710ebb53c39bf378db95234eacc7`、代次1、TradingDay20261126；hb-1179新鲜，broker/query=true、transport_recovery_clear=true、blocking0，pending/deferred13，callbacks40509/100000、文件429662208/536870912预警未满，结算/报撤false。未关联计数下降不证明查询已恢复或全部历史已入账。查询组仍5条、交易0、两组pending/lag=0，PG command5保持failed且native_audit_verified=false。原文在`.runtime/feitai-test/heartbeat-inspection-20261126T124859.981094734Z.json`；生产API1104025/worker1103954和独立TEST worker2414842未启停，本轮零新命令、零部署。下节为历史定位过程。
+
 ## 11月26日r13查询复核：补锁前诊断，不重查旧请求
 
 本节替代下节“提供本笔请求/结果/ACK”的待办。`oc_ctp_r13_query_20261126`两项摘要通过；所报1104字节失败reply及SHA、session/代次/交易日、ticket1/SDK3/同步0与Relay留存原文和PG一致。OC已核对单次dispatch、发布及持久ACK，**该笔投递责任收口，无需重复交材料、整库或下游确认。** 宿主机原gzip未附，4条audit/2条SQLite记录的核验属于OC报告，Relay不冒称独立验证或将native_audit_verified改true。
