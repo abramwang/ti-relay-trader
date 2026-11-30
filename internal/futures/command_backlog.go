@@ -50,7 +50,7 @@ func setCommandPending(ctx context.Context, tx *sql.Tx, id int64, pending bool) 
 }
 
 func pendingReplyResult(r ReplyResult) bool {
-	return !r.ResponseValidated || !oneOf(r.State, "ready", "failed", "accepted")
+	return !r.ResponseValidated || !oneOf(r.State, "ready", "facts_ready", "failed", "accepted")
 }
 
 // Bounded local revalidation also handles pre-upgrade commands. No command is

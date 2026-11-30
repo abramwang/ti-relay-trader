@@ -2,6 +2,18 @@
 
 Version: `ctp.f0.draft.2`. Synthetic data only. Not a frozen or deployed protocol.
 
+2026-11-30: `query-facts.schema.json` adds a TEST-only observation representation
+for the existing order/fill/asset query actions. The original standard query
+schemas remain unchanged. Complete pagination is independent of standard
+conversion: unknown native fields stay null, unresolved IDs are omitted, and
+all rows have `ledger_eligible=false` and `risk_eligible=false`. Native hex bytes
+and per-query observation IDs are not economic fill identities. Go checks the
+whole-result counts, contiguous indices, cross-page consistency and native/value
+agreement in addition to schema validation. No new command or OC receipt protocol.
+See the [current handoff](../../docs/OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#11月30日三查询候选已接线oc直接实现并固定版本).
+The optional `RELAY_OC_QUERY_FACTS_DIRECTORY` regression reads private local OC
+candidates; it never publishes them or adds them to these public fixtures.
+
 Read [the draft.2 corrections and Meridian mapping rules](../../docs/CTP_F0_DRAFT2_REVIEW_20261103.md) and the [original field appendix](../../docs/CTP_F0_CONTRACT_DRAFT_20261103.md) before implementing a consumer. The original draft.1 files remain in commit `2e25e62`; do not validate these revised messages with the old hashes. The credential vector is unchanged.
 
 - `messages.json`: ten standalone draft messages, not an executable trading sequence.

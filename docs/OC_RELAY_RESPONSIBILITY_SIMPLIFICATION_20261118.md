@@ -2,6 +2,48 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 11月30日三查询候选已接线：OC直接实现并固定版本
+
+**本节替代下方“待三条候选/Relay未支持”的状态。候选通过，Relay源码接收与隔离已完成，尚未部署或在线验收。** 无需再次原则回签、不需要源码或二进制互传；旧TEST连续性不再追补，从后续选定稳定版本建立新验收起点。当前真实持仓、活动单和未知执行不因历史豁免被清零。
+
+已核验`reference/oc_ctp_query_facts_candidate_20261130/`的5项摘要，4页共112行与r26选定原生审计的命名字段和采集时刻逐行一致：
+
+| 查询 | 完整覆盖 | 已映射 / 待处理 | 接收结果 |
+| --- | --- | --- | --- |
+| 订单 | 73行，64+9两页 | 56 / 17 | 缺SysID的17行保留原生标识、状态和数量，不补gateway_order_id |
+| 成交 | 38行，一页 | 18 / 20 | TradeType=00的20行保持未知，不补普通成交类型或fill_id |
+| 资金 | 1行，一页 | 0 / 1 | BizType=null，真实金额保留、scope_verified=false，不作风险资金 |
+
+### 交给OC的最小契约
+
+- 公共schema：[`testdata/ctp/query-facts.schema.json`](../testdata/ctp/query-facts.schema.json)。旧`query-page.schema.json`及`query-page-fill-v2.schema.json`未放宽。原动作和`cmd.query -> reply`不变；按候选新增`order_facts_page/fill_facts_page/asset_facts_page`及`representation=ctp.query_facts.v1`，仅TEST接收。
+- `partial/completed`仍只表示分页。所有页携带一致的whole_result覆盖数；全部页连续、source_index覆盖0..N-1、观测ID唯一后才算事实收齐。保留已知字段、原生hex、fields_sha256及逐行quality；观测ID只用于本次查询事实，不作为经济成交键。
+- `standard_status/standard_reason`保留转换结果；每行及整批`ledger_eligible/risk_eligible=false`，`snapshot_applied=false`。**包括mapped行在内，本表示的所有行都不自动入账或提高可用资金。** 原标准查询/实时事件路径保持不变，不双写两笔经济成交。
+- 候选四页无需改写；已知成交可以沿用原结构，不强加native_trade_type。未知类型为null，未知订单ID省略，不能用假ID通过旧schema。字段无法准确映射时允许values=null并保留原文及unresolved原因，不丢行后声称完整。
+- 公共schema同时收紧了计数、摘要/ID结尾、成功请求身份、eligibility及失败组合；跨页覆盖方程、原生/已知值一致性由Relay解析器再检查。失败不带items/chunk/coverage，不补空成功；未执行段SDK值保持null。恢复时执行结果未知沿既有startup_recovery语义保留raw_completed=null，不补false。可继续使用既有标准失败reply，不要求为失败重建一套协议。
+- 可选output_complete若出现，成功事实页为true、失败为false；该字段不能替代Relay实际收齐分页。四条已交候选未使用，不要求新增。
+
+Relay复用现有原文收件、回复结果表和分页组装，内部/API状态为`facts_ready`并单列`facts`，不是新增wire状态。不会生成标准资金快照/订单成交账本，不用旧快照掩盖当前未知结果，不提升独立审计标志。终端后端已能返回单列事实；**前端专门事实视图仍待后续迭代，不能称线上页面已可查看。** 不新增数据库、下游确认或恢复平台。
+
+### 双方下一步
+
+1. **OC现在接转换。** 用同一批73/38/1原始行离线运行实际分页/编码器，覆盖正常/未知、完整空、失败、重复输入和旧标准输出回归；固定提交及现有发布包即可。不要为做样例重查柜台，不重复整套报撤，不回补历史。
+2. **先对齐发布，再做一次短联调。** OC给出实际版本和新鲜session/代次/TradingDay；Relay部署独立TEST收件解析、登记新验收起点后，逐项发送订单、成交、资金三个新身份查询。验收完整覆盖、原文与未知项隔离，不把facts_ready等同标准转换或资金风控通过。本轮没有启动、查询、结算或交易操作。
+3. **心跳配置单独对齐。** 已收到OC固定5秒心跳、建议Relay陈旧阈值15秒及尊重stream_max_len配置的说明。Relay本轮未改现有5秒发送证明或生产配置；下一实际发布窗口前，只对该TEST路由显式对齐心跳时效，不同时放宽行情新鲜度、命令有效期或业务授权。无需OC再做一层审批。
+
+### 验证与复现
+
+全量Go测试、121项Python合约测试（含这4页私有候选）及Go vet通过；隔离PG/race覆盖原文持久收件、乱序分页、重复/重新打开、迟到冲突撤销，以及事实不能进入标准快照/交易账本。旧标准解析和存储回归同时保留。首次新增测试编译因未用导入失败，移除后复跑通过；系统Python缺jsonschema，改用已有合约虚拟环境，不修改系统依赖。
+
+```bash
+RELAY_OC_QUERY_FACTS_DIRECTORY="$PWD/reference/oc_ctp_query_facts_candidate_20261130" \
+  .runtime/ctp-contract-venv/bin/python -m unittest discover -s tests/ctpcontract -v
+RELAY_OC_QUERY_FACTS_DIRECTORY="$PWD/reference/oc_ctp_query_facts_candidate_20261130" \
+  scripts/test-futures-postgres.sh -run 'TestQueryFacts|TestOCPrivateQueryFacts'
+```
+
+PG工具链非默认路径时显式设置`RELAY_TEST_PG_BIN`；测试使用临时隔离PG并在结束后清理，不使用运行中数据库。私有材料不入Git，无业务Redis写入、无环境切换或部署；OC材料仍标runtime_enabled=false，离线候选通过不等于真实主循环已发出新表示。
+
 ## 11月30日r26独立复核：从稳定版本开始验收
 
 **用户最新决定优先于下方历史待办：旧TEST版本的连续性和数据完整性不再作为联调前置，不补历史账、不要求修复旧DLQ/心跳位点缺口。后续从双方选定的稳定版本建立新验收起点。** 保留现有文件即可，不因此删除OC防重/执行未知/结算记录，也不把旧测试豁免解释为当前空仓或自动平仓授权。生产数据完整性要求不变。

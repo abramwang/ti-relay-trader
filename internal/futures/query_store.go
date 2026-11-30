@@ -378,6 +378,11 @@ func (s *QueryStore) save(ctx context.Context, tx *sql.Tx, r *storedBatch) (bool
 	if err != nil {
 		return false, err
 	}
+	// Facts have completed delivery, not standard snapshot/ledger validation.
+	// Their original pages remain in observations; never select them as current.
+	if candidate.Facts != nil {
+		return false, nil
+	}
 	raw, err := json.Marshal(candidate)
 	if err != nil {
 		return false, err
@@ -530,6 +535,9 @@ func decodeStoredSnapshot(id string, raw, digest []byte) (StoredSnapshot, error)
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return StoredSnapshot{}, err
 	}
+	if c.Facts != nil {
+		return StoredSnapshot{}, ErrNoSnapshot
+	}
 	// Optional trade fields preserve older asset/position snapshot encodings.
 	// The verified complete action distinguishes an empty list from no result.
 	if c.Context.Action == "order.list.query" && c.Orders == nil {
@@ -549,17 +557,22 @@ func (s *QueryStore) Current(ctx context.Context, expected QueryContext) (Stored
 		return StoredSnapshot{}, err
 	}
 	var id, targetID string
+	var targetMissingSnapshot bool
 	var raw, digest, targetJSON []byte
-	err := s.db.QueryRowContext(ctx, `SELECT b.batch_id,s.candidate,s.candidate_sha256,target.context_json,target.batch_id FROM futures_query_heads h
+	err := s.db.QueryRowContext(ctx, `SELECT b.batch_id,s.candidate,s.candidate_sha256,target.context_json,target.batch_id,
+        target.state='ready' AND NOT EXISTS(SELECT 1 FROM futures_query_snapshots ts WHERE ts.batch_id=target.batch_id) FROM futures_query_heads h
         JOIN futures_query_batches b ON b.batch_id=h.current_batch
         JOIN futures_query_batches target ON target.batch_id=h.target_batch
         JOIN futures_query_snapshots s ON s.batch_id=b.batch_id
-        WHERE h.scope_key=$1 AND b.state='ready' AND b.owner_id=$2 AND target.owner_id=$2 AND NOT b.retired AND NOT target.retired`, queryScope(expected), s.owner).Scan(&id, &raw, &digest, &targetJSON, &targetID)
+        WHERE h.scope_key=$1 AND b.state='ready' AND b.owner_id=$2 AND target.owner_id=$2 AND NOT b.retired AND NOT target.retired`, queryScope(expected), s.owner).Scan(&id, &raw, &digest, &targetJSON, &targetID, &targetMissingSnapshot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return StoredSnapshot{}, ErrNoSnapshot
 	}
 	if err != nil {
 		return StoredSnapshot{}, err
+	}
+	if targetMissingSnapshot {
+		return StoredSnapshot{}, ErrNoSnapshot
 	}
 	result, err := decodeStoredSnapshot(id, raw, digest)
 	if err != nil {

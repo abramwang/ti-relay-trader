@@ -33,7 +33,7 @@ func (s *QueryStore) ApplyTradeQuery(ctx context.Context, id string) (TradeQuery
 		return TradeQueryApplication{}, err
 	}
 	b := stored.batch
-	if b.state != BatchReady || !isTradeQuery(b.context.Action) {
+	if b.state != BatchReady || !isTradeQuery(b.context.Action) || (b.candidate != nil && b.candidate.Facts != nil) {
 		return TradeQueryApplication{}, fmt.Errorf("complete trade query required")
 	}
 	result := TradeQueryApplication{BatchID: id, Applied: true}

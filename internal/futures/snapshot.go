@@ -231,6 +231,10 @@ func object(raw json.RawMessage, fields ...string) (map[string]json.RawMessage, 
 // DecodeAssets decodes items from an already validated complete query. It returns
 // no rows on any error and never sums currencies, account scopes or margin.
 func DecodeAssets(raw []byte, scope SnapshotScope) ([]AssetRow, error) {
+	return decodeAssetValues(raw, scope, false)
+}
+
+func decodeAssetValues(raw []byte, scope SnapshotScope, observation bool) ([]AssetRow, error) {
 	items, err := rows(raw, scope)
 	if err != nil {
 		return nil, err
@@ -249,7 +253,8 @@ func DecodeAssets(raw []byte, scope SnapshotScope) ([]AssetRow, error) {
 		if err != nil {
 			return nil, fmt.Errorf("asset row %d: %w", i, err)
 		}
-		if _, err := object(funds["scope"], "broker_id", "account_id", "currency_id", "biz_type", "trading_day", "settlement_id"); err != nil {
+		nativeScope, err := object(funds["scope"], "broker_id", "account_id", "currency_id", "biz_type", "trading_day", "settlement_id")
+		if err != nil {
 			return nil, fmt.Errorf("asset scope %d: %w", i, err)
 		}
 		if !bytes.Equal(bytes.TrimSpace(funds["scope_verified"]), []byte("false")) {
@@ -261,7 +266,7 @@ func DecodeAssets(raw []byte, scope SnapshotScope) ([]AssetRow, error) {
 		}
 		s := row.Futures.Scope
 		if row.AccountID != scope.AccountID || !validTime(row.CapturedAt) || s.BrokerID != scope.NativeBrokerID ||
-			s.TradingDay != scope.TradeDate || !native(s.AccountID, 12, false) || !native(s.CurrencyID, 3, false) || !native(s.BizType, 1, false) {
+			s.TradingDay != scope.TradeDate || !native(s.AccountID, 12, false) || !native(s.CurrencyID, 3, false) || (!native(s.BizType, 1, false) && !(observation && literal(nativeScope["biz_type"], "null"))) {
 			return nil, fmt.Errorf("asset row %d: identity or timestamp mismatch", i)
 		}
 		if _, duplicate := seen[s]; duplicate {

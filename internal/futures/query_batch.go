@@ -65,6 +65,7 @@ func DefaultBatchLimits() BatchLimits {
 
 // SnapshotCandidate is a complete query result, NOT a publication/ACK permit.
 // Current-session readiness, durable audit and atomic publication are separate.
+// Facts is mutually exclusive with standard rows and cannot be published as a snapshot.
 type SnapshotCandidate struct {
 	Context     QueryContext
 	Assets      []AssetRow
@@ -72,6 +73,7 @@ type SnapshotCandidate struct {
 	Orders      []OrderRow              `json:",omitempty"`
 	Fills       []FillRow               `json:",omitempty"`
 	Constraints []InstrumentConstraints `json:",omitempty"`
+	Facts       *QueryFacts             `json:",omitempty"`
 }
 
 type queryPage struct {
@@ -81,10 +83,11 @@ type queryPage struct {
 	index     int
 	last      bool
 	items     []json.RawMessage
+	facts     *FactsValidation
 }
 
 // QueryBatch is a single-owner assembler for account/trade queries and TEST
-// instrument facts; collecting facts never grants trading permission.
+// observations/instrument facts; collecting facts never grants trading permission.
 // Callers must durably audit ALL input (including rejected bodies) before ACK.
 // now/deadline are elapsed durations from one monotonic clock, not business time.
 // A transport disconnect must call Interrupt; no reconnection auto-resume exists.
@@ -227,6 +230,11 @@ func (b *QueryBatch) Accept(raw []byte, now time.Duration) (replayed bool, err e
 		b.state, b.reason = BatchFailed, p.code
 		return false, nil
 	}
+	for _, previous := range b.pages {
+		if (previous.facts == nil) != (p.facts == nil) || (p.facts != nil && !sameFactsValidation(previous.facts, p.facts)) {
+			return false, b.invalidate(fmt.Errorf("query representation or coverage changed"))
+		}
+	}
 	if _, duplicate := b.pages[p.index]; duplicate || p.index >= b.limits.Pages {
 		return false, b.invalidate(fmt.Errorf("duplicate page identity or page limit"))
 	}
@@ -265,17 +273,21 @@ func (b *QueryBatch) Accept(raw []byte, now time.Duration) (replayed bool, err e
 	}
 	candidate := &SnapshotCandidate{Context: copyContext(b.context)}
 	scope := b.scope()
-	switch b.context.Action {
-	case "account.asset.query":
-		candidate.Assets, err = DecodeAssets(joined, scope)
-	case "account.positions.query":
-		candidate.Positions, err = DecodePositions(joined, scope)
-	case "order.list.query":
-		candidate.Orders, err = DecodeOrders(joined, b.context.tradeScope())
-	case "fill.list.query":
-		candidate.Fills, err = DecodeFills(joined, b.context.tradeScope())
-	case "instrument.constraints.query":
-		candidate.Constraints, err = decodeInstrumentConstraints(joined, b.context)
+	if p.facts != nil {
+		candidate.Facts, err = completeQueryFacts(items, *p.facts, b.context)
+	} else {
+		switch b.context.Action {
+		case "account.asset.query":
+			candidate.Assets, err = DecodeAssets(joined, scope)
+		case "account.positions.query":
+			candidate.Positions, err = DecodePositions(joined, scope)
+		case "order.list.query":
+			candidate.Orders, err = DecodeOrders(joined, b.context.tradeScope())
+		case "fill.list.query":
+			candidate.Fills, err = DecodeFills(joined, b.context.tradeScope())
+		case "instrument.constraints.query":
+			candidate.Constraints, err = decodeInstrumentConstraints(joined, b.context)
+		}
 	}
 	if err != nil {
 		return false, b.invalidate(fmt.Errorf("invalid complete snapshot: %w", err))
@@ -300,6 +312,9 @@ func (b *QueryBatch) Candidate() (SnapshotCandidate, error) {
 	}
 	c := *b.candidate
 	c.Context = copyContext(c.Context)
+	if c.Facts != nil {
+		c.Facts = cloneQueryFacts(c.Facts)
+	}
 	if c.Assets != nil {
 		c.Assets = append(make([]AssetRow, 0, len(c.Assets)), c.Assets...)
 	}
@@ -438,12 +453,19 @@ func decodeQueryPage(raw []byte, c QueryContext) (queryPage, error) {
 		return bad("message must be a string")
 	}
 	resultType := queryResultType(c.Action)
+	facts := textField(obj, "result_type") == queryFactsResultType(c.Action) && queryFactsResultType(c.Action) != ""
+	if facts {
+		resultType = queryFactsResultType(c.Action)
+	}
 	if textField(obj, "protocol") != "relay.stream.v1" || textField(obj, "message_type") != "reply" ||
 		textField(obj, "action") != c.Action || textField(obj, "result_type") != resultType || !validTime(textField(obj, "produced_at")) {
 		return bad("envelope context")
 	}
 	if c.Action == "instrument.constraints.query" {
 		return decodeConstraintsPage(obj, c)
+	}
+	if facts {
+		return decodeQueryFactsPage(obj, c)
 	}
 	payload, err := shape(obj["payload"], []string{"product_type", "schema_version"}, []string{"account_id", "trade_date", "items"})
 	if err != nil {

@@ -21,6 +21,7 @@ type ReplyResult struct {
 	OrderStateChanged   bool               `json:"order_state_changed"`
 	RetrySafe           bool               `json:"retry_safe"`
 	Snapshot            *SnapshotCandidate `json:"snapshot,omitempty"`
+	Facts               *QueryFacts        `json:"facts,omitempty"`
 }
 
 func replyEnvelope(raw []byte, command CommandRegistration) (rawObject, error) {
@@ -71,6 +72,7 @@ func assembleReplyResult(c CommandRegistration, target TestQueryTarget, pages []
 		out.State, out.Code, out.Message = "invalid", "REPLY_INVALID", err.Error()
 		out.ResponseValidated = false
 		out.Snapshot = nil
+		out.Facts = nil
 		return out
 	}
 	if len(pages) == 0 {
@@ -106,7 +108,11 @@ func assembleReplyResult(c CommandRegistration, target TestQueryTarget, pages []
 			if err != nil {
 				return invalid(err)
 			}
-			out.Snapshot = &snapshot
+			if snapshot.Facts != nil {
+				out.State, out.Facts = "facts_ready", snapshot.Facts
+			} else {
+				out.Snapshot = &snapshot
+			}
 		}
 		return out
 	}

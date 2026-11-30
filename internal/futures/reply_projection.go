@@ -212,7 +212,10 @@ func readReplyResult(ctx context.Context, tx *sql.Tx, id int64, target TestQuery
 	}
 	sum := sha256.Sum256(raw)
 	var result ReplyResult
-	if count < 1 || count > 256 || size < 1 || size > 8<<20 || len(raw) > 8<<20 || !bytes.Equal(sum[:], digest) || json.Unmarshal(raw, &result) != nil || result.CommandID != id || result.NativeAuditVerified || result.OrderStateChanged || result.RetrySafe || !oneOf(result.State, "collecting", "ready", "failed", "invalid", "accepted") {
+	if count < 1 || count > 256 || size < 1 || size > 8<<20 || len(raw) > 8<<20 || !bytes.Equal(sum[:], digest) || json.Unmarshal(raw, &result) != nil || result.CommandID != id || result.NativeAuditVerified || result.OrderStateChanged || result.RetrySafe || !oneOf(result.State, "collecting", "ready", "facts_ready", "failed", "invalid", "accepted") {
+		return nil, 0, 0, ErrStreamIdentity
+	}
+	if (result.State == "facts_ready") != (result.Facts != nil) || (result.Facts != nil && (result.Snapshot != nil || result.Facts.LedgerEligible || result.Facts.RiskEligible || !result.ResponseValidated)) || (result.Snapshot != nil && result.Snapshot.Facts != nil) {
 		return nil, 0, 0, ErrStreamIdentity
 	}
 	return &result, count, size, nil

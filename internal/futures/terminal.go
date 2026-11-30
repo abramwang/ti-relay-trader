@@ -91,6 +91,7 @@ type TerminalQuery struct {
 	Orders            []OrderRow    `json:"orders,omitempty"`
 	Fills             []FillRow     `json:"fills,omitempty"`
 	RowCount          *int          `json:"row_count"`
+	Facts             *QueryFacts   `json:"facts,omitempty"`
 }
 
 func readTerminalFile(path string, limit int64) ([]byte, error) {
@@ -394,6 +395,11 @@ func (r *TerminalReader) queries(ctx context.Context, a TerminalAccountConfig) (
 			}
 			view.State, view.Code, view.Message, view.ProducedAt = stored.State, stored.Code, stored.Message, stored.ProducedAt
 			view.ResponseValidated, view.ResponsePersisted = stored.ResponseValidated, true
+			if stored.State == "facts_ready" && stored.Facts != nil {
+				view.Facts = cloneQueryFacts(stored.Facts)
+				n := len(view.Facts.Items)
+				view.RowCount = &n
+			}
 			if stored.State == "ready" && stored.Snapshot != nil {
 				s := stored.Snapshot
 				view.State = "response_ready"
@@ -460,6 +466,7 @@ func (r *TerminalReader) queries(ctx context.Context, a TerminalAccountConfig) (
 			view.Positions = nil
 			view.Orders = nil
 			view.Fills = nil
+			view.Facts = nil
 		}
 		result = append(result, view)
 	}
@@ -467,6 +474,26 @@ func (r *TerminalReader) queries(ctx context.Context, a TerminalAccountConfig) (
 }
 
 func (r *TerminalReader) renderObservation(v *TerminalQuery, c terminalCommand, pages [][]byte) error {
+	for _, raw := range pages {
+		o, err := parseReply(raw)
+		if err != nil {
+			return err
+		}
+		if queryFactsResultType(c.command.Action) != "" && textField(o, "result_type") == queryFactsResultType(c.command.Action) {
+			if c.publicationState != "published" {
+				return ErrBatchIdentity
+			}
+			result := assembleReplyResult(CommandRegistration{CommandID: c.id, Scope: c.scope, Original: c.command}, c.target, pages)
+			v.State, v.Code, v.Message, v.ProducedAt = result.State, result.Code, result.Message, result.ProducedAt
+			v.ResponseValidated = result.ResponseValidated
+			v.Facts = result.Facts
+			if result.Facts != nil {
+				n := len(result.Facts.Items)
+				v.RowCount = &n
+			}
+			return nil
+		}
+	}
 	review, reviewed := r.reviews[c.id]
 	var batch *QueryBatch
 	if reviewed {

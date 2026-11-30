@@ -136,6 +136,12 @@ func fillIdentityVersion(id string) string {
 }
 
 func decodeTrade(raw []byte, scope TradeScope, kind string) (rawObject, error) {
+	return decodeTradeValues(raw, scope, kind, false)
+}
+
+// The observation-only variant validates known fields without inventing IDs.
+// Public business decoders always require complete economic identities.
+func decodeTradeValues(raw []byte, scope TradeScope, kind string, observation bool) (rawObject, error) {
 	if err := scope.validate(); err != nil {
 		return nil, err
 	}
@@ -145,24 +151,37 @@ func decodeTrade(raw []byte, scope TradeScope, kind string) (rawObject, error) {
 	if _, err := parseReply(raw); err != nil {
 		return nil, err
 	}
-	required := []string{"account_id", "gateway_order_id", "counter_session_id", "trade_date", "symbol", "exchange", "business_type", "trade_side", "offset_type", "hedge_type", "native_ids"}
+	required := []string{"account_id", "counter_session_id", "trade_date", "symbol", "exchange", "business_type", "trade_side", "offset_type", "hedge_type", "native_ids"}
 	optional := []string{"client_order_id", "captured_at", "product_type", "schema_version"}
+	if observation {
+		optional = append(optional, "gateway_order_id")
+	} else {
+		required = append(required, "gateway_order_id")
+	}
 	if kind == "order" {
 		required = append(required, "order_qty", "cum_filled_qty", "leaves_qty", "limit_price", "gateway_status", "submitted_at")
 		optional = append(optional, "reject_code", "reject_message")
 	} else {
-		required = append(required, "fill_id", "qty", "price", "matched_at", "fee", "fee_complete")
+		required = append(required, "qty", "price", "matched_at", "fee", "fee_complete")
+		if observation {
+			optional = append(optional, "fill_id", "native_trade_type")
+		} else {
+			required = append(required, "fill_id")
+		}
 	}
 	obj, err := shape(raw, required, optional)
 	if err != nil {
 		return nil, err
 	}
 	if textField(obj, "account_id") != scope.Route.AccountID || textField(obj, "trade_date") != scope.TradeDate ||
-		!validID(textField(obj, "gateway_order_id")) || !validID(textField(obj, "counter_session_id")) ||
+		(!observation && !validID(textField(obj, "gateway_order_id"))) || !validID(textField(obj, "counter_session_id")) ||
 		!native(textField(obj, "symbol"), 80, false) || !validExchange(textField(obj, "exchange")) ||
 		textField(obj, "business_type") != "F" || !oneOf(textField(obj, "trade_side"), "B", "S") ||
 		!oneOf(textField(obj, "offset_type"), "O", "C", "CT", "CY") || textField(obj, "hedge_type") != "speculation" {
 		return nil, fmt.Errorf("invalid trade scope, economics or enum")
+	}
+	if _, present := obj["gateway_order_id"]; present && !validID(textField(obj, "gateway_order_id")) {
+		return nil, fmt.Errorf("invalid order identity")
 	}
 	for _, k := range []string{"client_order_id", "captured_at", "product_type", "schema_version"} {
 		if _, ok := obj[k]; !ok {
@@ -216,7 +235,8 @@ func decodeTrade(raw []byte, scope TradeScope, kind string) (rawObject, error) {
 		if fillIdentityVersion(fillID) == "v2" {
 			expectedID = nativeFillIdentityV2(scope, textField(obj, "exchange"), textField(ids, "trade_id"), textField(ids, "order_sys_id"), textField(obj, "trade_side"))
 		}
-		if !native(textField(ids, "order_sys_id"), 20, false) || !native(textField(ids, "trade_id"), 20, false) || fillID != expectedID {
+		_, hasFillID := obj["fill_id"]
+		if (!observation || hasFillID) && (!native(textField(ids, "order_sys_id"), 20, false) || !native(textField(ids, "trade_id"), 20, false) || fillID != expectedID) {
 			return nil, fmt.Errorf("fill native identity mismatch")
 		}
 		if !literal(obj["fee_complete"], "true") && !literal(obj["fee_complete"], "false") {
@@ -237,13 +257,20 @@ func DecodeOrder(raw []byte, scope TradeScope) (OrderRow, error) {
 	if err := json.Unmarshal(raw, &row); err != nil {
 		return OrderRow{}, err
 	}
+	if err := validateOrderValues(row); err != nil {
+		return OrderRow{}, err
+	}
+	return row, nil
+}
+
+func validateOrderValues(row OrderRow) error {
 	if row.OrderQty <= 0 || int64(row.CumFilledQty)+int64(row.LeavesQty) > int64(row.OrderQty) ||
 		!oneOf(row.GatewayStatus, "accepted", "working", "filled", "cancelled", "rejected") ||
 		(oneOf(row.GatewayStatus, "accepted", "working") && int64(row.CumFilledQty)+int64(row.LeavesQty) != int64(row.OrderQty)) ||
 		(row.GatewayStatus == "filled" && (row.CumFilledQty != row.OrderQty || row.LeavesQty != 0)) {
-		return OrderRow{}, fmt.Errorf("invalid order quantities or state")
+		return fmt.Errorf("invalid order quantities or state")
 	}
-	return row, nil
+	return nil
 }
 
 func DecodeFill(raw []byte, scope TradeScope) (FillRow, error) {
@@ -254,10 +281,17 @@ func DecodeFill(raw []byte, scope TradeScope) (FillRow, error) {
 	if err := json.Unmarshal(raw, &row); err != nil {
 		return FillRow{}, err
 	}
-	if row.Qty <= 0 || equalDecimal(string(row.Price), "0") || (row.FeeComplete && row.Fee == nil) {
-		return FillRow{}, fmt.Errorf("invalid fill quantity, price or fee evidence")
+	if err := validateFillValues(row); err != nil {
+		return FillRow{}, err
 	}
 	return row, nil
+}
+
+func validateFillValues(row FillRow) error {
+	if row.Qty <= 0 || equalDecimal(string(row.Price), "0") || (row.FeeComplete && row.Fee == nil) {
+		return fmt.Errorf("invalid fill quantity, price or fee evidence")
+	}
+	return nil
 }
 
 func equalDecimal(a, b string) bool {

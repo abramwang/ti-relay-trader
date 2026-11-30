@@ -1,0 +1,1378 @@
+{
+  "$defs": {
+    "account": {
+      "pattern": "^[0-9]{6,20}$(?![\\s\\S])",
+      "type": "string"
+    },
+    "asset": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "$ref": "#/$defs/account"
+        },
+        "captured_at": {
+          "$ref": "#/$defs/time"
+        },
+        "futures": {
+          "additionalProperties": false,
+          "properties": {
+            "available": {
+              "$ref": "#/$defs/money"
+            },
+            "balance": {
+              "$ref": "#/$defs/money"
+            },
+            "close_profit": {
+              "$ref": "#/$defs/money"
+            },
+            "commission": {
+              "$ref": "#/$defs/money"
+            },
+            "curr_margin": {
+              "$ref": "#/$defs/money"
+            },
+            "deposit": {
+              "$ref": "#/$defs/money"
+            },
+            "frozen_cash": {
+              "$ref": "#/$defs/money"
+            },
+            "frozen_commission": {
+              "$ref": "#/$defs/money"
+            },
+            "frozen_margin": {
+              "$ref": "#/$defs/money"
+            },
+            "position_profit": {
+              "$ref": "#/$defs/money"
+            },
+            "scope": {
+              "$ref": "#/$defs/fund_scope"
+            },
+            "scope_verified": {
+              "const": false
+            },
+            "withdraw": {
+              "$ref": "#/$defs/money"
+            }
+          },
+          "required": [
+            "scope",
+            "balance",
+            "available",
+            "curr_margin",
+            "frozen_margin",
+            "frozen_cash",
+            "frozen_commission",
+            "commission",
+            "position_profit",
+            "close_profit",
+            "deposit",
+            "withdraw",
+            "scope_verified"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "account_id",
+        "captured_at",
+        "futures"
+      ],
+      "type": "object"
+    },
+    "count": {
+      "maximum": 2147483647,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "day": {
+      "format": "ctp-trading-day",
+      "pattern": "^[0-9]{8}$(?![\\s\\S])",
+      "type": "string"
+    },
+    "digest": {
+      "pattern": "^[0-9a-f]{64}$(?![\\s\\S])",
+      "type": "string"
+    },
+    "evidence": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "properties": {
+              "connection_generation": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            }
+          },
+          "if": {
+            "properties": {
+              "ticket": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "oneOf": [
+              {
+                "properties": {
+                  "callback_error_id": {
+                    "type": "null"
+                  },
+                  "failure_stage": {
+                    "const": "before_enqueue"
+                  },
+                  "sdk_request_id": {
+                    "type": "null"
+                  },
+                  "sdk_return_code": {
+                    "type": "null"
+                  },
+                  "snapshot_applied": {
+                    "const": false
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "failure_stage": {
+                    "const": "startup_recovery"
+                  }
+                }
+              }
+            ],
+            "required": [
+              "failure_stage"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "failure_stage": {
+                "const": "startup_recovery"
+              }
+            },
+            "required": [
+              "failure_stage"
+            ]
+          },
+          "then": {
+            "properties": {
+              "callback_error_id": {
+                "type": "null"
+              },
+              "connection_generation": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "sdk_request_id": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "snapshot_applied": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "failure_stage": {
+                "const": "before_enqueue"
+              }
+            },
+            "required": [
+              "failure_stage"
+            ]
+          },
+          "then": {
+            "properties": {
+              "ticket": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "failure_stage": {
+                "const": "queue_expired"
+              }
+            },
+            "required": [
+              "failure_stage"
+            ]
+          },
+          "then": {
+            "properties": {
+              "callback_error_id": {
+                "type": "null"
+              },
+              "sdk_request_id": {
+                "type": "null"
+              },
+              "sdk_return_code": {
+                "type": "null"
+              },
+              "snapshot_applied": {
+                "const": false
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "callback_error_id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "connection_generation": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "counter_session_id": {
+          "$ref": "#/$defs/id"
+        },
+        "failure_stage": {
+          "$ref": "#/$defs/id"
+        },
+        "sdk_request_id": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sdk_return_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "snapshot_applied": {
+          "const": false
+        },
+        "ticket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ticket",
+        "sdk_request_id",
+        "sdk_return_code",
+        "callback_error_id",
+        "connection_generation",
+        "counter_session_id",
+        "snapshot_applied"
+      ],
+      "type": "object"
+    },
+    "facts_validation": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage": {
+          "additionalProperties": false,
+          "properties": {
+            "mapped_rows": {
+              "$ref": "#/$defs/count"
+            },
+            "observed_rows": {
+              "$ref": "#/$defs/count"
+            },
+            "raw_rows": {
+              "$ref": "#/$defs/count"
+            },
+            "scope": {
+              "const": "whole_result"
+            },
+            "unresolved_rows": {
+              "$ref": "#/$defs/count"
+            }
+          },
+          "required": [
+            "scope",
+            "raw_rows",
+            "observed_rows",
+            "mapped_rows",
+            "unresolved_rows"
+          ],
+          "type": "object"
+        },
+        "facts_complete": {
+          "type": "boolean"
+        },
+        "ledger_eligible": {
+          "const": false
+        },
+        "output_complete": {
+          "type": "boolean"
+        },
+        "raw_completed": {
+          "type": ["boolean", "null"]
+        },
+        "risk_eligible": {
+          "const": false
+        },
+        "standard_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "standard_status": {
+          "enum": [
+            "completed",
+            "failed"
+          ]
+        }
+      },
+      "required": [
+        "raw_completed",
+        "facts_complete",
+        "standard_status",
+        "standard_reason",
+        "ledger_eligible",
+        "risk_eligible"
+      ],
+      "type": "object",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "standard_status": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "standard_reason": {
+                "$ref": "#/$defs/id"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "standard_reason": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "fill": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/trade_row"
+        }
+      ],
+      "properties": {
+        "fee": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fee_complete": {
+          "type": "boolean"
+        },
+        "fill_id": {
+          "pattern": "^ctp-fill-v[12]-[0-9a-f]{64}$(?![\\s\\S])",
+          "type": "string"
+        },
+        "matched_at": {
+          "$ref": "#/$defs/source_time"
+        },
+        "native_ids": {
+          "not": {
+            "required": [
+              "sdk_request_id"
+            ]
+          },
+          "properties": {
+            "order_sys_id": {}
+          },
+          "required": [
+            "trade_id",
+            "order_sys_id"
+          ]
+        },
+        "native_trade_type": {
+          "maxLength": 1,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "price": {
+          "$ref": "#/$defs/price"
+        },
+        "qty": {
+          "$ref": "#/$defs/lots"
+        }
+      },
+      "required": [
+        "qty",
+        "price",
+        "matched_at",
+        "fee",
+        "fee_complete"
+      ],
+      "unevaluatedProperties": false
+    },
+    "fund_scope": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "$ref": "#/$defs/native_code",
+          "maxLength": 12
+        },
+        "biz_type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/native_code",
+              "maxLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "broker_id": {
+          "$ref": "#/$defs/native_code",
+          "maxLength": 10
+        },
+        "currency_id": {
+          "$ref": "#/$defs/native_code",
+          "maxLength": 3
+        },
+        "settlement_id": {
+          "$ref": "#/$defs/count"
+        },
+        "trading_day": {
+          "$ref": "#/$defs/day"
+        }
+      },
+      "required": [
+        "broker_id",
+        "account_id",
+        "currency_id",
+        "biz_type",
+        "trading_day",
+        "settlement_id"
+      ],
+      "type": "object"
+    },
+    "id": {
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u0020\\u007f]+$(?![\\s\\S])",
+      "type": "string"
+    },
+    "lots": {
+      "maximum": 2147483647,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "money": {
+      "maxLength": 343,
+      "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$(?![\\s\\S])",
+      "type": "string"
+    },
+    "native_code": {
+      "minLength": 1,
+      "pattern": "^[!-~]+$(?![\\s\\S])",
+      "type": "string"
+    },
+    "native_ids": {
+      "additionalProperties": false,
+      "properties": {
+        "broker_id": {
+          "$ref": "#/$defs/native_code",
+          "maxLength": 10
+        },
+        "front_id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "investor_id": {
+          "$ref": "#/$defs/native_code",
+          "maxLength": 12
+        },
+        "order_ref": {
+          "maxLength": 12,
+          "pattern": "^[!-~]*$(?![\\s\\S])",
+          "type": "string"
+        },
+        "order_sys_id": {
+          "maxLength": 20,
+          "pattern": "^[!-~]*$(?![\\s\\S])",
+          "type": "string"
+        },
+        "sdk_request_id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "trade_id": {
+          "maxLength": 20,
+          "pattern": "^[!-~]*$(?![\\s\\S])",
+          "type": "string"
+        },
+        "user_id": {
+          "$ref": "#/$defs/native_code",
+          "maxLength": 15
+        }
+      },
+      "required": [
+        "broker_id",
+        "investor_id"
+      ],
+      "type": "object"
+    },
+    "observation": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "properties": {
+              "quality": {
+                "properties": {
+                  "issues": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          },
+          "if": {
+            "properties": {
+              "quality": {
+                "properties": {
+                  "state": {
+                    "const": "mapped"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "quality": {
+                "properties": {
+                  "issues": {
+                    "maxItems": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "quality": {
+                "properties": {
+                  "association": {
+                    "const": "unassociated"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "values": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "gateway_order_id"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "client_order_id"
+                      ]
+                    }
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "quality": {
+                "properties": {
+                  "issues": {
+                    "contains": {
+                      "enum": [
+                        "unknown_trade_type",
+                        "unsupported_native_trade_type"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "values": {
+                "not": {
+                  "required": [
+                    "fill_id"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "ledger_eligible": {
+          "const": false
+        },
+        "native": {
+          "additionalProperties": false,
+          "properties": {
+            "collected_at": {
+              "$ref": "#/$defs/time"
+            },
+            "fields_hex": {
+              "additionalProperties": {
+                "pattern": "^(?:[0-9a-f]{2})*$(?![\\s\\S])",
+                "type": "string"
+              },
+              "minProperties": 1,
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$(?![\\s\\S])"
+              }
+            },
+            "fields_sha256": {
+              "$ref": "#/$defs/digest"
+            },
+            "format": {
+              "const": "ctp.6.7.13.named-member-hex.le.v1"
+            }
+          },
+          "required": [
+            "format",
+            "collected_at",
+            "fields_hex",
+            "fields_sha256"
+          ],
+          "type": "object"
+        },
+        "observation_id": {
+          "pattern": "^ctp-query-observation-v1-[0-9a-f]{64}$(?![\\s\\S])",
+          "type": "string"
+        },
+        "quality": {
+          "additionalProperties": false,
+          "properties": {
+            "association": {
+              "enum": [
+                "verified",
+                "unassociated",
+                "not_applicable"
+              ]
+            },
+            "issues": {
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "type": "array"
+            },
+            "state": {
+              "enum": [
+                "mapped",
+                "unresolved"
+              ]
+            }
+          },
+          "required": [
+            "state",
+            "association",
+            "issues"
+          ],
+          "type": "object"
+        },
+        "risk_eligible": {
+          "const": false
+        },
+        "source_index": {
+          "$ref": "#/$defs/count"
+        },
+        "values": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "observation_id",
+        "source_index",
+        "native",
+        "values",
+        "quality",
+        "ledger_eligible",
+        "risk_eligible"
+      ],
+      "type": "object"
+    },
+    "order": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/trade_row"
+        }
+      ],
+      "properties": {
+        "cum_filled_qty": {
+          "$ref": "#/$defs/count"
+        },
+        "gateway_status": {
+          "enum": [
+            "accepted",
+            "working",
+            "filled",
+            "cancelled",
+            "rejected"
+          ]
+        },
+        "leaves_qty": {
+          "$ref": "#/$defs/count"
+        },
+        "limit_price": {
+          "$ref": "#/$defs/price"
+        },
+        "order_qty": {
+          "$ref": "#/$defs/lots"
+        },
+        "reject_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reject_message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submitted_at": {
+          "$ref": "#/$defs/source_time"
+        }
+      },
+      "required": [
+        "order_qty",
+        "cum_filled_qty",
+        "leaves_qty",
+        "limit_price",
+        "gateway_status",
+        "submitted_at"
+      ],
+      "unevaluatedProperties": false
+    },
+    "price": {
+      "maxLength": 64,
+      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]{1,9})?$(?![\\s\\S])",
+      "type": "string"
+    },
+    "routing": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "$ref": "#/$defs/account"
+        },
+        "broker_id": {
+          "pattern": "^[a-z0-9_-]{1,32}$(?![\\s\\S])",
+          "type": "string"
+        },
+        "env": {
+          "const": "test"
+        },
+        "gateway_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "env",
+        "broker_id",
+        "gateway_id",
+        "account_id"
+      ],
+      "type": "object"
+    },
+    "source_time": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/time"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "time": {
+      "format": "shanghai-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?\\+08:00$(?![\\s\\S])",
+      "type": "string"
+    },
+    "trade_row": {
+      "properties": {
+        "account_id": {
+          "$ref": "#/$defs/account"
+        },
+        "business_type": {
+          "const": "F"
+        },
+        "captured_at": {
+          "$ref": "#/$defs/time"
+        },
+        "client_order_id": {
+          "$ref": "#/$defs/id"
+        },
+        "counter_session_id": {
+          "$ref": "#/$defs/id"
+        },
+        "exchange": {
+          "$ref": "#/$defs/native_code",
+          "maxLength": 8
+        },
+        "gateway_order_id": {
+          "$ref": "#/$defs/id"
+        },
+        "hedge_type": {
+          "const": "speculation"
+        },
+        "native_ids": {
+          "$ref": "#/$defs/native_ids"
+        },
+        "offset_type": {
+          "enum": [
+            "O",
+            "C",
+            "CT",
+            "CY"
+          ]
+        },
+        "product_type": {
+          "const": "futures"
+        },
+        "schema_version": {
+          "const": "ctp.f0.draft.2"
+        },
+        "symbol": {
+          "$ref": "#/$defs/native_code",
+          "maxLength": 80
+        },
+        "trade_date": {
+          "$ref": "#/$defs/day"
+        },
+        "trade_side": {
+          "enum": [
+            "B",
+            "S"
+          ]
+        }
+      },
+      "required": [
+        "account_id",
+        "counter_session_id",
+        "trade_date",
+        "symbol",
+        "exchange",
+        "business_type",
+        "trade_side",
+        "offset_type",
+        "hedge_type",
+        "native_ids"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:relay:ctp:query-facts:1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "adapter_context": {
+            "properties": {
+              "query_evidence": {
+                "properties": {"failure_stage": {"const": "startup_recovery"}},
+                "required": ["failure_stage"]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "status": {"const": "failed"},
+          "payload": {"required": ["trade_date"]},
+          "adapter_context": {
+            "properties": {
+              "standard_validation": {"properties": {"raw_completed": {"type": "null"}}}
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "adapter_context": {
+            "properties": {
+              "standard_validation": {"properties": {"raw_completed": {"type": "boolean"}}}
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "order.list.query"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "items": {
+                "items": {
+                  "properties": {
+                    "values": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/order"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "result_type": {
+            "const": "order_facts_page"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "fill.list.query"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "items": {
+                "items": {
+                  "properties": {
+                    "values": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/fill"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "result_type": {
+            "const": "fill_facts_page"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "account.asset.query"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "items": {
+                "items": {
+                  "properties": {
+                    "values": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/asset"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "result_type": {
+            "const": "asset_facts_page"
+          }
+        }
+      }
+    },
+    {
+      "else": {
+        "not": {
+          "required": [
+            "chunk"
+          ]
+        },
+        "properties": {
+          "adapter_context": {
+            "properties": {
+              "standard_validation": {
+                "properties": {
+                  "facts_complete": {
+                    "const": false
+                  },
+                  "standard_status": {
+                    "const": "failed"
+                  },
+                  "output_complete": {
+                    "const": false
+                  }
+                },
+                "not": {
+                  "required": [
+                    "coverage"
+                  ]
+                }
+              }
+            }
+          },
+          "code": {
+            "const": "QUERY_FAILED"
+          },
+          "payload": {
+            "not": {
+              "required": [
+                "items"
+              ]
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "partial",
+              "completed"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "adapter_context": {
+            "properties": {
+              "query_evidence": {
+                "not": {"required": ["failure_stage"]},
+                "properties": {
+                  "callback_error_id": {
+                    "enum": [
+                      0,
+                      null
+                    ]
+                  },
+                  "sdk_return_code": {
+                    "const": 0
+                  },
+                  "ticket": {
+                    "$ref": "#/$defs/id"
+                  },
+                  "sdk_request_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "connection_generation": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              },
+              "standard_validation": {
+                "properties": {
+                  "facts_complete": {
+                    "const": true
+                  },
+                  "raw_completed": {
+                    "const": true
+                  },
+                  "output_complete": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "coverage"
+                ]
+              }
+            }
+          },
+          "code": {
+            "const": "OK"
+          },
+          "payload": {
+            "required": [
+              "items",
+              "trade_date"
+            ]
+          }
+        },
+        "required": [
+          "chunk"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "partial"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "chunk": {
+            "properties": {
+              "is_last": {
+                "const": false
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "completed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "chunk": {
+            "properties": {
+              "is_last": {
+                "const": true
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "properties": {
+    "action": {
+      "enum": [
+        "order.list.query",
+        "fill.list.query",
+        "account.asset.query"
+      ]
+    },
+    "adapter_context": {
+      "additionalProperties": false,
+      "properties": {
+        "query_evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "standard_validation": {
+          "$ref": "#/$defs/facts_validation"
+        }
+      },
+      "required": [
+        "query_evidence",
+        "standard_validation"
+      ],
+      "type": "object"
+    },
+    "chunk": {
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "$ref": "#/$defs/count"
+        },
+        "is_last": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "index",
+        "is_last"
+      ],
+      "type": "object"
+    },
+    "code": {
+      "$ref": "#/$defs/id"
+    },
+    "correlation_id": {
+      "$ref": "#/$defs/id"
+    },
+    "idempotency_key": {
+      "$ref": "#/$defs/id"
+    },
+    "message": {
+      "type": "string"
+    },
+    "message_id": {
+      "$ref": "#/$defs/id"
+    },
+    "message_type": {
+      "const": "reply"
+    },
+    "origin_message_id": {
+      "$ref": "#/$defs/id"
+    },
+    "payload": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "$ref": "#/$defs/account"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/observation"
+          },
+          "type": "array"
+        },
+        "product_type": {
+          "const": "futures"
+        },
+        "representation": {
+          "const": "ctp.query_facts.v1"
+        },
+        "schema_version": {
+          "const": "ctp.f0.draft.2"
+        },
+        "trade_date": {
+          "$ref": "#/$defs/day"
+        }
+      },
+      "required": [
+        "product_type",
+        "schema_version",
+        "representation"
+      ],
+      "type": "object"
+    },
+    "produced_at": {
+      "$ref": "#/$defs/time"
+    },
+    "protocol": {
+      "const": "relay.stream.v1"
+    },
+    "request_id": {
+      "$ref": "#/$defs/id"
+    },
+    "result_type": {
+      "enum": [
+        "order_facts_page",
+        "fill_facts_page",
+        "asset_facts_page"
+      ]
+    },
+    "routing": {
+      "$ref": "#/$defs/routing"
+    },
+    "status": {
+      "enum": [
+        "partial",
+        "completed",
+        "failed"
+      ]
+    }
+  },
+  "required": [
+    "protocol",
+    "message_type",
+    "message_id",
+    "origin_message_id",
+    "produced_at",
+    "routing",
+    "action",
+    "status",
+    "code",
+    "result_type",
+    "payload",
+    "adapter_context"
+  ],
+  "title": "CTP TEST query observations; never a business snapshot",
+  "type": "object"
+}
