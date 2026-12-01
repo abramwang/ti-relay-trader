@@ -2,6 +2,30 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 12月1日终端事实视图已接线
+
+**Relay前端源码完成，未部署到生产页面。** 复用已有`/v1/futures/terminal`的`facts_ready/facts`，没有改OC wire、查询调度或授权，也没有向柜台追加查询、结算或报撤。
+
+- 订单/成交/资金事实独立显示原生总数、收齐数、已映射和待核验数；支持分页、排序和待核验筛选。逐行可展开观测ID、命名SDK成员hex、原生字段摘要、已知值及原始质量原因。展示JSON会格式化，SDK成员字符串/摘要保持原值，不冒充Redis整条body的原始字节导出。
+- 缺SysID不补委托身份，未知成交类型/BizType有明确提示；`values=null`保留原生记录，未知金额显示`--`，实际0仍显示0，已知十进制价格/金额保持接口文本精度。包括mapped在内仍显示“未用于账本 / 风控”，不因展示改变业务资格。
+- 事实订单和本地委托使用独立视图，不互相合并、不把观测ID当经济去重键。事实表没有撤单入口；本地委托沿原关联和权限检查，未改执行模块或开放任何交易权限。
+- 原文已收但结果未持久化、历史会话、完整空、分页未完整和读取失败分别显示。失败不能沿用旧行或显示为0条成功；新查询不回退旧标准快照。相同查询的原文展开在定时刷新后保持，换账户/查询不串用原文。
+
+新增7项JS单元测试；全部72项JS单测、`cmd/relay-docs`/`internal/futures`/`internal/api`回归通过。浏览器验证使用明确的虚构账户/原生字段夹具，所有API拦截、写请求0，不接Redis或柜台；1600x1000及390x844覆盖23行分页、筛选、长原因/HTML转义、原文保留、资金精度、未知费用、空/失败/不完整、跨账户，以及既有标准查询/命令历史未回归。
+
+```bash
+go build -o .runtime/relay-docs-facts-preview ./cmd/relay-docs
+.runtime/relay-docs-facts-preview -config tests/fixtures/futures_terminal_ui.yaml -addr 127.0.0.1:19194
+# 独立终端执行；Python环境须已安装Playwright及Chromium。
+python tests/integration/futures_query_facts_smoke.py --base-url http://127.0.0.1:19194
+python tests/integration/futures_command_history_smoke.py --base-url http://127.0.0.1:19194
+node --test tests/unit/*.test.cjs
+```
+
+预览端口仅本机监听，不使用生产配置；空配置本身没有真实账户数据，浏览器回归通过拦截注入合成数据。截图和结果在`outputs/recovery/futures-query-facts-20261201/`，不入Git。Go静态资源内嵌，修改后需要重新构建预览，不把旧进程截图当成新布局验证。首次后台预览未保持运行而发生连接拒绝，随后启动隔离预览完成复验；不是OC或业务API失败。
+
+**双方下一项：** OC无需为页面改协议、重启或重发三查询；当前转换交付已收口。Relay后续把独立TEST终端接到已验收的新库/持续收件配置，沿保留位点续读，当前生产API仍不切换。资金范围/未知成交的业务解释、固定版本稳定性与CFFEX/生产验收继续分开，不能把前端可见等同正式入账。
+
 ## 12月1日晚间r29三查询现场验收通过
 
 **新会话的三查询事实交付、Relay主动发布、Redis原文收件及隔离落库通过。** 本节取代下节17:38时点的“当前连接阻断”和“恢复后再查询”。这不是标准业务快照、资金风控或生产稳定性通过；不以本轮重启后成功推断此前认证失败的根因已修复。

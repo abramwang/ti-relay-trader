@@ -4,15 +4,47 @@
   const picker = el("futuresAccount");
   if (!picker) return;
   let accounts = [], selected = "", action = "account.positions.query", page = 0, sort = 0, ascending = true, loading = false, loadError = "";
+  let queryView = "facts", factFilter = "all", renderedFactsMessage = "";
   const size = 20;
   const names = {"account.asset.query":"资金", "account.positions.query":"持仓", "order.list.query":"委托", "fill.list.query":"成交", commands:"报撤命令"};
-  const states = {not_queried:"尚未查询", publication_unknown:"查询发送结果未知", not_published:"查询未发出", awaiting_reply:"等待回复", pending_review:"回复已收 · 待独立核验", collecting:"分页未完整", failed:"查询失败", invalid:"证据校验失败", ready:"历史查询已核验", response_ready:"柜台查询快照 · 回包校验通过"};
+  const states = {not_queried:"尚未查询", publication_unknown:"查询发送结果未知", not_published:"查询未发出", awaiting_reply:"等待回复", pending_review:"回复已收 · 待独立核验", collecting:"分页未完整", failed:"查询失败", invalid:"证据校验失败", ready:"历史查询已核验", response_ready:"柜台查询快照 · 回包校验通过", facts_ready:"查询事实已收齐 · 非业务快照"};
   const connections = {read_only:"柜台在线 · 只读", assessment:"柜台测评中", execution:"柜台在线 · Relay 授权", stopped:"OC 已停止", stale:"心跳已过期", unavailable:"连接状态不可用", not_ready:"柜台未就绪", waiting:"等待交易窗口", expired:"授权窗口已结束"};
   const text = (v) => v === null || v === undefined || v === "" ? "--" : String(v);
   const date = (v) => !v || !Number.isFinite(Date.parse(v)) ? "--" : new Date(v).toLocaleString("zh-CN", {timeZone:"Asia/Shanghai", hour12:false});
   const escape = (v) => text(v).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const number = (v) => v === null || v === undefined || v === "" ? "--" : Number.isFinite(Number(v)) ? Number(v).toLocaleString("zh-CN", {maximumFractionDigits:2}) : text(v);
   const cell = (raw, display = text(raw)) => ({raw, display});
+  const factIssues = {missing_order_sys_id:"缺少柜台委托号", order_association_pending:"委托待关联", unknown_trade_type:"成交类型未知", unsupported_native_trade_type:"成交类型未支持", unknown_biz_type:"业务范围未知", missing_biz_type:"业务范围未知", conversion_unavailable:"尚无标准转换"};
+  function factsDisplayable(q) {
+    const f=q?.facts, c=f?.coverage;
+    return Boolean(["account.asset.query","order.list.query","fill.list.query"].includes(q?.action) && q?.state==="facts_ready" && q.response_validated && f?.representation==="ctp.query_facts.v1" &&
+      f.raw_completed===true && f.facts_complete===true && f.ledger_eligible===false && f.risk_eligible===false &&
+      c?.scope==="whole_result" && Array.isArray(f.items) && c.raw_rows===f.items.length && c.observed_rows===f.items.length &&
+      Number.isInteger(c.mapped_rows) && c.mapped_rows>=0 && Number.isInteger(c.unresolved_rows) && c.unresolved_rows>=0 &&
+      c.mapped_rows+c.unresolved_rows===f.items.length && f.items.every(r=>r?.ledger_eligible===false && r.risk_eligible===false));
+  }
+  function factTableData(q, filter="all") {
+    if(!factsDisplayable(q))return {columns:[],rows:[]};
+    const asset=q.action==="account.asset.query", fill=q.action==="fill.list.query";
+    const columns=["原始行", "映射状态", "关联状态", ...(asset
+      ? ["柜台资金账户", "币种", "业务类型", "权益 Balance", "可用（未核验）", "保证金", "冻结保证金", "冻结资金", "冻结手续费", "手续费", "持仓盈亏", "平仓盈亏", "入金", "出金", "范围确认"]
+      : ["合约", "交易所", "柜台委托号", "OrderRef", ...(fill?["TradeID"]:[]), "买卖", "开平", "价格", "数量（手）", ...(fill?["费用", "费用完整"]:["已成交", "剩余", "状态"]), fill?"成交时间（东八区）":"委托时间（东八区）"]), "待核验原因", "采集时间（东八区）", "原生记录"];
+    const rows=q.facts.items.filter(r=>filter!=="unresolved" || r.quality?.state==="unresolved").map(r=>{
+      const v=r.values||{}, f=v.futures||{}, s=f.scope||{}, ids=v.native_ids||{};
+      const row=[cell(r.source_index+1),cell(r.quality?.state, r.quality?.state==="mapped"?"已映射":"待核验"),cell(r.quality?.association, {verified:"已关联",unassociated:"待关联",not_applicable:"不适用"}[r.quality?.association]||text(r.quality?.association))];
+      if(asset)row.push(cell(s.account_id),cell(s.currency_id),cell(s.biz_type,s.biz_type==null?"未知":s.biz_type),
+        ...["balance","available","curr_margin","frozen_margin","frozen_cash","frozen_commission","commission","position_profit","close_profit","deposit","withdraw"].map(k=>cell(f[k])),cell(f.scope_verified,f.scope_verified===true?"已确认":f.scope_verified===false?"未核验":"--"));
+      else row.push(cell(v.symbol),cell(v.exchange),cell(ids.order_sys_id),cell(ids.order_ref),...(fill?[cell(ids.trade_id)]:[]),
+        cell(v.trade_side,{B:"买入",S:"卖出"}[v.trade_side]||text(v.trade_side)),cell(v.offset_type,{O:"开仓",C:"平仓",CT:"平今",CY:"平昨"}[v.offset_type]||text(v.offset_type)),
+        cell(fill?v.price:v.limit_price),cell(fill?v.qty:v.order_qty),...(fill?[cell(v.fee),cell(v.fee_complete,v.fee_complete===true?"完整":v.fee_complete===false?"未完整":"--")]:[cell(v.cum_filled_qty),cell(v.leaves_qty),cell(v.gateway_status,{working:"已报",cancelled:"已撤单",filled:"全部成交",partially_filled:"部分成交",rejected:"已拒绝"}[v.gateway_status]||text(v.gateway_status))]),
+        cell(fill?v.matched_at:v.submitted_at,date(fill?v.matched_at:v.submitted_at)));
+      const issues=r.quality?.issues||[];
+      row.push({...cell(issues.join(" / "),issues.map(x=>factIssues[x]||x).join(" / ")||"--"),issue:true},cell(r.native?.collected_at,date(r.native?.collected_at)),cell(""));
+      row.fact=r;
+      return row;
+    });
+    return {columns,rows};
+  }
   const displayable = (q) => Boolean(q && (q.reviewed && q.state === "ready" || q.local_event_view && action === "order.list.query" || (q.response_persisted || action === "account.positions.query") && q.response_validated && q.state === "response_ready"));
   function tableData(q) {
     if (!displayable(q)) return {columns:[], rows:[]};
@@ -54,34 +86,51 @@
     for (const b of el("futuresQueryTabs").querySelectorAll("button")) {
       const query=a && a.queries.find(q=>q.action===b.dataset.futuresQuery);
       b.setAttribute("aria-selected", String(b.dataset.futuresQuery===action));
-      b.textContent=names[b.dataset.futuresQuery]+(b.dataset.futuresQuery==="order.list.query" && a?.local_orders?.length?` · ${a.local_orders.length}`:query && query.row_count!==null && query.row_count!==undefined?` · ${query.row_count}`:query && query.state==="failed"?" · 失败":"");
+      b.textContent=names[b.dataset.futuresQuery]+(factsDisplayable(query)?` · ${query.row_count}`:b.dataset.futuresQuery==="order.list.query" && a?.local_orders?.length?` · ${a.local_orders.length}`:query && query.row_count!==null && query.row_count!==undefined?` · ${query.row_count}`:query && query.state==="failed"?" · 失败":"");
     }
     const commandView=action==="commands";
     for(const id of ["futuresQueryStatus","futuresQueryWrap","futuresQueryPager","futuresQuerySource"])el(id).hidden=commandView;
+    const factsAvailable=!loadError && !a?.ledger_error && factsDisplayable(q);
+    const splitView=factsAvailable && action==="order.list.query" && Boolean(a?.local_orders?.length);
+    const factMode=factsAvailable && (!splitView || queryView==="facts");
+    el("terminalShell").classList.toggle("has-query-facts",!commandView && factMode);
+    el("futuresQueryView").hidden=commandView || !splitView;
+    for(const b of el("futuresQueryView").querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.queryView===queryView));
+    el("futuresFactsToolbar").hidden=commandView || !factMode;
+    if(factMode){
+      const c=q.facts.coverage;
+      el("futuresFactsCoverage").textContent=`原生 ${c.raw_rows} · 收齐 ${c.observed_rows} · 已映射 ${c.mapped_rows} · 待核验 ${c.unresolved_rows}`;
+      el("futuresFactsPersistence").textContent=q.response_persisted?"结果已持久化":"原文已收 · 结果待持久化";
+      el("futuresFactsFilter").value=factFilter;
+    }
     window.RelayFuturesCommandHistory?.update(a,commandView);
     if(commandView)return;
     const status=el("futuresQueryStatus");
     status.dataset.failed=String(Boolean(loadError || a && a.ledger_error || q && ["failed","invalid"].includes(q.state)));
     status.textContent=loadError || a && a.ledger_error || (q?[states[q.state]||q.state,q.code!=="OK"?q.code:"",q.message,q.produced_at?`回报 ${date(q.produced_at)}`:"",q.trade_date?`交易日 ${q.trade_date}`:"",q.message_id && (!hb || hb.counter_session_id!==q.counter_session_id || !["read_only","assessment","execution"].includes(a.connection_state))?"历史会话采样":""].filter(Boolean).join(" · "):"尚无查询结果");
+    if(q?.state==="facts_ready" && !factsAvailable && !loadError && !a?.ledger_error){status.textContent="查询事实不可展示 · 完整性或隔离标记未通过";status.dataset.failed="true";}
     if(action==="order.list.query" && a && a.local_orders?.length)status.textContent += ` · 本地委托回报 ${a.local_orders.length} 笔`;
     if(action==="order.list.query" && a && a.local_order_error)status.textContent += ` · ${a.local_order_error}`;
     const observation=orderObservation(a,q);
-    const data=loadError || a && a.ledger_error?{columns:[],rows:[]}:tableData(observation);
-    if(action==="order.list.query" && data.columns.length){
+    const data=loadError || a && a.ledger_error?{columns:[],rows:[]}:factMode?factTableData(q,factFilter):tableData(observation);
+    if(action==="order.list.query" && !factMode && data.columns.length){
       data.columns.push("操作");
       data.rows.forEach((row,i)=>{row.cancelTarget=observation.orders[i];row.push(cell(""));});
     }
     data.rows.sort((a,b)=>{const x=a[sort]?.raw,y=b[sort]?.raw; const numeric=/^-?\d+(\.\d+)?$/;const delta=numeric.test(text(x)) && numeric.test(text(y))?Number(x)-Number(y):text(x).localeCompare(text(y),"zh-CN",{numeric:true});return ascending?delta:-delta;});
     const pages=Math.max(1,Math.ceil(data.rows.length/size));page=Math.min(page,pages-1);
     el("futuresQueryTable").querySelector("thead").innerHTML=`<tr>${data.columns.map((c,i)=>`<th><button type="button" data-sort="${i}" title="排序">${escape(c)}${i===sort?(ascending?" ↑":" ↓"):""}</button></th>`).join("")}</tr>`;
-    const empty=displayable(q)?"完整查询：0 条记录":q && q.state==="failed"?"持仓或查询读取失败，不代表空仓":q && q.state==="collecting"?"查询尚未完整，不代表空仓":"尚无完整可展示的查询快照，不代表空仓";
+    const empty=loadError || a?.ledger_error?"查询读取失败，不代表空仓":factMode?(factFilter==="unresolved"?"本次查询无待核验记录":"完整查询事实：0 条记录"):displayable(q)?"完整查询：0 条记录":q && q.state==="failed"?"持仓或查询读取失败，不代表空仓":q && q.state==="collecting"?"查询尚未完整，不代表空仓":"尚无完整可展示的查询快照，不代表空仓";
     const visible=data.rows.slice(page*size,(page+1)*size);
-    el("futuresQueryTable").querySelector("tbody").innerHTML=visible.map((row,i)=>`<tr>${row.map((c,j)=>row.cancelTarget && j===row.length-1?`<td><button type="button" data-futures-cancel="${i}" ${window.RelayFuturesExecution?.canCancel(row.cancelTarget)?"":"disabled"} title="撤销本地 TEST 委托">撤单</button></td>`:`<td title="${escape(c.raw)}">${escape(c.display)}</td>`).join("")}</tr>`).join("")||`<tr><td class="empty-state" colspan="${data.columns.length||1}">${empty}</td></tr>`;
+    const factsMessage=factMode?JSON.stringify([selected,q.gateway_id,q.message_id]):"";
+    const openFacts=new Set(factsMessage && factsMessage===renderedFactsMessage?Array.from(el("futuresQueryTable").querySelectorAll("details[data-fact-id][open]"),d=>d.dataset.factId):[]);
+    renderedFactsMessage=factsMessage;
+    el("futuresQueryTable").querySelector("tbody").innerHTML=visible.map((row,i)=>`<tr>${row.map((c,j)=>row.fact && j===row.length-1?`<td><details class="futures-fact-source" data-fact-id="${escape(row.fact.observation_id)}"${openFacts.has(row.fact.observation_id)?" open":""}><summary title="查询观测原文与命名原生字段">原文</summary><pre>${escape(JSON.stringify(row.fact,null,2))}</pre></details></td>`:row.cancelTarget && j===row.length-1?`<td><button type="button" data-futures-cancel="${i}" ${window.RelayFuturesExecution?.canCancel(row.cancelTarget)?"":"disabled"} title="撤销本地 TEST 委托">撤单</button></td>`:`<td${c.issue?' class="futures-fact-issues"':""} title="${escape(c.raw)}">${escape(c.display)}</td>`).join("")}</tr>`).join("")||`<tr><td class="empty-state" colspan="${data.columns.length||1}">${empty}</td></tr>`;
     for(const button of el("futuresQueryTable").querySelectorAll("button[data-futures-cancel]"))button.addEventListener("click",()=>window.RelayFuturesExecution?.cancel(visible[Number(button.dataset.futuresCancel)].cancelTarget));
-    el("futuresQueryCount").textContent=data.rows.length?`${data.rows.length} 条 · 每页 ${size} 条`:q && q.row_count===0?"0 条":"--";
+    el("futuresQueryCount").textContent=factMode?`${data.rows.length} / ${q.facts.items.length} 条 · 每页 ${size} 条`:data.rows.length?`${data.rows.length} 条 · 每页 ${size} 条`:!loadError && !a?.ledger_error && displayable(q) && q.row_count===0?"0 条":"--";
     el("futuresQueryPage").textContent=`${page+1} / ${pages}`;
     el("futuresQueryPrev").disabled=page===0;el("futuresQueryNext").disabled=page+1>=pages;
-    el("futuresQueryAudit").textContent=q?JSON.stringify({message_id:q.message_id,gateway_id:q.gateway_id,counter_session_id:q.counter_session_id,requested_at:q.requested_at,produced_at:q.produced_at,reviewed:q.reviewed,response_validated:q.response_validated,response_persisted:q.response_persisted,business_published:q.business_published},null,2):"--";
+    el("futuresQueryAudit").textContent=q?JSON.stringify({message_id:q.message_id,gateway_id:q.gateway_id,counter_session_id:q.counter_session_id,trade_date:q.trade_date,requested_at:q.requested_at,produced_at:q.produced_at,reviewed:q.reviewed,response_validated:q.response_validated,response_persisted:q.response_persisted,business_published:q.business_published,...(q.facts?{facts:{...q.facts,items:undefined}}:{})},null,2):"--";
   }
   async function load() {
     if(loading)return;loading=true;el("futuresAccountRefresh").disabled=true;
@@ -98,8 +147,10 @@
     }catch(err){loadError=err.message;}finally{loading=false;el("futuresAccountRefresh").disabled=false;render();}
   }
   el("futuresAccountEntry").addEventListener("click",()=>window.dispatchEvent(new CustomEvent("relay-futures-account-open")));
-  picker.addEventListener("change",()=>{selected=picker.value;page=0;render();});
-  el("futuresQueryTabs").addEventListener("click",e=>{const b=e.target.closest("button[data-futures-query]");if(!b)return;action=b.dataset.futuresQuery;page=sort=0;ascending=true;render();});
+  picker.addEventListener("change",()=>{selected=picker.value;page=sort=0;ascending=true;queryView="facts";factFilter="all";render();});
+  el("futuresQueryTabs").addEventListener("click",e=>{const b=e.target.closest("button[data-futures-query]");if(!b)return;action=b.dataset.futuresQuery;page=sort=0;ascending=true;queryView="facts";factFilter="all";render();});
+  el("futuresQueryView").addEventListener("click",e=>{const b=e.target.closest("button[data-query-view]");if(!b)return;queryView=b.dataset.queryView;page=sort=0;ascending=true;render();});
+  el("futuresFactsFilter").addEventListener("change",()=>{factFilter=el("futuresFactsFilter").value;page=0;render();});
   el("futuresQueryTable").addEventListener("click",e=>{const b=e.target.closest("button[data-sort]");if(!b)return;const next=Number(b.dataset.sort);ascending=sort===next?!ascending:true;sort=next;render();});
   el("futuresQueryPrev").addEventListener("click",()=>{page=Math.max(0,page-1);render();});
   el("futuresQueryNext").addEventListener("click",()=>{page++;render();});

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Relay Trader - 交易终端</title>
   <link rel="stylesheet" href="/assets/trade-terminal.css?v=20261123-dce-1">
-  <link rel="stylesheet" href="/assets/futures-account.css?v=20261119-2">
+  <link rel="stylesheet" href="/assets/futures-account.css?v=20261201-1">
   <link rel="stylesheet" href="/assets/research-costs.css?v=20261114-1">
 </head>
 <body>
@@ -210,6 +210,13 @@
           <button type="button" data-futures-query="commands" role="tab" aria-controls="futuresCommandView">报撤命令</button>
         </div>
         <div id="futuresQueryStatus" class="futures-query-status" role="status">等待读取</div>
+        <div id="futuresQueryView" class="futures-query-view" role="group" aria-label="委托记录来源" hidden>
+          <button type="button" data-query-view="facts" aria-pressed="true">查询事实</button><button type="button" data-query-view="local" aria-pressed="false">本地委托回报</button>
+        </div>
+        <div id="futuresFactsToolbar" class="futures-facts-toolbar" hidden>
+          <span id="futuresFactsCoverage"></span><span id="futuresFactsPersistence"></span><strong>未用于账本 / 风控</strong>
+          <label>记录<select id="futuresFactsFilter" aria-label="事实质量筛选"><option value="all">全部事实</option><option value="unresolved">待核验</option></select></label>
+        </div>
         <div id="futuresQueryWrap" class="futures-query-table-wrap" tabindex="0" aria-label="期货查询明细"><table id="futuresQueryTable"><thead></thead><tbody></tbody></table></div>
         <div id="futuresQueryPager" class="futures-query-pager"><span id="futuresQueryCount">--</span><button type="button" id="futuresQueryPrev" title="上一页" aria-label="上一页">‹</button><span id="futuresQueryPage">--</span><button type="button" id="futuresQueryNext" title="下一页" aria-label="下一页">›</button></div>
         <details id="futuresQuerySource" class="futures-query-audit"><summary>查询来源</summary><pre id="futuresQueryAudit"></pre></details>
@@ -977,6 +984,6 @@
   <script defer src="/assets/futures-execution.js?v=20261119-1"></script>
   <script defer src="/assets/trade-terminal.js?v=20261123-dce-1"></script>
   <script defer src="/assets/futures-command-history.js?v=20261119-1"></script>
-  <script defer src="/assets/futures-account.js?v=20261119-2"></script>
+  <script defer src="/assets/futures-account.js?v=20261201-1"></script>
 </body>
 </html>
