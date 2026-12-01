@@ -61,6 +61,13 @@ func (p *TestQueryPublisher) inspect(ctx context.Context) (queryPublishProof, er
 func testQueryHeartbeatProof(row StreamInput, scope CommandScope, target TestQueryTarget, now time.Time) (queryPublishProof, error) {
 	bad := func() (queryPublishProof, error) { return queryPublishProof{}, ErrQueryPublishGate }
 	h, err := DecodeHeartbeat(row.Raw, scope.Route)
+	maxAssessmentAge := 5 * time.Second
+	if target.QueryHeartbeatMaxAgeSeconds != 0 {
+		if target.Validate() != nil || scope.Route.Env != "test" || h.Assessment == nil || !h.Assessment.relayExecution() {
+			return bad()
+		}
+		maxAssessmentAge = time.Duration(target.QueryHeartbeatMaxAgeSeconds) * time.Second
+	}
 	g, ready := h.queryCollection()
 	if err != nil || !h.readOnlyNativeScopeMatches(scope) || !h.assessmentNativeScopeMatches(scope) || !ready || g == nil || *g != target.ConnectionGeneration || h.CounterSessionID != target.CounterSessionID || h.TradeDate != target.TradeDate || h.ProducedAt.After(now.Add(2*time.Second)) || !now.Before(h.ProducedAt.Add(30*time.Second)) {
 		return bad()
@@ -78,8 +85,8 @@ func testQueryHeartbeatProof(row StreamInput, scope CommandScope, target TestQue
 		if !h.independentDayQueries() && h.Assessment.ExpiresAt.Before(expires) {
 			expires = h.Assessment.ExpiresAt
 		}
-		if h.ProducedAt.Add(5 * time.Second).Before(expires) {
-			expires = h.ProducedAt.Add(5 * time.Second)
+		if h.ProducedAt.Add(maxAssessmentAge).Before(expires) {
+			expires = h.ProducedAt.Add(maxAssessmentAge)
 		}
 		if !now.Before(expires) {
 			return bad()

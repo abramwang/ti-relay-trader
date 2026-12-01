@@ -439,8 +439,13 @@ func validateFactValues(row QueryFact, c QueryContext) error {
 				return bad()
 			}
 		}
-		if order.NativeIDs.OrderSysID == "" && (row.Quality.Association != "unassociated" || !oneOf("missing_order_sys_id", issues...)) {
-			return bad()
+		if order.NativeIDs.OrderSysID == "" {
+			// A local rejection can retain its registered identity without ever
+			// receiving an exchange ID. This is still an unresolved observation.
+			if row.Quality.State != "unresolved" || !oneOf("missing_order_sys_id", issues...) ||
+				(row.Quality.Association == "verified" && !validID(order.GatewayOrderID)) {
+				return bad()
+			}
 		}
 	} else {
 		var fill FillRow

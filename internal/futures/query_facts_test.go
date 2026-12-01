@@ -156,6 +156,46 @@ func factItem(m map[string]any) map[string]any {
 	return m["payload"].(map[string]any)["items"].([]any)[0].(map[string]any)
 }
 
+func TestQueryFactsLocalRejectionWithoutSysID(t *testing.T) {
+	c, target, raw := factFixture(t, "order")
+	raw = editBody(t, raw, func(m map[string]any) {
+		row := factItem(m)
+		v := row["values"].(map[string]any)
+		v["gateway_order_id"] = "local-rejected-order"
+		v["gateway_status"] = "rejected"
+		row["quality"].(map[string]any)["association"] = "verified"
+	})
+	got := assembleReplyResult(c, target, [][]byte{raw})
+	if got.State != "facts_ready" || got.Snapshot != nil || got.Facts == nil || got.NativeAuditVerified || got.OrderStateChanged {
+		t.Fatal(got)
+	}
+	row := got.Facts.Items[0]
+	v, _ := parseReply(row.Values)
+	if textField(v, "gateway_order_id") != "local-rejected-order" || row.Quality.State != "unresolved" || row.LedgerEligible || row.RiskEligible {
+		t.Fatal("local identity lost or observation promoted", row)
+	}
+	for name, edit := range map[string]func(map[string]any){
+		"verified without identity": func(m map[string]any) { delete(factItem(m)["values"].(map[string]any), "gateway_order_id") },
+		"invented external identity": func(m map[string]any) {
+			factItem(m)["values"].(map[string]any)["gateway_order_id"] = "external-ctp-v1-" + strings.Repeat("a", 64)
+		},
+		"unassociated with identity": func(m map[string]any) { factItem(m)["quality"].(map[string]any)["association"] = "unassociated" },
+		"missing issue":              func(m map[string]any) { factItem(m)["quality"].(map[string]any)["issues"] = []any{"other"} },
+		"mapped without sysid": func(m map[string]any) {
+			q := factItem(m)["quality"].(map[string]any)
+			q["state"], q["issues"] = "mapped", []any{}
+			cov := m["adapter_context"].(map[string]any)["standard_validation"].(map[string]any)["coverage"].(map[string]any)
+			cov["mapped_rows"], cov["unresolved_rows"] = 1, 0
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if result := assembleReplyResult(c, target, [][]byte{editBody(t, raw, edit)}); result.State != "invalid" || result.Facts != nil {
+				t.Fatal(result)
+			}
+		})
+	}
+}
+
 func TestQueryFactsContradictions(t *testing.T) {
 	c, target, raw := factFixture(t, "fill")
 	for name, edit := range map[string]func(map[string]any){

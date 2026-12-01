@@ -23,6 +23,8 @@ type TestQueryTarget struct {
 	CounterSessionID     string `json:"counter_session_id"`
 	TradeDate            string `json:"trade_date"`
 	ConnectionGeneration int64  `json:"connection_generation"`
+	// Optional TEST execution query policy, persisted with the publication.
+	QueryHeartbeatMaxAgeSeconds int64 `json:"query_heartbeat_max_age_seconds,omitempty"`
 }
 
 func DecodeTestQueryTarget(raw []byte) (TestQueryTarget, error) {
@@ -33,8 +35,15 @@ func DecodeTestQueryTarget(raw []byte) (TestQueryTarget, error) {
 	if _, err := parseReply(raw); err != nil {
 		return target, ErrStreamIdentity
 	}
-	if _, err := shape(raw, []string{"source_id", "server_run_id", "epoch", "group", "counter_session_id", "trade_date", "connection_generation"}, nil); err != nil {
+	obj, err := shape(raw, []string{"source_id", "server_run_id", "epoch", "group", "counter_session_id", "trade_date", "connection_generation"}, []string{"query_heartbeat_max_age_seconds"})
+	if err != nil {
 		return target, ErrStreamIdentity
+	}
+	if value, present := obj["query_heartbeat_max_age_seconds"]; present {
+		var seconds int64
+		if literal(value, "null") || json.Unmarshal(value, &seconds) != nil || seconds < 1 || seconds > 15 {
+			return target, ErrStreamIdentity
+		}
 	}
 	if err := json.Unmarshal(raw, &target); err != nil {
 		return target, ErrStreamIdentity
@@ -48,7 +57,7 @@ func (t TestQueryTarget) Validate() error {
 			return ErrStreamIdentity
 		}
 	}
-	if len(t.ServerRunID) != 40 || strings.Trim(t.ServerRunID, "0123456789abcdef") != "" || !validDay(t.TradeDate) || t.ConnectionGeneration < 1 {
+	if len(t.ServerRunID) != 40 || strings.Trim(t.ServerRunID, "0123456789abcdef") != "" || !validDay(t.TradeDate) || t.ConnectionGeneration < 1 || t.QueryHeartbeatMaxAgeSeconds < 0 || t.QueryHeartbeatMaxAgeSeconds > 15 {
 		return ErrStreamIdentity
 	}
 	return nil

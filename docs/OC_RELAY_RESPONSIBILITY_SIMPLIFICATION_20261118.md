@@ -2,6 +2,64 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 12月1日r29验收：事实链路通过，现场连接阻断
+
+**r29三查询材料及Relay隔离落库通过，当前在线业务能力暂不通过。** 本节替代下方“OC待实现转换/待固定版本”的安排。没有新的协议修改要求，不因旧TEST连续性补账；本次问题来自当前r29会话在成功采样之后的连接状态变化，不套用r6/r13旧故障。
+
+### 已验证范围
+
+入口为`reference/oc_ctp_feitai_r29_acceptance/handoff.json`，报告源码`3bcc86955148f5927962992f33101f4fd95d8bd6`。23项文件摘要及公共facts schema原字节一致；运行程序指纹由用户/OC报告，Relay没有读取宿主机exe。
+
+| 项目 | Relay独立结果 |
+| --- | --- |
+| 真实运输原文 | 3条OC自测命令、4页reply，7处key/entry/body与当前TEST Redis逐字节一致；4页合计460346字节 |
+| 订单事实 | 85行、两页；mapped64/unresolved21。19行未关联，另2行是已有本地ID但无SysID的拒单事实，保留原ID和缺失原因 |
+| 成交事实 | 42行；mapped22/unresolved20，20行TradeType=00保持未知，不生成普通成交身份或入账 |
+| 资金事实 | 1行，BizType=00保持null及未核验范围，原数值可见，不进入可用风控资金 |
+| 分页及存储 | 原文、已知值/原生hex一致性、全量覆盖、乱序/重复页、重新打开投影器与PG持久结果通过；三批均facts_ready，Snapshot=nil、正式快照及交易观察表0行 |
+| 心跳样本 | 452条原body/长度/摘要与严格解析通过，06:36:13.717至07:14:58.905北京时间；producer最大间隔5570ms、Stream最大间隔5602ms。Redis时间跨度2325.221秒，producer跨度2325.188秒，不能混用时钟 |
+
+本包无独立SDK原始请求审计、无直接读取OC持久ACK的证据，相关verified标志不提升；PEL=0不是独立ACK审计。OC报告150项回归通过，不写成Relay重跑OC全套测试。内嵌原生字段校验不是第三方柜台签认，也不证明完整日盘稳定性。
+
+### 当前阻断及OC唯一现场待办
+
+2026-12-01 **17:33及17:38北京时间**，Relay只读核验TEST路由`ctp_1022 / 600102001`：run_id仍`8a2a2b3e3da6a0a1715414b8f0e6f991cc154a28`、epoch仍`feitai-test-12a8e30174034e609f08a1781939557c`。同一session `ctpproc-15f8fe85accc6abb2a0346b3a67e0e6e`已为**代次2、TradingDay=null**，最新心跳新鲜，但broker_ready及全部accepting=false、transport_recovery_clear=false，原因`assessment_broker_session_failed`。pending/deferred/blocking回调均0，journal 7049216字节且未满额，不据此推断柜台无持仓。
+
+从材料结束点至17:38的7429条保留心跳中，关键状态变化为：
+
+| 北京时间 | entry ID | 原始状态 |
+| --- | --- | --- |
+| 09:05:47.311 | `1796087147315-0` | 代次1、broker_not_ready，柜台未就绪 |
+| 09:15:20.171 | `1796087720175-0` | 代次2、recovery_blocked、assessment_broker_session_failed |
+| 17:38:31.053 | `1796117911056-0` | 同代次2仍阻断，心跳继续发送 |
+
+**OC只需核对这次09:05至09:15的原生断连/重连、首次失败reason/stage/request及相邻日志。** 当前证据不能把原因定为断网、认证、TradingDay变化或柜台拒绝；无需为了反馈重启、结算、重查、扩容或清状态，不需要新大材料包。若是可恢复连接故障却持续锁存，先定位对应分支，再给最小修正及固定版本。保留当前持仓、订单及执行未知；无需重新提交三查询候选。
+
+本轮在线操作只有只读检查，零新命令、零Redis写入。私有原文证据在`.runtime/feitai-test/r29-inspection-20261201T093306Z.json`及`r29-inspection-20261201T093837Z.json`，不入Git。生产API/worker没有切换或重启。
+
+### Relay已补齐的接线
+
+- 修正facts解析将“无SysID”强制等同“无本地身份”的限制。允许已提供合法本地gateway_order_id的unresolved事实，仍要求missing_order_sys_id；空SysID不能生成external-ctp-v1身份，不能把该行升为mapped或正式入账。对已知本地ID的接收不是独立证明其经济关联。
+- `TestQueryTarget`增加可选`query_heartbeat_max_age_seconds`，显式整数1..15，仅TEST且authorization_owner=relay的execution查询使用。下一次本路由三查询可以配置15，以匹配OC固定5秒心跳；省略保持原行为，不改变其他模式/生产/报撤的门限，不改变行情新鲜度、命令有效期或授权。策略随查询发布目标持久化，原子发送仍检查真实最新心跳、来源、epoch、session、代次及TradingDay。阻断心跳不会因阈值改变而放行。
+- 新增私有r29包可选回归：公共schema、摘要、原文解析、三查询PG持久结果及心跳采样统计。私有行不复制到Git，原标准schema/wire及账本规则不变。源码修改尚未部署。
+
+### 恢复后执行
+
+只在实际新鲜broker/query/recovery就绪后，用真实session/代次/TradingDay建立本轮TEST接收目标和验收起点，保留原路由/epoch，不补旧历史；独立接收器先就绪，Relay再登记三笔新身份的订单、成交、资金查询，逐项完整成功后继续。成功标准是事实完整、隔离正确及Relay真实发布/收件链路闭合，不把OC自测命令倒填到在线Relay账本。任何查询失败或连接再次阻断即停止追加。
+
+不为这轮查询验收重做报撤、确认结算或自动清仓；专用前端事实视图、资金业务范围、未知成交语义、完整日盘/CFFEX三日及生产验收仍分别待办，不增加夜盘或OC下游确认。
+
+复现（临时PG自动清理，不使用在线库）：
+
+```bash
+RELAY_OC_QUERY_FACTS_ACCEPTANCE_DIRECTORY="$PWD/reference/oc_ctp_feitai_r29_acceptance" \
+  .runtime/ctp-contract-venv/bin/python -m unittest discover -s tests/ctpcontract -v
+RELAY_OC_QUERY_FACTS_ACCEPTANCE_DIRECTORY="$PWD/reference/oc_ctp_feitai_r29_acceptance" \
+  scripts/test-futures-postgres.sh -run 'TestOCPrivateQueryFactsAcceptance|TestQueryFacts|TestQueryHeartbeatExplicitTESTAge|TestQueryAgeDoesNotChangeOtherModesOrTrade'
+```
+
+PG工具链非默认路径时设置`RELAY_TEST_PG_BIN`。全量Go、122项Python合约、Go vet及上述隔离PG/race复验通过；未执行新的业务Redis写入/原子发送或柜台测试。新增回归过程中修正了目标结构体初始化、测试指针类型和采样时钟比较，不把这些测试开发错误算作OC线上故障。
+
 ## 11月30日三查询候选已接线：OC直接实现并固定版本
 
 **本节替代下方“待三条候选/Relay未支持”的状态。候选通过，Relay源码接收与隔离已完成，尚未部署或在线验收。** 无需再次原则回签、不需要源码或二进制互传；旧TEST连续性不再追补，从后续选定稳定版本建立新验收起点。当前真实持仓、活动单和未知执行不因历史豁免被清零。

@@ -73,7 +73,8 @@ func (r *TerminalReader) executionTarget(ctx context.Context, scope CommandScope
 		// This identifies the current target only. The existing publisher
 		// independently verifies the full raw heartbeat, recovery, native
 		// snapshot and execution mode before its atomic guarded XADD.
-		target := TestQueryTarget{a.SourceID, a.ServerRunID, a.Epoch, a.Execution.CommandGroup, h.SessionID, *h.TradeDate, *h.ConnectionGeneration}
+		target := TestQueryTarget{SourceID: a.SourceID, ServerRunID: a.ServerRunID, Epoch: a.Epoch, Group: a.Execution.CommandGroup,
+			CounterSessionID: h.SessionID, TradeDate: *h.TradeDate, ConnectionGeneration: *h.ConnectionGeneration}
 		return target, target.Validate()
 	}
 	return TestQueryTarget{}, ErrOrderExecutionOff
