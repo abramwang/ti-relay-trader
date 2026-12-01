@@ -2,9 +2,57 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 12月1日晚间r29三查询现场验收通过
+
+**新会话的三查询事实交付、Relay主动发布、Redis原文收件及隔离落库通过。** 本节取代下节17:38时点的“当前连接阻断”和“恢复后再查询”。这不是标准业务快照、资金风控或生产稳定性通过；不以本轮重启后成功推断此前认证失败的根因已修复。
+
+### 实际绑定与执行
+
+用户/OC报告重启后，Relay于18:25北京时间独立核验新鲜心跳：`test / ctp_1022 / gateway=600102001 / account=600102001`，session=`ctpproc-f2a89d7d174602717d5e61deb5b1f119`，代次1，TradingDay=`20261201`。run_id=`8a2a2b3e3da6a0a1715414b8f0e6f991cc154a28`及epoch=`feitai-test-12a8e30174034e609f08a1781939557c`未变。登录、查询及恢复就绪，blocking=0；本轮没有独立读取远端PID/exe或结算SDK审计，不提升这些验证标志。
+
+采用新隔离库`relay_ctp_feitai_r29_20261201_test`和既有TEST PG实例，先建立本轮reply/event接收起点，再通过现有`CommandStore.Register / PublishTestQuery`登记并串行发送三笔新命令。使用明确的15秒TEST查询心跳上限，未放宽报撤/行情/命令有效期，未手工XADD绕过登记。每项facts_ready且命令组无积压后才继续下一项，没有自动重发。
+
+| 查询 | message_id | 命令entry | reply entry | 回包时刻（北京时间） | ticket / SDK请求 |
+| --- | --- | --- | --- | --- | --- |
+| 订单 | `relay-feitai-r29-20261201-1-1796121066166077845` | `1796121066266-0` | `1796121067293-0` | 18:31:07.238 | 1 / 4 |
+| 成交 | `relay-feitai-r29-20261201-2-1796121080550295346` | `1796121080667-0` | `1796121081212-0` | 18:31:21.177 | 2 / 5 |
+| 资金 | `relay-feitai-r29-20261201-3-1796121088968174105` | `1796121089085-0` | `1796121089668-0` | 18:31:29.649 | 3 / 6 |
+
+三项reply均为一页完整结束，query_evidence报告同步返回0、callback_error_id=null、snapshot_applied=false。这里的SDK值来自真实reply，不冒充独立本机SDK审计。
+
+### 收件结果与边界
+
+| 查询 | 完整覆盖 | mapped / unresolved | 未知项处理 |
+| --- | --- | --- | --- |
+| 订单 | 30 / 30 | 26 / 4 | 四行缺SysID且未关联，原生身份/数量/状态保留，不补gateway_order_id |
+| 成交 | 18 / 18 | 5 / 13 | 十三行unknown_trade_type保留，不推断普通成交或重复入账 |
+| 资金 | 1 / 1 | 0 / 1 | unknown_biz_type保留数值和未知范围，不作已核验可用资金 |
+
+- 三条命令及三条reply与当前Redis相应key/entry/body逐字节一致；reply共173893 UTF-8字节，PG原文及结果SHA核对通过。原生字段摘要、严格公共facts schema、source_index连续覆盖、观测ID唯一及所有行资格隔离通过独立复核。
+- 三批均`facts_ready / raw_completed=true / facts_complete=true`，`Snapshot=nil`，整批及每行`ledger_eligible/risk_eligible=false`，包括mapped行也不自动入账。正式快照、交易观察及本轮交易发布表均0行；这不是柜台空仓或无订单证明。
+- 18:32:46复查两个OC命令组均pending=0、lag=0；这是Redis组观测，不冒称已直接读取OC本地持久ACK。最新心跳18:32:43.106同session/代次/交易日，三个accepting均true、恢复清楚，pending/deferred/blocking均0。未把历史submit/cancel累计数当作本轮交易。
+- 当前30/18/1是这次新查询的实际结果，下节85/42/1是早间自测材料，不要求两次样本行数相同，也不追补旧TEST历史。本轮不宣称独立证明柜台跨时段历史完整性。
+- 新库明确保留两个真实尾记录作为验收起点，隔离原因为`acceptance_baseline_boundary_not_business`；不是两条新业务失败。旧库、旧receiver和OC状态未修改，未将OC自测命令倒填为Relay发送。
+
+私有现场证据在`.runtime/feitai-test/r29-session-20261201/`：接收配置、起点、三条命令/发布证明、worker原日志、`original-replies.csv`及逐次verification。最终`verification-20261201T103246Z.json`包含完整收尾心跳及组状态；CSV中body为base64原字节，不重新排版。资料不入Git。首次独立CSV复核碰到Python默认128KiB字段上限，显式设1MiB后复核通过，不是消息或schema失败。
+
+本轮专用Relay捕获进程已SIGTERM正常停止，数据库及owner/cursor保留，health=`stopped`；reply cursor=`1796121089668-0`，event cursor=`1796038691063-0`。**这不是已部署的全天收件服务**，下一窗口应从这些真实位点续接并核验实际会话，不重复初始化或重新发送本轮命令。OC未停止/重启，生产API/worker未部署或切换，没有新结算确认、报撤或平仓。新解析代码已用于本轮独立TEST进程，不表示生产API已升级。
+
+### 下一步直接推进
+
+1. **OC三查询转换项收口。** 不需要再次改schema、重复候选、重启或重查同样三项来凑验收。可按上表在现有审计中关联本轮请求；不要求新大材料包，也不新增下游确认。
+2. **Relay补事实使用界面与关联。** 后续迭代提供终端专门事实视图、当前新旧快照区别和未知原因；先展示/留证，不把facts_ready升级成资金风控或正式账本资格。本轮未部署这项前端能力。
+3. **稳定性和真实业务验收另列。** 本轮只证明短窗口三查询端到端可用；此前认证ErrorID7的根因、暂时故障恢复、固定版本完整日盘、CFFEX三日日盘及生产资金/硬件采集仍未证明。待约定下一窗口先恢复持续收件，再按原业务清单推进，不增加OC审批、存储平台或夜盘，也不为本轮查询再做报撤。
+
+本轮复核使用现有Go接收/发布/解析实现和公共facts schema。以下三包定向回归及`git diff --check`通过：
+
+```bash
+go test ./cmd/relay-ctp-query ./cmd/relay-ctp-worker ./internal/futures
+```
+
 ## 12月1日r29验收：事实链路通过，现场连接阻断
 
-**r29三查询材料及Relay隔离落库通过，当前在线业务能力暂不通过。** 本节替代下方“OC待实现转换/待固定版本”的安排。没有新的协议修改要求，不因旧TEST连续性补账；本次问题来自当前r29会话在成功采样之后的连接状态变化，不套用r6/r13旧故障。
+**以下为12月1日17:38以前的历史核验；新会话和三查询现场结果见上节。** 当时r29三查询材料及Relay隔离落库通过，在线能力因连接阻断暂不通过。本节替代更早“OC待实现转换/待固定版本”的安排。没有新的协议修改要求，不因旧TEST连续性补账；当时问题来自r29会话在成功采样之后的连接状态变化，不套用r6/r13旧故障。
 
 ### 已验证范围
 
