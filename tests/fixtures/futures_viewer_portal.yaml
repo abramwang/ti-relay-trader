@@ -1,0 +1,11 @@
+service:
+  mode: docs
+  environment: production
+  public_url: http://127.0.0.1:19196
+  docs_addr: 127.0.0.1:19196
+  futures_test_viewer_url: http://127.0.0.1:19195
+worker:
+  embedded_ledger_sync: false
+auto_refresh:
+  enabled: false
+accounts: []

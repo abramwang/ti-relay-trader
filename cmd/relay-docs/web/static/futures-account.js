@@ -135,7 +135,7 @@
   async function load() {
     if(loading)return;loading=true;el("futuresAccountRefresh").disabled=true;
     try {
-      const res=await fetch("/v1/futures/terminal",{cache:"no-store",signal:AbortSignal.timeout(10000)});
+      const res=await fetch((document.body?.dataset?.terminalPrefix||"")+"/v1/futures/terminal",{cache:"no-store",signal:AbortSignal.timeout(10000)});
       if(!res.ok || !res.headers.get("content-type")?.includes("application/json"))throw new Error(`读取失败 HTTP ${res.status}`);
       const body=await res.json();if(!body.ok || !Array.isArray(body.data?.accounts))throw new Error("期货查询视图不可用");
       accounts=body.data.accounts;loadError="";

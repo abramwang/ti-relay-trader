@@ -1,4 +1,6 @@
 (() => {
+  const terminalPrefix = document.body?.dataset?.terminalPrefix || "";
+  const futuresOnly = terminalPrefix === "/futures-test";
   const state = {
     accounts: [],
     activeAccount: "",
@@ -420,7 +422,7 @@
   }
 
   function apiURL(path) {
-    return path;
+    return terminalPrefix + path;
   }
 
   async function request(path, options = {}) {
@@ -1287,6 +1289,7 @@
   }
 
   function viewFromLocation() {
+    if (futuresOnly) return "trade";
     const hash = String(window.location.hash || "").replace("#", "");
     const pathView = String(window.location.pathname || "").replace(/^\/trade\/?/, "").replace(/^\/+|\/+$/g, "");
     const viewToken = hash || pathView;
@@ -1418,7 +1421,7 @@
       const data = await request("/v1/status");
       state.systemStatus = data;
       const dependencies = data.dependencies || {};
-      const apiOK = data.status === "ok";
+      const apiOK = futuresOnly ? data.environment === "test" : data.status === "ok";
       updateEnvironmentBadge(data.environment);
       const tradingDay = data.trading_day || {};
       const statusTradeDate = compactDate(tradingDay.previous_or_current_trading_date || tradingDay.trade_date);
@@ -1428,10 +1431,12 @@
           : statusTradeDate;
         setTerminalDefaultDate(statusTradeDate, "meridian-trading-day", { applyToInputs: true, orderDate });
       }
-      setStatus(els.apiStatus, apiOK, "API: " + (apiOK ? "connected" : data.status || "degraded"));
-      setStatus(els.redisStatus, dependencyOK(dependencies.redis), dependencyLabel("Redis", dependencies.redis));
-      setStatus(els.dbStatus, dependencyOK(dependencies.database), dependencyLabel("DB", dependencies.database));
-      els.footerApi.textContent = data.public_url || window.RELAY_PUBLIC_URL || "connected";
+      setStatus(els.apiStatus, apiOK, (futuresOnly ? "观察 API: " : "API: ") + (apiOK ? "connected" : data.status || "degraded"));
+      if (!futuresOnly) {
+        setStatus(els.redisStatus, dependencyOK(dependencies.redis), dependencyLabel("Redis", dependencies.redis));
+        setStatus(els.dbStatus, dependencyOK(dependencies.database), dependencyLabel("DB", dependencies.database));
+      }
+      els.footerApi.textContent = futuresOnly ? terminalPrefix : data.public_url || window.RELAY_PUBLIC_URL || "connected";
       updateStreamFooter();
       if (data.time) {
         syncClock(data.time);
@@ -1457,6 +1462,7 @@
     els.environmentBadge.classList.toggle("production", normalized === "production");
     els.environmentBadge.classList.toggle("test", normalized === "test");
     els.environmentBadge.textContent = normalized === "production" ? "生产环境" : normalized === "test" ? "测试环境" : "环境检查中";
+    if (futuresOnly && normalized === "test") els.environmentBadge.textContent = "期货 TEST · 只读";
     els.environmentBadge.title = normalized === "production"
       ? "当前服务连接生产环境"
       : normalized === "test" ? "当前服务连接测试环境" : "尚未确认服务环境";
@@ -1483,7 +1489,7 @@
     }
     closeEventStream();
     const accountID = state.activeAccount;
-    const source = new EventSource("/v1/events/stream?account_id=" + encodeURIComponent(accountID));
+    const source = new EventSource(apiURL("/v1/events/stream?account_id=" + encodeURIComponent(accountID)));
     state.eventSource = source;
     state.eventSourceAccount = accountID;
     state.streamConnected = false;
@@ -1557,7 +1563,7 @@
       security_id: normalized,
       include_existing: "true"
     });
-    const source = new EventSource("/v1/meridian/stream/futures/snapshots?" + params.toString());
+    const source = new EventSource(apiURL("/v1/meridian/stream/futures/snapshots?" + params.toString()));
     state.quoteEventSource = source;
     state.quoteEventSourceKey = normalized;
     source.addEventListener("futures_snapshots", (event) => {
@@ -1709,7 +1715,7 @@
         include_existing: "true",
         watch_interval_ms: "1000"
       });
-      const source = new EventSource("/v1/meridian/stream/market/snapshots?" + params.toString());
+      const source = new EventSource(apiURL("/v1/meridian/stream/market/snapshots?" + params.toString()));
       source.addEventListener("open", () => {
         state.positionQuoteLive = true;
       });
@@ -4318,7 +4324,7 @@
     if (params.benchmarkSecurityID) {
       query.set("benchmark_security_id", params.benchmarkSecurityID);
     }
-    window.open("/v1/accounts/" + accountID + "/performance/series.csv?" + query.toString(), "_blank", "noopener");
+    window.open(apiURL("/v1/accounts/" + accountID + "/performance/series.csv?" + query.toString()), "_blank", "noopener");
   }
 
   function selectPerformanceNAVReconciliation(items, nav) {
@@ -6851,7 +6857,7 @@
       els.quoteSource.textContent = ["Meridian CTP", snapshot.trading_day, state.marketError || (stale ? "陈旧快照 · 非实时" : "")].filter(Boolean).join(" · ");
     }
     if (els.footerMarket) {
-      els.footerMarket.textContent = isFuturesSecurityID(securityID) ? splitSecurityID(securityID).exchange + " 期货 · 行情观察" : "上海 / 深圳 A 股";
+      els.footerMarket.textContent = isFuturesSecurityID(securityID) ? splitSecurityID(securityID).exchange + " 期货 · 行情观察" : futuresOnly ? "期货 TEST" : "上海 / 深圳 A 股";
     }
     const priceItem = { ...snapshot, security_id: securityID };
     applyPriceInputPrecision(priceItem);
@@ -8229,9 +8235,13 @@
   }
 
   async function boot() {
+    if (futuresOnly) {
+      els.redisStatus.hidden = true;
+      els.dbStatus.hidden = true;
+    }
     window.addEventListener("relay-futures-account-open", () => {
       setActiveView("trade");
-      selectMarket("SHFE").catch((err) => showToast(err.message, "error"));
+      selectMarket(futuresOnly ? els.marketSelector.value || "DCE" : "SHFE").catch((err) => showToast(err.message, "error"));
     });
     updateEnvironmentBadge(els.environmentBadge && els.environmentBadge.dataset.environment);
     initializeBatchEditor();
@@ -8243,7 +8253,13 @@
     setInterval(updateClock, 1000);
     try {
       await loadStatus();
-      await loadAccounts();
+      if (futuresOnly) {
+        els.marketSelector.querySelector('option[value="stock"]').disabled = true;
+        renderAccounts();
+        await selectMarket("DCE");
+      } else {
+        await loadAccounts();
+      }
       connectEventStream();
       if (state.activeView === "trade") {
         await loadQuoteForInput();

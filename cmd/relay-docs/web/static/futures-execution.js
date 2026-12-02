@@ -59,7 +59,7 @@
   }
   function notify() { window.dispatchEvent(new CustomEvent("relay-futures-execution-change")); }
   async function api(path, options = {}) {
-    const response = await fetch(path, {cache:"no-store",signal:AbortSignal.timeout(10000),...options});
+    const response = await fetch((document.body?.dataset?.terminalPrefix||"")+path, {cache:"no-store",signal:AbortSignal.timeout(10000),...options});
     if (!response.headers.get("content-type")?.includes("application/json")) throw new Error("响应不是 JSON · 结果待核对");
     const body = await response.json();
     if (!response.ok || !body.ok) {

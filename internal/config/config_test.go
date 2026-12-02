@@ -6,6 +6,24 @@ import (
 	"time"
 )
 
+func TestFuturesTestViewerURLIsOptionalAndLoopbackOnly(t *testing.T) {
+	for _, raw := range []string{"http://127.0.0.1:19195", "http://[::1]:19195"} {
+		cfg := Default()
+		cfg.Service.Environment = EnvironmentProduction
+		cfg.Service.FuturesTestViewerURL = raw
+		if err := cfg.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, raw := range []string{"http://example.com:19195", "http://192.168.0.1:19195", "http://localhost:19195", "https://127.0.0.1:19195", "http://127.0.0.1", "http://127.0.0.1:0", "http://127.0.0.1:65536", "http://user:pass@127.0.0.1:19195", "http://127.0.0.1:19195/", "http://127.0.0.1:19195?x=1", "http://127.0.0.1:19195#test", "http://127.0.0.1:9092"} {
+		cfg := Default()
+		cfg.Service.FuturesTestViewerURL = raw
+		if cfg.Validate() == nil {
+			t.Fatal("invalid viewer accepted", raw)
+		}
+	}
+}
+
 func TestFuturesTerminalRequiresSeparateTestDatabase(t *testing.T) {
 	cfg := Default()
 	cfg.Redis.Env = "test"

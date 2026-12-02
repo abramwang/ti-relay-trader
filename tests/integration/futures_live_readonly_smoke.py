@@ -14,6 +14,7 @@ def main():
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--account", required=True)
     parser.add_argument("--output", required=True, help="Private screenshots/evidence directory")
+    parser.add_argument("--mount-path", default="", choices=("", "/futures-test"))
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
     origin = urlparse(base)
@@ -22,7 +23,7 @@ def main():
     local = build_opener(ProxyHandler({}))
 
     def get(path):
-        with local.open(base + path, timeout=15) as response:
+        with local.open(base + args.mount_path + path, timeout=15) as response:
             body = json.load(response)
         assert body["ok"] is True
         return body["data"]
@@ -46,7 +47,7 @@ def main():
 
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
-    errors, writes, results = [], [], []
+    errors, writes, results, crossed_api_paths = [], [], [], []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         for width, height in [(1600, 1000), (390, 844)]:
@@ -60,11 +61,18 @@ def main():
                     route.abort()
                 elif urlparse(request.url).netloc != origin.netloc:
                     route.abort()
+                elif args.mount_path and urlparse(request.url).path.startswith("/v1/"):
+                    crossed_api_paths.append(urlparse(request.url).path)
+                    route.abort()
                 else:
                     route.continue_()
 
             page.route("**/*", guard)
-            page.goto(base + "/trade", wait_until="domcontentloaded")
+            page.goto(base + (args.mount_path + "/" if args.mount_path else "/trade"), wait_until="domcontentloaded")
+            if args.mount_path:
+                assert page.locator("#environmentBadge").get_attribute("data-environment") == "test"
+                assert "只读" in page.locator("#environmentBadge").inner_text()
+                assert page.locator("#securitiesReturnLink").get_attribute("href") == "/trade"
             page.locator("#futuresAccountEntry").click()
             page.locator("#futuresAccount").select_option(args.account)
             for q in facts:
@@ -72,7 +80,7 @@ def main():
                 page.locator(f'[data-futures-query="{action}"]').click()
                 page.wait_for_function("count => document.querySelector('#futuresFactsCoverage').textContent.includes('原生 ' + count)", arg=q["row_count"])
                 assert "事实已收齐" in page.locator("#futuresQueryStatus").inner_text()
-                if q["counter_session_id"] != account.get("heartbeat", {}).get("counter_session_id"):
+                if q["counter_session_id"] != (account.get("heartbeat") or {}).get("counter_session_id"):
                     assert "历史会话采样" in page.locator("#futuresQueryStatus").inner_text()
                 assert "未用于账本 / 风控" in page.locator("#futuresFactsToolbar").inner_text()
                 assert page.locator("#futuresQueryTable [data-futures-cancel]").count() == 0
@@ -98,14 +106,14 @@ def main():
                 page.locator("#futuresFactsFilter").select_option("all")
                 results.append({"viewport": [width, height], "action": action, "rows": q["row_count"],
                                 "unresolved": count, "query_session": q["counter_session_id"], "trade_date": q["trade_date"]})
-            with page.expect_response(lambda r: urlparse(r.url).path == "/v1/futures/terminal"):
+            with page.expect_response(lambda r: urlparse(r.url).path == args.mount_path + "/v1/futures/terminal"):
                 page.locator("#futuresAccountRefresh").click()
             page.screenshot(path=str(out / f"viewer-{width}.png"), full_page=True)
             page.close()
         browser.close()
-    assert not errors and not writes, (errors, writes)
+    assert not errors and not writes and not crossed_api_paths, (errors, writes, crossed_api_paths)
     report = {"synthetic": False, "results": results, "errors": errors, "write_requests": writes,
-              "observed_heartbeat": account.get("heartbeat"), "query_count": len(facts)}
+              "observed_heartbeat": account.get("heartbeat"), "query_count": len(facts), "crossed_api_paths": crossed_api_paths}
     (out / "browser-result.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({"results": results, "errors": errors, "write_requests": writes}))
 

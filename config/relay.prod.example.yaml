@@ -11,6 +11,9 @@ service:
   timezone: "Asia/Shanghai"
   log_level: "info"
   log_format: "json"
+  # Optional temporary read-only TEST viewer at /futures-test/.
+  # Remove after futures acceptance and integration into the normal terminal.
+  # futures_test_viewer_url: "http://127.0.0.1:19195"
 
 database:
   driver: "postgres"

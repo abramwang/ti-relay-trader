@@ -21,7 +21,7 @@
     dialog.close(); render();
   }
   async function get(path, signal) {
-    const response = await fetch(path, { signal, cache: "no-store", headers: { Accept: "application/json" } });
+    const response = await fetch((document.body?.dataset?.terminalPrefix||"")+path, { signal, cache: "no-store", headers: { Accept: "application/json" } });
     let body;
     try { body = await response.json(); } catch (_) { throw new Error(`响应不是有效 JSON（HTTP ${response.status}）`); }
     if (!response.ok || body.ok === false) throw new Error(body.error?.message || `HTTP ${response.status}`);

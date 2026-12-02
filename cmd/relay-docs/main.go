@@ -371,6 +371,14 @@ func runDocsPortal(absRoot string, cfg relayconfig.Config, flagAddr string, addr
 	mux.HandleFunc("/docs/", server.handleDoc)
 	mux.HandleFunc("/api-console", server.handleAPIConsole)
 	mux.HandleFunc("/trade", server.handleTradeTerminal)
+	if cfg.Service.FuturesTestViewerURL != "" {
+		viewer, viewerErr := server.futuresViewerHandler()
+		if viewerErr != nil {
+			return viewerErr
+		}
+		mux.Handle(futuresViewerPrefix, viewer)
+		mux.Handle(futuresViewerPrefix+"/", viewer)
+	}
 	mux.HandleFunc("/jobs", server.handleJobStatus)
 	mux.HandleFunc("/operations", server.handleOperationsStatus)
 	staticFS, err := fs.Sub(portalAssets, "web/static")
@@ -391,7 +399,11 @@ func runDocsPortal(absRoot string, cfg relayconfig.Config, flagAddr string, addr
 		"api_console_enabled", true,
 		"order_service_enabled", apiDeps.Orders != nil,
 	)
-	return http.ListenAndServe(listenAddr, httpx.RequestLogger(logger)(mux))
+	var handler http.Handler = mux
+	if cfg.Service.Environment == relayconfig.EnvironmentTest && cfg.Database.DSN == "" && apiDeps.FuturesTerminal != nil && apiDeps.FuturesOrders == nil {
+		handler = readonlyViewerMarker(handler)
+	}
+	return http.ListenAndServe(listenAddr, httpx.RequestLogger(logger)(handler))
 }
 
 func runAPIServer(cfg relayconfig.Config, flagAddr string, addrWasSet bool, logger *slog.Logger) error {
@@ -1138,6 +1150,9 @@ func (s *portalServer) handleTradeTerminal(w http.ResponseWriter, r *http.Reques
 		"Environment":      serviceEnvironment,
 		"EnvironmentClass": "test",
 		"EnvironmentLabel": "测试环境",
+	}
+	if s.cfg.Service.FuturesTestViewerURL != "" {
+		templateData["FuturesViewerEnabled"] = "true"
 	}
 	if serviceEnvironment == string(relayconfig.EnvironmentProduction) {
 		templateData["EnvironmentClass"] = "production"

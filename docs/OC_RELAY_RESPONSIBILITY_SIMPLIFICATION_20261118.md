@@ -2,6 +2,31 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 12月2日生产站点临时期货入口
+
+用户要求保持生产环境，同时访问独立期货TEST终端，并明确这只是临时页面。**现已在生产 `/trade` 增加“期货 TEST · 只读”，入口 `http://relay-trader.quantstage.com/futures-test/`；未切换主环境或生产账户权限。** 下节“只在本机/生产API未更新”是本轮之前的状态。
+
+- 可选配置 `service.futures_test_viewer_url: http://127.0.0.1:19195` 挂载既有只读服务。配置仅允许显式端口的本机HTTP地址，拒绝远端、凭据、路径及同服务端口。主站不直接接TEST数据库/Redis，生产期货配置限制不放宽。
+- 共享既有终端模板/静态文件；TEST页面所有API/SSE在 `/futures-test/v1/` 下。只代理状态、期货账户/命令历史及Meridian期货目录/快照/K线的GET/HEAD，写请求405，其他路径404。转发不带生产Cookie/Authorization，后端必须给出独立TEST只读标识；错环境、重定向或断开返回502，不回退生产数据。
+- 页面持续标注TEST只读，可返回证券生产；不展示证券账户空列表或证券库依赖状态。仍显示12月1日30订单/18成交/1资金及今日心跳，历史/未知语义不变；只读刷新读取Redis/PG/Meridian，不触发柜台查询，不构造报撤发布器。
+- 20:13后只更新9092网页/API进程，PID2289994；生产worker仍PID1103954，自11月24日起未重启。更新前后均production、三户enabled/trading，数据库/Redis/worker健康。私有配置经结构化比较确认只新增挂载URL，原配置/二进制备份在 `.runtime/feitai-test/viewer-mount-release-20261202/`，不入Git。
+- 独立19195观察服务PID2270138，PG连接仍只读。原TEST接收器20:00:57以 `capture_failed` 保护停止，现有日志不足以确认根因；20:12核对来源、持久owner/cursor及相应原文后，以同配置显式续接，PID2288115，未改来源/epoch或初始验收起点。reply cursor仍 `1796121089668-0`，event仍 `1796038691063-0`，收尾health为running。新owner由既有接管事务生成，分别为 `4cc8bd84bcd6f2e5e49cf2f8469d235e5430b5ff857bcb5736d3190e5e107725`、`9cab83ca85c517ccb895e92252858bf6329c9961610470bbbb1d84d52f43424f`。没有自动重启器；保护停止如实保留，不能宣称整日稳定性通过。
+
+验证：`go test ./...`、docs/config/API race、72项JS、隔离事实/命令历史回归通过；生产29项GET页面/API检查通过。真实GET事实表桌面1600x1000/手机390x844与接口逐行一致，公网 `/trade -> /futures-test/ -> /trade` 往返通过，写请求/跨环境API请求均0，无页面错误/横向溢出。回归初跑修正了测试脚本对可空heartbeat的取值和模板侧栏断言；保留真实不可用状态，不填造心跳。证据在 `outputs/recovery/futures-mounted-live-20261202/`、`futures-portal-public-20261202/`，不入Git。
+
+```bash
+python tests/integration/futures_live_readonly_smoke.py \
+  --base-url http://127.0.0.1:9092 --mount-path /futures-test \
+  --account 600102001 --output outputs/recovery/futures-mounted-check
+python tests/integration/futures_portal_smoke.py \
+  --base-url http://relay-trader.quantstage.com --account 600102001 \
+  --output outputs/recovery/futures-portal-check
+```
+
+**撤除安排：** 完成全部约定测试和正式期货账户接线后，期货功能进入正式 `/trade`，删除临时挂载配置及入口/代理，复用已有UI组件。不将测试库/测试账户改名当生产，不把这次页面部署当生产期货交易准入。现在可关闭配置项并正常更新网页服务以撤掉入口，无需切换生产环境或清理TEST状态。
+
+本轮不启停OC、不新增登录/结算/查询/报撤，不增加OC协议或下游确认。独立TEST仍只有原3条查询登记；下一项继续业务关联和固定版本稳定性，不重复三查询转换。
+
 ## 12月2日独立TEST终端与持续收件已运行
 
 本节取代下节“独立终端/持续收件待接线”。**生产主服务仍为9092，未切环境、重启或部署；独立本机TEST页面为 `http://127.0.0.1:19195/trade`。** 这不是公网生产页面升级，也不是新增柜台查询/报撤窗口。

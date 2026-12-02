@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,6 +49,7 @@ type FuturesTerminalConfig struct {
 }
 
 type ServiceConfig struct {
+	FuturesTestViewerURL          string      `yaml:"futures_test_viewer_url"`
 	SecuritiesCommandRegistration bool        `yaml:"securities_command_registration"`
 	PublicURL                     string      `yaml:"public_url"`
 	DocsAddr                      string      `yaml:"docs_addr"`
@@ -306,6 +308,18 @@ func (cfg *Config) ApplyDefaults() {
 }
 
 func (cfg Config) Validate() error {
+	if cfg.Service.FuturesTestViewerURL != "" {
+		u, err := ParseFuturesTestViewerURL(cfg.Service.FuturesTestViewerURL)
+		if err != nil {
+			return err
+		}
+		for _, addr := range []string{cfg.Service.DocsAddr, cfg.Service.APIAddr} {
+			_, port, _ := net.SplitHostPort(addr)
+			if port == u.Port() {
+				return errors.New("futures TEST viewer must use a separate local port")
+			}
+		}
+	}
 	if cfg.Service.SecuritiesCommandRegistration && (cfg.Service.Environment != EnvironmentTest || cfg.Redis.Env != "test" || !strings.HasSuffix(cfg.Database.ExpectedName, "_test")) {
 		return errors.New("securities command registration currently requires TEST and a named _test database")
 	}
@@ -453,6 +467,21 @@ func (cfg Config) Validate() error {
 	}
 
 	return nil
+}
+
+// This is an optional read-only HTTP mount, never a production futures route.
+func ParseFuturesTestViewerURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, errors.New("invalid futures TEST viewer URL")
+	}
+	ip := net.ParseIP(u.Hostname())
+	port, portErr := strconv.Atoi(u.Port())
+	if u.Scheme != "http" || ip == nil || !ip.IsLoopback() || portErr != nil || port < 1 || port > 65535 ||
+		u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("futures TEST viewer requires an HTTP loopback IP and explicit port, without credentials or path")
+	}
+	return u, nil
 }
 
 func validateOrderEntrySchedule(schedule OrderEntryScheduleConfig) error {

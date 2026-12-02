@@ -1,5 +1,8 @@
 .futures-account-entry { border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 12px; padding: 8px; border-radius: 4px; cursor: pointer; max-width: 220px; white-space: normal; }
 .futures-account-entry[hidden] { display: none; }
+body[data-terminal-prefix="/futures-test"] #accountTabs,
+body[data-terminal-prefix="/futures-test"] #redisStatus,
+body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
 .market-futures.view-trade .terminal-main { grid-template-rows: minmax(350px, 1fr) minmax(270px, 38%); }
 .market-futures.view-trade .futures-ledger-panel { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
 .futures-ledger-panel .section-toolbar { flex-wrap: wrap; gap: 8px; flex-shrink: 0; }

@@ -3,28 +3,33 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Relay Trader - 交易终端</title>
-  <link rel="stylesheet" href="/assets/trade-terminal.css?v=20261123-dce-1">
-  <link rel="stylesheet" href="/assets/futures-account.css?v=20261201-1">
-  <link rel="stylesheet" href="/assets/research-costs.css?v=20261114-1">
+  <title>{{if .FuturesOnly}}Relay Futures - TEST 只读{{else}}Relay Trader - 交易终端{{end}}</title>
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261202-1">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261202-1">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
-<body>
+<body data-terminal-prefix="{{.TerminalPrefix}}">
   <div class="terminal-shell view-trade" id="terminalShell">
     <header class="terminal-topbar">
       <a class="terminal-brand" href="/" aria-label="Relay Trader 总览">
         <span class="brand-mark">RT</span>
         <span class="brand-product">
-          <strong>Relay Trader</strong>
-          <small>:9092</small>
+          <strong>{{if .FuturesOnly}}Relay Futures{{else}}Relay Trader{{end}}</strong>
+          <small>{{if .FuturesOnly}}TEST · 只读{{else}}:9092{{end}}</small>
         </span>
       </a>
       <nav class="terminal-global-nav" aria-label="全局导航">
+        {{if .FuturesOnly}}
+        <a href="/trade">证券生产</a>
+        <a class="active" href="/futures-test/">期货 TEST</a>
+        {{else}}
         <a href="/">总览</a>
         <a class="active" href="/trade">交易终端</a>
         <a href="/api-console">接口工作台</a>
         <a href="/jobs">任务</a>
         <a href="/operations">运维</a>
         <a href="/docs">开发者</a>
+        {{end}}
       </nav>
       <div class="terminal-header-right">
         <span class="status-pill" id="apiStatus"><i></i>API: checking</span>
@@ -39,6 +44,8 @@
         <span class="status-pill" id="dbStatus"><i></i>DB: pending</span>
       </div>
       <div class="account-tabs" id="accountTabs"></div>
+      {{if .FuturesViewerEnabled}}<a href="/futures-test/" id="isolatedFuturesLink" class="futures-account-entry">期货 TEST · 只读</a>{{end}}
+      {{if .FuturesOnly}}<a href="/trade" id="securitiesReturnLink" class="futures-account-entry">证券生产</a>{{end}}
       <button type="button" id="futuresAccountEntry" class="futures-account-entry" hidden>期货账户 · 只读</button>
       <div class="clock-block">
         <span id="tradeDate">--</span>
@@ -52,6 +59,11 @@
         <small>账户、行情与执行</small>
       </div>
       <nav class="terminal-nav">
+        {{if .FuturesOnly}}
+        <span class="terminal-nav-label">期货 TEST</span>
+        <a class="active" href="/futures-test/"><span>↗</span>行情与账户</a>
+        <a href="/trade"><span>↗</span>返回证券生产</a>
+        {{else}}
         <span class="terminal-nav-label">交易</span>
         <a class="active" href="/trade" data-view-link="trade"><span>↗</span>下单与行情</a>
         <a href="/trade#batch" data-view-link="batch"><span>＋</span>批量下单</a>
@@ -67,6 +79,7 @@
         <a href="/api-console"><span>API</span>接口工作台</a>
         <a href="/jobs"><span>JOB</span>后台任务</a>
         <a href="/v1/status"><span>●</span>系统状态</a>
+        {{end}}
       </nav>
       <div class="sidebar-footer">
         <a href="/docs">文档</a>
@@ -979,11 +992,11 @@
   <script>
     window.RELAY_PUBLIC_URL = "{{.PublicURL}}";
   </script>
-  <script defer src="/assets/echarts.min.js"></script>
-  <script defer src="/assets/research-costs.js?v=20261114-1"></script>
-  <script defer src="/assets/futures-execution.js?v=20261119-1"></script>
-  <script defer src="/assets/trade-terminal.js?v=20261123-dce-1"></script>
-  <script defer src="/assets/futures-command-history.js?v=20261119-1"></script>
-  <script defer src="/assets/futures-account.js?v=20261201-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/echarts.min.js"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/research-costs.js?v=20261202-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261202-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261202-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261202-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261202-1"></script>
 </body>
 </html>

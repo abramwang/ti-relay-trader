@@ -57,7 +57,7 @@
     const query = new URLSearchParams({account_id:expected.account_id,limit:String(size)});
     if (before !== null) query.set("before_id",String(before));
     try {
-      const response = await fetch("/v1/futures/commands?"+query,{cache:"no-store",signal:controller.signal});
+      const response = await fetch((document.body?.dataset?.terminalPrefix||"")+"/v1/futures/commands?"+query,{cache:"no-store",signal:controller.signal});
       if (!response.headers.get("content-type")?.includes("application/json")) throw new Error(`命令记录不可用 · HTTP ${response.status}`);
       const body = await response.json();
       if (!response.ok || body.ok !== true) throw new Error(`命令记录读取失败 · HTTP ${response.status}`);
