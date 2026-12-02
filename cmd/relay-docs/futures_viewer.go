@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"strings"
 	"time"
 
@@ -16,10 +20,19 @@ import (
 const futuresViewerPrefix = "/futures-test"
 const futuresViewerHeader = "X-Relay-Viewer-Mode"
 const futuresViewerMode = "test-futures-readonly.v1"
+const futuresExecutionMode = "test-futures-execution.v1"
 
 func readonlyViewerMarker(next http.Handler) http.Handler {
+	return futuresViewerMarker(next, false)
+}
+
+func futuresViewerMarker(next http.Handler, execution bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(futuresViewerHeader, futuresViewerMode)
+		mode := futuresViewerMode
+		if execution {
+			mode = futuresExecutionMode
+		}
+		w.Header().Set(futuresViewerHeader, mode)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -34,6 +47,8 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 		return nil, err
 	}
 	files := http.StripPrefix(futuresViewerPrefix+"/assets/", http.FileServer(http.FS(assets)))
+	execution := s.cfg.Service.FuturesTestTradingEnabled
+	modeAllowed := func(mode string) bool { return mode == futuresViewerMode || execution && mode == futuresExecutionMode }
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.Out.URL.Path = strings.TrimPrefix(p.In.URL.Path, futuresViewerPrefix)
@@ -43,12 +58,15 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			p.Out.Header.Del("Cookie")
 			p.Out.Header.Del("Authorization")
 			p.Out.Header.Del(futuresViewerHeader)
+			if p.In.Method == http.MethodPost && p.In.Header.Get("Origin") != "" {
+				p.Out.Header.Set("Origin", target.String())
+			}
 		},
 		Transport: &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
 			ResponseHeaderTimeout: 10 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConnsPerHost: 4},
 		FlushInterval: -1,
 		ModifyResponse: func(r *http.Response) error {
-			if r.Header.Get(futuresViewerHeader) != futuresViewerMode || (r.StatusCode >= 300 && r.StatusCode < 400) {
+			if !modeAllowed(r.Header.Get(futuresViewerHeader)) || (r.StatusCode >= 300 && r.StatusCode < 400) {
 				return errors.New("TEST read-only viewer identity missing")
 			}
 			r.Header.Del("Set-Cookie")
@@ -59,6 +77,7 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			httpx.WriteError(w, r, http.StatusBadGateway, httpx.CodeUnavailable, "independent TEST futures viewer unavailable", nil)
 		},
 	}
+	probe := &http.Client{Transport: proxy.Transport, Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -66,7 +85,9 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writePath := r.URL.Path == futuresViewerPrefix+"/v1/futures/orders" || r.URL.Path == futuresViewerPrefix+"/v1/futures/cancels" || r.URL.Path == futuresViewerPrefix+"/v1/futures/orders/preview"
+		write := execution && writePath && r.Method == http.MethodPost
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !write {
 			w.Header().Set("Allow", "GET, HEAD")
 			httpx.WriteError(w, r, http.StatusMethodNotAllowed, httpx.CodeUnavailable, "TEST futures viewer is read-only", nil)
 			return
@@ -75,16 +96,46 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			http.NotFound(w, r)
 			return
 		}
+		if write {
+			typ, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			origin, originErr := url.Parse(r.Header.Get("Origin"))
+			if mediaErr != nil || typ != "application/json" || r.URL.RawQuery != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
+				(r.Header.Get("Origin") != "" && (originErr != nil || origin.Host != r.Host || (origin.Scheme != "http" && origin.Scheme != "https"))) {
+				httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "same-origin JSON TEST intention required", nil)
+				return
+			}
+			// Verify the dedicated execution backend BEFORE forwarding a write.
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			defer cancel()
+			check, _ := http.NewRequestWithContext(ctx, http.MethodGet, target.String()+"/v1/status", nil)
+			res, err := probe.Do(check)
+			valid := err == nil && res.StatusCode == 200 && res.Header.Get(futuresViewerHeader) == futuresExecutionMode
+			if res != nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 32768))
+				res.Body.Close()
+			}
+			if !valid {
+				httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "dedicated TEST execution backend unavailable; no command forwarded", nil)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 4096)
+			proxy.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == futuresViewerPrefix {
 			http.Redirect(w, r, futuresViewerPrefix+"/", http.StatusTemporaryRedirect)
 			return
 		}
 		if r.URL.Path == futuresViewerPrefix+"/" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_ = tradeTerminalTemplate.Execute(w, map[string]string{
+			data := map[string]string{
 				"Environment": "test", "EnvironmentClass": "test", "EnvironmentLabel": "期货 TEST · 只读",
 				"TerminalPrefix": futuresViewerPrefix, "FuturesOnly": "true",
-			})
+			}
+			if execution {
+				data["FuturesTrading"], data["EnvironmentLabel"] = "true", "期货 TEST"
+			}
+			_ = tradeTerminalTemplate.Execute(w, data)
 			return
 		}
 		path := strings.TrimPrefix(r.URL.Path, futuresViewerPrefix)
@@ -97,6 +148,12 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			"/v1/meridian/futures/instruments", "/v1/meridian/futures/snapshots", "/v1/meridian/futures/bars",
 			"/v1/meridian/stream/futures/snapshots":
 			proxy.ServeHTTP(w, r)
+		case "/v1/futures/order-command", "/v1/futures/cancel-command":
+			if execution {
+				proxy.ServeHTTP(w, r)
+			} else {
+				http.NotFound(w, r)
+			}
 		default:
 			http.NotFound(w, r)
 		}

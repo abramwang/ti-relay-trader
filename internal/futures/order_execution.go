@@ -103,7 +103,7 @@ func NewTestOrderService(store *CommandStore, accounts []TestOrderAccount, marke
 			}
 			seen := map[string]bool{}
 			for _, p := range a.Markets {
-				if p.validate() != nil || seen[p.Exchange] {
+				if p.validate() != nil || seen[p.Exchange] || p.ManualTest && !manualTestRoute(scope.Route) {
 					return nil, ErrOrderExecutionOff
 				}
 				seen[p.Exchange] = true
@@ -176,11 +176,16 @@ func (s *TestOrderService) Submit(ctx context.Context, request OrderExecutionReq
 	if !serviceSubmitAllowed(a, r.Order, binding) {
 		return OrderExecutionResult{}, ErrOrderExecutionOff
 	}
-	quote, err := s.market.FuturesPriceSnapshot(ctx, r.Order.SecurityID)
-	if err != nil {
-		return OrderExecutionResult{}, err
+	var prepared MeridianPricePreparation
+	if p := a.marketPolicy(binding.ExchangeID); p != nil && p.ManualTest {
+		prepared, err = prepareManualTestPrice(catalog, r.Order.SecurityID, target.TradeDate, time.Now())
+	} else {
+		var quote []byte
+		quote, err = s.market.FuturesPriceSnapshot(ctx, r.Order.SecurityID)
+		if err == nil {
+			prepared, err = PrepareMeridianPrice(quote, binding, tick, target.TradeDate, time.Now())
+		}
 	}
-	prepared, err := PrepareMeridianPrice(quote, binding, tick, target.TradeDate, time.Now())
 	if err != nil {
 		return OrderExecutionResult{}, err
 	}

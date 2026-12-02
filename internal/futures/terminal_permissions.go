@@ -67,7 +67,10 @@ func (s *TestOrderService) TerminalExecution(account TerminalAccount, now time.T
 		for i := range v.Markets {
 			m := &v.Markets[i]
 			end, open := m.sessionEnd(local)
-			if !open || local.Format("20060102") != v.TradeDate {
+			if m.ManualTest {
+				v.PriceSource = manualTestPriceSource
+			}
+			if !open || (!m.ManualTest && local.Format("20060102") != v.TradeDate) {
 				continue
 			}
 			m.SubmitEnabled, m.CancelEnabled = a.SubmitEnabled && h.AcceptingTradeCommands, a.CancelEnabled && h.AcceptingCancelCommands

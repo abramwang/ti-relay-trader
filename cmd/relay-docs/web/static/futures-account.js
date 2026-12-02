@@ -157,5 +157,6 @@
   el("futuresAccountRefresh").addEventListener("click",()=>{load();if(action==="commands")window.RelayFuturesCommandHistory?.refresh();});
   window.addEventListener("relay-futures-refresh",load);
   load();
-  window.setInterval(()=>{if(!document.hidden && el("terminalShell").classList.contains("market-futures"))load();},5000);
+  const refreshMs=document.body?.dataset?.futuresTestTrading === "true" ? 1000 : 5000;
+  window.setInterval(()=>{if(!document.hidden && el("terminalShell").classList.contains("market-futures"))load();},refreshMs);
 })();

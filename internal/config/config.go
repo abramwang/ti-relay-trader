@@ -50,6 +50,7 @@ type FuturesTerminalConfig struct {
 
 type ServiceConfig struct {
 	FuturesTestViewerURL          string      `yaml:"futures_test_viewer_url"`
+	FuturesTestTradingEnabled     bool        `yaml:"futures_test_trading_enabled"`
 	SecuritiesCommandRegistration bool        `yaml:"securities_command_registration"`
 	PublicURL                     string      `yaml:"public_url"`
 	DocsAddr                      string      `yaml:"docs_addr"`
@@ -308,6 +309,9 @@ func (cfg *Config) ApplyDefaults() {
 }
 
 func (cfg Config) Validate() error {
+	if cfg.Service.FuturesTestTradingEnabled && cfg.Service.FuturesTestViewerURL == "" {
+		return errors.New("futures TEST trading mount requires an explicit viewer URL")
+	}
 	if cfg.Service.FuturesTestViewerURL != "" {
 		u, err := ParseFuturesTestViewerURL(cfg.Service.FuturesTestViewerURL)
 		if err != nil {

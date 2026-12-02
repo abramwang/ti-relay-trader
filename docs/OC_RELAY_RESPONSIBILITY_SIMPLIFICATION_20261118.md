@@ -2,6 +2,28 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 12月2日飞泰TEST人工限价与报撤开放
+
+用户本轮明确要求开放临时终端，并确认“飞泰TEST允许盘外人工限价”。现有 `/futures-test/` 改为可人工报撤，**生产仍为production，不切换证券账户或重启生产worker，不启动/重启OC、不确认结算、不代用户下单。** 下节只读说明保留为历史。
+
+- 主站新增显式 `service.futures_test_trading_enabled=true`，仅开放临时前缀下既有orders/cancels/preview三个POST及原请求GET核对。POST先验证同源JSON，再探测固定本机后端的TEST execution标识，确认后才转发；只读/生产/无标识后端不收到写请求。生产Cookie/Authorization不转发，不代理证券写接口，不回退生产。
+- 独立服务沿19195及 `relay_ctp_feitai_r29_20261201_test`，显式启用期货执行及可写TEST连接；启动核对实际数据库名称和读写模式，不构造证券账本/发布器/定时任务。原只读入口仍拒绝带交易策略的观察清单。
+- 仅 `test / ctp_1022 / 600102001 / 600102001` 可配置 `execution.markets[].manual_test=true`；DCE、投机、买卖开仓，最多10手；合并平仓继续要求当前可信持仓/冻结占用，缺快照不当空仓或自动放行。当前授权截止2026-12-09 23:59:59+08:00，可提前关闭。该配置不是OC业务授权，也不改变普通市场的时段/行情规则。
+- 人工定价的本地证据 `manual_test_limit.v1` 保存Meridian真实合约目录、原生映射及tick；不获取报价快照、不伪造盘口/涨跌停，不用实盘报价限制仿真柜台。价格/数量按用户输入原样登记；交易日来自当前OC会话，不取行情或日历日期。短时命令有效性、来源/epoch、当前会话、幂等与未知不重发继续保留。OC wire不变，不需OC新增功能。
+- 接收器曾于20:41保护停止，21:05以原service_id/source/run_id/epoch/owner/cursor显式续接，并开启本地订单/成交及reply投影，未改验收起点或重建组。此次健康就绪额外绑定投影目标session/代次/TradingDay，旧健康不能授权新会话；服务持久运输绑定仍独立于session，换会话只需明确对齐投影后沿原位点接收。旧格式健康只关闭执行，不清除历史。当前为4a6a31会话/代次1/TradingDay20261202。
+- 页面每秒刷新当前TEST状态及本地委托，显示人工限价与报撤权限；持久历史事实仍标注非业务快照/未核验，未知资金不进风险计算，查询观测不生成可撤委托。取消仅对应真实已受理/working且有余量的本地订单，失败/未知不自动再撤。
+
+验证：Go全量、独立PG人工报价/幂等/平仓保护及收件会话隔离、定向race、57项期货JS通过。公网桌面1440x1000及手机390x844实际填写人工价格并预检，按钮可用、无页面异常/横向溢出；所有柜台写请求由测试脚本阻止，只有无副作用preview POST。本轮PG仍3查询/0交易发布，Redis49query/18trade未增加。独立服务/配置/心跳和备份在 `.runtime/feitai-test/manual-terminal-20261202/`，浏览器证据在 `outputs/recovery/futures-manual-20261202/`，不入Git。
+
+```bash
+python tests/integration/futures_manual_terminal_smoke.py \
+  --base-url http://relay-trader.quantstage.com --account 600102001 \
+  --security C2703.DCE --price 1.000 --qty 2 \
+  --output outputs/recovery/futures-manual-new-check
+```
+
+示例价格只验证编码/tick，未向柜台发送，不是推荐交易价格。实际成交/撤成、跨会话恢复及整日稳定性仍需现场验证；既有5秒心跳门限不因为页面轮询延长。若收件停止或心跳陈旧，权限自动关闭，不能强制ready；不得把本轮页面上线写成生产期货验收通过。全部测试后仍归并正式 `/trade` 并撤掉临时挂载。
+
 ## 12月2日生产站点临时期货入口
 
 用户要求保持生产环境，同时访问独立期货TEST终端，并明确这只是临时页面。**现已在生产 `/trade` 增加“期货 TEST · 只读”，入口 `http://relay-trader.quantstage.com/futures-test/`；未切换主环境或生产账户权限。** 下节“只在本机/生产API未更新”是本轮之前的状态。

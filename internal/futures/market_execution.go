@@ -13,6 +13,7 @@ type MarketExecutionPolicy struct {
 	MaxOrderQty Count        `json:"max_order_qty"`
 	CloseModel  string       `json:"close_model"`
 	DaySessions []DaySession `json:"day_sessions"`
+	ManualTest  bool         `json:"manual_test,omitempty"`
 }
 
 type DaySession struct {
@@ -26,7 +27,16 @@ func dayMinute(v string) (int, bool) {
 }
 
 func (p *MarketExecutionPolicy) validate() error {
-	if p == nil || !validExchange(p.Exchange) || p.MaxOrderQty <= 0 || !oneOf(p.CloseModel, "none", "combined") || len(p.DaySessions) == 0 || len(p.DaySessions) > 8 {
+	if p == nil || !validExchange(p.Exchange) || p.MaxOrderQty <= 0 || !oneOf(p.CloseModel, "none", "combined") {
+		return ErrOrderExecutionOff
+	}
+	if p.ManualTest {
+		if len(p.DaySessions) != 0 {
+			return ErrOrderExecutionOff
+		}
+		return nil
+	}
+	if len(p.DaySessions) == 0 || len(p.DaySessions) > 8 {
 		return ErrOrderExecutionOff
 	}
 	previous := 0
@@ -86,6 +96,9 @@ func (p *MarketExecutionPolicy) sessionEnd(now time.Time) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	t := now.In(timeutil.Location())
+	if p.ManualTest {
+		return time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, t.Location()), true
+	}
 	if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
 		return time.Time{}, false
 	}

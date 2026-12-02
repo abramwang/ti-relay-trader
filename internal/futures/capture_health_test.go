@@ -14,9 +14,39 @@ func seedServiceCapture(t *testing.T, s *CommandStore, scope CommandScope, targe
 	t.Helper()
 	key := string(commandRouteBytes(scope.Route))
 	prefix := strings.TrimSuffix(queryReplyStream(scope.Route), "reply")
-	_, err := s.db.ExecContext(context.Background(), `INSERT INTO futures_capture_health(route_key,owner_id,binding_json,state,reply_checked_at,event_checked_at,reply_owner,event_owner) VALUES($1,$2,$3,'running',clock_timestamp(),clock_timestamp(),COALESCE((SELECT owner_id FROM futures_stream_receivers WHERE stream_key=$4),''),COALESCE((SELECT owner_id FROM futures_stream_receivers WHERE stream_key=$5),'')) ON CONFLICT(route_key) DO UPDATE SET owner_id=excluded.owner_id,binding_json=excluded.binding_json,state='running',reply_checked_at=excluded.reply_checked_at,event_checked_at=excluded.event_checked_at,reply_owner=excluded.reply_owner,event_owner=excluded.event_owner`, key, strings.Repeat("a", 64), captureBinding(scope, target), prefix+"reply", prefix+"event")
+	_, err := s.db.ExecContext(context.Background(), `INSERT INTO futures_capture_health(route_key,owner_id,binding_json,state,reply_checked_at,event_checked_at,reply_owner,event_owner) VALUES($1,$2,$3,'running',clock_timestamp(),clock_timestamp(),COALESCE((SELECT owner_id FROM futures_stream_receivers WHERE stream_key=$4),''),COALESCE((SELECT owner_id FROM futures_stream_receivers WHERE stream_key=$5),'')) ON CONFLICT(route_key) DO UPDATE SET owner_id=excluded.owner_id,binding_json=excluded.binding_json,state='running',reply_checked_at=excluded.reply_checked_at,event_checked_at=excluded.event_checked_at,reply_owner=excluded.reply_owner,event_owner=excluded.event_owner`, key, strings.Repeat("a", 64), captureExecutionBinding(scope, target), prefix+"reply", prefix+"event")
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCaptureHealthDoesNotAuthorizeAnotherSession(t *testing.T) {
+	db, s, ctx := assessmentDB(t)
+	scope, target := manualScopeFixture(t)
+	seedServiceCapture(t, s, scope, target)
+	if _, _, err := readCaptureHealth(ctx, db, scope, target); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*TestQueryTarget){
+		func(v *TestQueryTarget) { v.CounterSessionID = "new-session" },
+		func(v *TestQueryTarget) { v.ConnectionGeneration++ },
+		func(v *TestQueryTarget) { v.TradeDate = "20261203" },
+	} {
+		other := target
+		change(&other)
+		if string(captureBinding(scope, target)) != string(captureBinding(scope, other)) {
+			t.Fatal("transport continuity must remain independent")
+		}
+		v, _, err := readCaptureHealth(ctx, db, scope, other)
+		if err == nil || v.Ready || v.State != "binding_changed" {
+			t.Fatal("old projector authorized new session", v, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE futures_capture_health SET binding_json=$1`, captureBinding(scope, target)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readCaptureHealth(ctx, db, scope, target); err == nil {
+		t.Fatal("legacy health granted execution")
 	}
 }
 

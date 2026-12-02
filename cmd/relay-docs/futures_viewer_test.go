@@ -126,3 +126,74 @@ func TestFuturesViewerPageAndProductionLinkRemainSeparate(t *testing.T) {
 		t.Fatal("isolated asset unavailable")
 	}
 }
+
+func TestFuturesViewerWriteChecksBackendBeforeForwarding(t *testing.T) {
+	for _, mode := range []string{futuresExecutionMode, futuresViewerMode, "production", ""} {
+		t.Run(mode, func(t *testing.T) {
+			var writes, probes atomic.Int32
+			s, _ := viewerFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(futuresViewerHeader, mode)
+				if r.Method == "GET" && r.URL.Path == "/v1/status" {
+					probes.Add(1)
+					return
+				}
+				writes.Add(1)
+				raw, _ := io.ReadAll(r.Body)
+				if r.Method != "POST" || r.URL.Path != "/v1/futures/orders" || string(raw) != `{"original":"1.000"}` || r.Header.Get("Origin") != "http://"+r.Host || r.Header.Get("Cookie") != "" {
+					t.Error("incorrect TEST forwarding")
+				}
+				w.WriteHeader(202)
+			}))
+			s.cfg.Service.FuturesTestTradingEnabled = true
+			h, err := s.futuresViewerHandler()
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest("POST", "http://relay.test/futures-test/v1/futures/orders", strings.NewReader(`{"original":"1.000"}`))
+			r.Header.Set("Origin", "http://relay.test")
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Cookie", "prod=secret")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			want := 0
+			status := 503
+			if mode == futuresExecutionMode {
+				want = 1
+				status = 202
+			}
+			if w.Code != status || writes.Load() != int32(want) || probes.Load() != 1 {
+				t.Fatal(w.Code, writes.Load(), probes.Load())
+			}
+		})
+	}
+}
+
+func TestFuturesViewerWriteRejectsCrossOriginAndNonFutures(t *testing.T) {
+	s, _ := viewerFixture(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unsafe request contacted backend") }))
+	s.cfg.Service.FuturesTestTradingEnabled = true
+	h, err := s.futuresViewerHandler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, origin, content, site string
+		status                      int
+	}{
+		{"/v1/futures/orders", "http://evil.test", "application/json", "", 400},
+		{"/v1/futures/orders", "http://relay.test", "text/plain", "", 400},
+		{"/v1/futures/orders?override=true", "http://relay.test", "application/json", "", 400},
+		{"/v1/futures/cancels", "", "application/json", "cross-site", 400},
+		{"/v1/orders", "http://relay.test", "application/json", "", 405},
+		{"/v1/accounts/600102001/asset/refresh", "http://relay.test", "application/json", "", 405},
+	} {
+		r := httptest.NewRequest("POST", "http://relay.test/futures-test"+tc.path, strings.NewReader(`{}`))
+		r.Header.Set("Origin", tc.origin)
+		r.Header.Set("Content-Type", tc.content)
+		r.Header.Set("Sec-Fetch-Site", tc.site)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatal(tc, w.Code)
+		}
+	}
+}

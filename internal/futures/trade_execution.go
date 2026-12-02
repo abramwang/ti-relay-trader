@@ -40,8 +40,11 @@ func relayExecutionTradeGate(route QueryRoute, target TestQueryTarget, a TestTra
 	}
 	local := now.In(timeutil.Location())
 	if a.MarketPolicy != nil {
+		if a.MarketPolicy.ManualTest && !manualTestRoute(route) {
+			return bad()
+		}
 		end, open := a.MarketPolicy.sessionEnd(local)
-		if !open || local.Format("20060102") != target.TradeDate {
+		if !open || (!a.MarketPolicy.ManualTest && local.Format("20060102") != target.TradeDate) {
 			return bad()
 		}
 		return end, nil

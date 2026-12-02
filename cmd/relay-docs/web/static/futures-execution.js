@@ -33,7 +33,8 @@
   function permission(a, kind, exchange) {
     if (storageError || unavailable || !window.crypto?.getRandomValues || !a || a.route?.env !== "test" || a.connection_error || a.ledger_error || a.local_order_error) return false;
     const p = marketPermission(a, exchange);
-    return Boolean(p && Date.parse(p.valid_until) > Date.now() && p[kind + "_enabled"] === true && (kind !== "submit" || a.execution.price_source === "meridian_futures_snapshot.v1"));
+    const priceAllowed = a.execution?.price_source === "meridian_futures_snapshot.v1" || p?.manual_test === true && a.execution?.price_source === "manual_test_limit.v1";
+    return Boolean(p && Date.parse(p.valid_until) > Date.now() && p[kind + "_enabled"] === true && (kind !== "submit" || priceAllowed));
   }
   function allowedIntent(a, intent, exchange) {
     const p = marketPermission(a, exchange);
@@ -50,7 +51,7 @@
     const exchange = intent?.security_id?.split(".")[1];
     const valid = intent && intent.account_id === selected && /^\d{8}$/.test(intent.trade_date) && intent.trade_date === a?.execution?.trade_date && /^[A-Z][A-Z0-9]{0,79}\.[A-Z][A-Z0-9]{0,7}$/.test(intent.security_id) && allowedIntent(a,intent,exchange) && /^\d+(?:\.\d+)?$/.test(intent.price) && /[1-9]/.test(intent.price);
     const enabled = !busy && records.length < 100 && permission(a,"submit",exchange) && valid && !unresolved(a);
-    const reason = storageError || (unresolved(a) ? "上一笔报单待核对" : !permission(a,"submit",exchange) ? "TEST 报单权限关闭或状态已过期" : !valid ? "超出账户市场配置或开平能力" : busy ? "请求处理中" : records.length >= 100 ? "请求记录已满 · 待核对" : "TEST · Meridian 定价");
+    const reason = storageError || (unresolved(a) ? "上一笔报单待核对" : !permission(a,"submit",exchange) ? "TEST 报单权限关闭或状态已过期" : !valid ? "超出账户市场配置或开平能力" : busy ? "请求处理中" : records.length >= 100 ? "请求记录已满 · 待核对" : a.execution.price_source === "manual_test_limit.v1" ? "TEST · 人工限价 · 柜台受理" : "TEST · Meridian 定价");
     return {enabled,reason};
   }
   function canCancel(row) {
@@ -132,6 +133,10 @@
   }
   window.RelayFuturesExecution = {
     sync,submit,cancel,canCancel,
+    manualTradeDate(security) {
+      const a=account(), p=marketPermission(a,security?.split(".")[1]);
+      return a?.route?.env === "test" && p?.manual_test === true && a.execution.price_source === "manual_test_limit.v1" ? a.execution.trade_date : "";
+    },
     offsets(exchange) {
       const a=account(), p=marketPermission(a,exchange);
       if (!Array.isArray(a?.execution?.markets)) return null;

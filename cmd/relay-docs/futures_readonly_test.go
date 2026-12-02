@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/jackc/pgx/v5"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ti-relay-trader/internal/api"
 	relayconfig "ti-relay-trader/internal/config"
@@ -115,5 +117,58 @@ func TestStandaloneFuturesRemainsTestOnlyAndOptional(t *testing.T) {
 				t.Fatal("non-TEST or unconfigured viewer opened dependencies", err)
 			}
 		})
+	}
+}
+
+func TestStandaloneExecutionUsesOnlyExplicitWritableTestDatabase(t *testing.T) {
+	dsn := os.Getenv("RELAY_FUTURES_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("explicit disposable TEST PostgreSQL required")
+	}
+	pg, err := pgx.ParseConfig(dsn)
+	if err != nil || !strings.HasSuffix(pg.Database, "_test") {
+		t.Fatal("TEST database required")
+	}
+	cfg := readonlyTerminalConfig(t, true)
+	cfg.Redis.Env = "test"
+	cfg.FuturesTerminal.ExecutionEnabled = true
+	cfg.FuturesTerminal.Database.ExpectedName = pg.Database
+	cfg.FuturesTerminal.Database.DSN = dsn
+	raw, err := os.ReadFile(cfg.FuturesTerminal.ManifestFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m futures.TerminalManifest
+	json.Unmarshal(raw, &m)
+	p := m.Accounts[0].Execution
+	p.AuthorizationExpiresAt = time.Now().Add(time.Hour).Format(time.RFC3339)
+	p.CommandGroup = "fixture-group"
+	p.Markets = []futures.MarketExecutionPolicy{{Exchange: "DCE", MaxOrderQty: 10, CloseModel: "none", DaySessions: []futures.DaySession{{Start: "09:00", End: "15:00"}}}}
+	raw, _ = json.Marshal(m)
+	if err := os.WriteFile(cfg.FuturesTerminal.ManifestFile, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	deps, cleanup, err := buildStandaloneFuturesDependencies(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	if deps.FuturesOrders == nil || deps.FuturesTerminal == nil || deps.Orders != nil || deps.Jobs != nil || deps.Accounts != nil || deps.Operations != nil || deps.WorkerPing != nil {
+		t.Fatal("incorrect standalone dependencies")
+	}
+	for _, change := range []func(*relayconfig.Config){
+		func(c *relayconfig.Config) { c.Service.Environment = relayconfig.EnvironmentProduction },
+		func(c *relayconfig.Config) { c.FuturesTerminal.Database.ExpectedName = "different_test" },
+		func(c *relayconfig.Config) {
+			c.FuturesTerminal.Database.DSN = dsn + " default_transaction_read_only=on"
+		},
+	} {
+		bad := cfg
+		change(&bad)
+		deps, cleanup, err := buildStandaloneFuturesDependencies(bad)
+		cleanup()
+		if err == nil || deps.FuturesOrders != nil {
+			t.Fatal("unsafe configuration accepted")
+		}
 	}
 }

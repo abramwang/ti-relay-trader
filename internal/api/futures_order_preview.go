@@ -63,7 +63,22 @@ func (s *Server) handleFuturesOrderPreview(w http.ResponseWriter, r *http.Reques
 		httpx.WriteError(w, r, http.StatusNotFound, httpx.CodeNotFound, "futures account not found", nil)
 		return
 	}
-	quote, stage := s.prepareFuturesPrice(ctx, intent.SecurityID, intent.TradeDate)
+	var quote futuresPricePreview
+	var stage string
+	manual, manualOK := s.futuresOrders.(interface {
+		ManualOrderPrice(string, string) bool
+		PrepareOrderPrice(context.Context, futures.OrderPreviewRequest) (futures.MeridianPricePreparation, error)
+	})
+	if s.cfg.FuturesTerminal.ExecutionEnabled && manualOK && manual.ManualOrderPrice(intent.AccountID, intent.SecurityID) {
+		prepared, err := manual.PrepareOrderPrice(ctx, intent)
+		if err != nil {
+			stage = "manual_catalog_validation"
+		} else {
+			quote = futuresPricePreview{Mode: "price_preview_only", Preparation: prepared, CatalogBodySHA256: prepared.BodySHA256}
+		}
+	} else {
+		quote, stage = s.prepareFuturesPrice(ctx, intent.SecurityID, intent.TradeDate)
+	}
 	if stage != "" {
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "futures price preview unavailable", map[string]string{"stage": stage})
 		return

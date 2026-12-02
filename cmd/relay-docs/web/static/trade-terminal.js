@@ -1462,7 +1462,7 @@
     els.environmentBadge.classList.toggle("production", normalized === "production");
     els.environmentBadge.classList.toggle("test", normalized === "test");
     els.environmentBadge.textContent = normalized === "production" ? "生产环境" : normalized === "test" ? "测试环境" : "环境检查中";
-    if (futuresOnly && normalized === "test") els.environmentBadge.textContent = "期货 TEST · 只读";
+    if (futuresOnly && normalized === "test") els.environmentBadge.textContent = document.body.dataset.futuresTestTrading === "true" ? "期货 TEST" : "期货 TEST · 只读";
     els.environmentBadge.title = normalized === "production"
       ? "当前服务连接生产环境"
       : normalized === "test" ? "当前服务连接测试环境" : "尚未确认服务环境";
@@ -7526,7 +7526,7 @@
     return {
       account_id: byID("futuresAccount").value,
       security_id: securityID,
-      trade_date: snapshot && snapshot.security_id === securityID ? String(snapshot.trading_day || "") : "",
+      trade_date: window.RelayFuturesExecution?.manualTradeDate?.(securityID) || (snapshot && snapshot.security_id === securityID ? String(snapshot.trading_day || "") : ""),
       trade_side: state.side,
       offset_type: els.futuresOffset.value,
       hedge_type: "speculation",
@@ -7571,7 +7571,7 @@
       const reasons = {publication_not_connected:"网页期货发送未启用",relay_account_read_only:"Relay账户只读",broker_not_ready:"OC未就绪或心跳过期",price_off_tick:"价格不符合最小价位",outside_account_market_policy:"超出账户市场配置或开平能力"};
       els.futuresOrderPreviewResult.textContent = [
         `${intent.security_id} · ${intent.price} × ${intent.qty}手`,
-        `Meridian · 最小价位 ${result.quote.preparation.market.price_tick} · ${result.price_valid ? "价格档位通过" : "价格档位未通过"}`,
+        `${result.quote.preparation.market.price_source === "manual_test_limit.v1" ? "人工限价" : "Meridian"} · 最小价位 ${result.quote.preparation.market.price_tick} · ${result.price_valid ? "价格档位通过" : "价格档位未通过"}`,
         `Relay权限：${result.account_permission_enabled ? "已配置" : "未开放"} · OC接单：${result.broker_accepting_submit ? "就绪" : "未就绪"}`,
         result.blockers.map(code => reasons[code] || code).join("；"),
         "未发送订单"

@@ -45,6 +45,7 @@ func (a TestTradeApproval) relayExecution() bool {
 
 type TestTradeMarket struct {
 	MeridianSnapshot      []byte                    `json:"meridian_snapshot,omitempty"`
+	ManualCatalog         []byte                    `json:"manual_catalog,omitempty"`
 	NativeFacts           *TestNativeFactsReference `json:"native_facts,omitempty"`
 	PriceSource           string                    `json:"price_source,omitempty"`
 	SecurityID            string                    `json:"security_id"`
@@ -57,8 +58,8 @@ type TestTradeMarket struct {
 	Stale                 bool                      `json:"stale"`
 	PriceTick             Price                     `json:"price_tick"`
 	BestBid               Price                     `json:"best_bid,omitempty"`
-	LowerLimit            Price                     `json:"lower_limit"`
-	UpperLimit            Price                     `json:"upper_limit"`
+	LowerLimit            Price                     `json:"lower_limit,omitempty"`
+	UpperLimit            Price                     `json:"upper_limit,omitempty"`
 }
 
 func DecodeTestTradeApproval(raw []byte) (TestTradeApproval, error) {
@@ -74,9 +75,12 @@ func DecodeTestTradeApproval(raw []byte) (TestTradeApproval, error) {
 		return a, err
 	}
 	if !literal(fields["market"], "null") {
-		market, err := shape(fields["market"], []string{"security_id", "source_instrument_id", "exchange_id", "trade_date", "observed_at", "publication_snapshot_id", "logical_table_checksum", "stale", "price_tick", "lower_limit", "upper_limit"}, []string{"price_source", "best_bid", "native_facts", "meridian_snapshot"})
+		market, err := shape(fields["market"], []string{"security_id", "source_instrument_id", "exchange_id", "trade_date", "observed_at", "publication_snapshot_id", "logical_table_checksum", "stale", "price_tick"}, []string{"lower_limit", "upper_limit", "price_source", "best_bid", "native_facts", "meridian_snapshot", "manual_catalog"})
 		if err != nil {
 			return a, err
+		}
+		if textField(market, "price_source") != manualTestPriceSource && (market["lower_limit"] == nil || market["upper_limit"] == nil) {
+			return a, ErrStreamIdentity
 		}
 		if !literal(market["stale"], "true") && !literal(market["stale"], "false") {
 			return a, ErrStreamIdentity
@@ -118,11 +122,18 @@ func DecodeTestTradeApproval(raw []byte) (TestTradeApproval, error) {
 		}
 	}
 	if policy, present := fields["market_policy"]; present {
-		if _, err := shape(policy, []string{"exchange", "max_order_qty", "close_model", "day_sessions"}, nil); err != nil || !a.relayExecution() || a.CFFEX != nil || a.MarketPolicy.validate() != nil {
+		if _, err := shape(policy, []string{"exchange", "max_order_qty", "close_model", "day_sessions"}, []string{"manual_test"}); err != nil || !a.relayExecution() || a.CFFEX != nil || a.MarketPolicy.validate() != nil {
 			return a, ErrStreamIdentity
 		}
 	}
 	if a.Market != nil {
+		if a.Market.PriceSource == manualTestPriceSource {
+			if !a.relayExecution() || a.MarketPolicy == nil || !a.MarketPolicy.ManualTest || verifyManualTestMarket(*a.Market) != nil {
+				return a, ErrStreamIdentity
+			}
+		} else if a.Market.ManualCatalog != nil {
+			return a, ErrStreamIdentity
+		}
 		if a.Market.PriceSource == meridianPriceSource {
 			if !a.relayExecution() || verifyMeridianMarket(*a.Market) != nil {
 				return a, ErrStreamIdentity
@@ -165,6 +176,9 @@ func validateTestTrade(c CommandRegistration, target TestQueryTarget, a TestTrad
 		if !validTestCommandScope(c.Scope) {
 			return ErrStreamIdentity
 		}
+		if a.MarketPolicy.ManualTest && !manualTestRoute(c.Scope.Route) {
+			return ErrStreamIdentity
+		}
 	} else if a.PermissionProfile != "" && !legacyAssessmentAccount(c.Scope) {
 		return ErrStreamIdentity
 	}
@@ -185,7 +199,11 @@ func validateTestTrade(c CommandRegistration, target TestQueryTarget, a TestTrad
 		return ErrStreamIdentity
 	}
 	if a.MarketPolicy != nil {
-		if !a.relayExecution() || !a.MarketPolicy.allows(o.Exchange, o.OffsetType, o.TradeSide, o.HedgeType, o.OrderQty) || m.PriceSource != meridianPriceSource {
+		priceSource := meridianPriceSource
+		if a.MarketPolicy.ManualTest {
+			priceSource = manualTestPriceSource
+		}
+		if !a.relayExecution() || !a.MarketPolicy.allows(o.Exchange, o.OffsetType, o.TradeSide, o.HedgeType, o.OrderQty) || m.PriceSource != priceSource {
 			return ErrStreamIdentity
 		}
 	} else if o.Exchange == "CFFEX" {
@@ -198,6 +216,12 @@ func validateTestTrade(c CommandRegistration, target TestQueryTarget, a TestTrad
 	b := c.Evidence.Mappings[o.GatewayOrderID]
 	if b.SecurityID != m.SecurityID || b.SourceInstrumentID != m.SourceInstrumentID || b.ExchangeID != m.ExchangeID || b.PublicationSnapshotID != m.PublicationSnapshotID || b.LogicalTableChecksum != m.LogicalTableChecksum {
 		return ErrStreamIdentity
+	}
+	if m.PriceSource == manualTestPriceSource {
+		if !manualTestRoute(c.Scope.Route) || a.MarketPolicy == nil || !a.MarketPolicy.ManualTest || verifyManualTestMarket(*m) != nil {
+			return ErrStreamIdentity
+		}
+		return validatePriceTick(o.LimitPrice, m.PriceTick)
 	}
 	nativeLower := m.PriceSource == "oc_test_native_lower_limit.v1"
 	nativeFacts := m.PriceSource == nativeFactsPriceSource

@@ -30,7 +30,7 @@ func (s *Server) handleFuturesTerminal(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		accounts = s.futuresTerminal.Snapshot(ctx)
 	}
-	var submit, cancelEnabled bool
+	var submit, cancelEnabled, marketEnabled bool
 	policy, supportsPolicy := s.futuresOrders.(futuresTerminalExecution)
 	for i := range accounts {
 		accounts[i].TradingEnabled, accounts[i].CancelEnabled, accounts[i].Execution = false, false, nil
@@ -39,10 +39,13 @@ func (s *Server) handleFuturesTerminal(w http.ResponseWriter, r *http.Request) {
 			accounts[i].Execution = &view
 			accounts[i].TradingEnabled, accounts[i].CancelEnabled = view.SubmitEnabled, view.CancelEnabled
 			submit, cancelEnabled = submit || view.SubmitEnabled, cancelEnabled || view.CancelEnabled
+			for _, m := range view.Markets {
+				marketEnabled = marketEnabled || m.SubmitEnabled || m.CancelEnabled
+			}
 		}
 	}
 	mode := "query_observation_only"
-	if submit || cancelEnabled {
+	if submit || cancelEnabled || marketEnabled {
 		mode = "test_execution"
 	}
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{"accounts": accounts, "mode": mode, "trading_enabled": submit, "cancel_enabled": cancelEnabled})

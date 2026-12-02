@@ -20,6 +20,37 @@ type previewAccountReader struct {
 	calls    int
 }
 
+type manualPreviewStub struct {
+	futuresExecutionStub
+	calls int
+}
+
+func (s *manualPreviewStub) ManualOrderPrice(account, security string) bool {
+	return account == "600102001" && security == "C2703.DCE"
+}
+func (s *manualPreviewStub) PrepareOrderPrice(_ context.Context, o futures.OrderPreviewRequest) (futures.MeridianPricePreparation, error) {
+	s.calls++
+	return futures.MeridianPricePreparation{Market: futures.TestTradeMarket{PriceSource: "manual_test_limit.v1", PriceTick: "1", TradeDate: o.TradeDate}, ValidUntil: time.Now().Add(5 * time.Second)}, nil
+}
+func TestManualPreviewDoesNotRequestQuoteOrPublish(t *testing.T) {
+	cfg := config.Default()
+	cfg.Service.Environment = config.EnvironmentTest
+	cfg.FuturesTerminal.ExecutionEnabled = true
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("manual preview requested quote") }))
+	defer upstream.Close()
+	cfg.Market.BaseURL = upstream.URL
+	a := futures.TerminalAccount{AccountID: "600102001", Route: futures.QueryRoute{Env: "test", BrokerID: "ctp_1022", GatewayID: "600102001", AccountID: "600102001"}}
+	s := &manualPreviewStub{}
+	h := NewWithDependencies(cfg, nil, Dependencies{FuturesOrders: s, FuturesTerminal: &previewAccountReader{accounts: []futures.TerminalAccount{a}}})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/futures/orders/preview", strings.NewReader(`{"account_id":"600102001","security_id":"C2703.DCE","trade_date":"20261202","trade_side":"B","offset_type":"O","hedge_type":"speculation","qty":2,"price":"1.000"}`)))
+	var v struct{ Data futuresOrderPreview }
+	json.Unmarshal(w.Body.Bytes(), &v)
+	if w.Code != 200 || s.calls != 1 || s.submits != 0 || v.Data.CommandPublished || !v.Data.PriceValid || v.Data.Quote.Preparation.Market.PriceSource != "manual_test_limit.v1" {
+		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
 func (s *previewAccountReader) Snapshot(context.Context) []futures.TerminalAccount {
 	panic("preview must not load historical ledgers")
 }

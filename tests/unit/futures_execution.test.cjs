@@ -36,6 +36,26 @@ function response(url,opts) {
 function record(p) { return JSON.parse([...p.storage.values()][0])[0]; }
 function row(p) { return {account_id:p.a.account_id,trade_date:"20261119",counter_session_id:"new",gateway_order_id:"relay-web-order-original",symbol:"rb2701",exchange:"SHFE",gateway_status:"working",leaves_qty:1}; }
 
+test("manual TEST price needs explicit market policy and uses counter trading day",async()=>{
+  const p=fixture();
+  p.a.execution.price_source="manual_test_limit.v1";
+  const policy={exchange:"DCE",max_order_qty:10,close_model:"combined",submit_enabled:true,cancel_enabled:true,valid_until:p.a.execution.valid_until};
+  p.a.execution.markets=[policy];p.intent.security_id="C2703.DCE";p.intent.price="1.000";p.intent.qty=2;
+  assert.equal(p.engine.sync(p.intent).enabled,false);
+  assert.equal(p.engine.manualTradeDate(p.intent.security_id),"");
+  policy.manual_test=true;
+  assert.equal(p.engine.manualTradeDate(p.intent.security_id),p.a.execution.trade_date);
+  assert.equal(p.engine.manualTradeDate("RB2701.SHFE"),"");
+  assert.equal(p.engine.sync(p.intent).enabled,true);
+  assert.match(p.engine.sync(p.intent).reason,/人工限价/);
+  p.a.route.env="prod";assert.equal(p.engine.sync(p.intent).enabled,false);
+  assert.equal(p.engine.manualTradeDate(p.intent.security_id),"");
+  p.a.route.env="test";
+  await p.engine.submit(p.intent);assert.equal(p.calls.length,1);
+  assert.equal(record(p).body.order.price,"1.000");
+  assert.equal(record(p).body.order.qty,2);
+});
+
 test("configured markets select their own permission, quantity and close model",async()=>{
   for (const [exchange,symbol] of [["DCE","L2612F"],["CZCE","TA701"],["INE","SC2701"],["GFEX","SI2701"]]) {
     const p=fixture();

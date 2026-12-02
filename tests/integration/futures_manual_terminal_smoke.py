@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Opt-in TEST portal preview. All broker-changing browser requests are blocked."""
+import argparse
+import json
+from pathlib import Path
+from urllib.parse import urlparse
+
+from playwright.sync_api import sync_playwright
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base-url", required=True)
+    parser.add_argument("--account", required=True)
+    parser.add_argument("--security", required=True)
+    parser.add_argument("--price", required=True)
+    parser.add_argument("--qty", type=int, default=2)
+    parser.add_argument("--output", required=True)
+    args = parser.parse_args()
+    base = args.base_url.rstrip("/")
+    origin = urlparse(base)
+    assert origin.scheme in ("http", "https") and origin.hostname
+    assert not origin.username and not origin.password and not origin.query and origin.path in ("", "/")
+    symbol, exchange = args.security.split(".")
+    assert args.account.isdigit() and args.qty > 0
+    out = Path(args.output)
+    out.mkdir(parents=True, exist_ok=False)
+    errors, blocked, previews, checks = [], [], [], []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        for width, height in [(1440, 1000), (390, 844)]:
+            page = browser.new_page(viewport={"width": width, "height": height})
+            page.on("pageerror", lambda error: errors.append(str(error)))
+
+            def guard(route):
+                request = route.request
+                url = urlparse(request.url)
+                preview = request.method == "POST" and url.path == "/futures-test/v1/futures/orders/preview" and not url.query
+                if url.netloc != origin.netloc or url.path.startswith("/v1/") or request.method not in ("GET", "HEAD") and not preview:
+                    blocked.append(request.method + " " + url.path)
+                    route.abort()
+                    return
+                if preview:
+                    intention = request.post_data_json
+                    assert intention["account_id"] == args.account
+                    assert intention["security_id"] == args.security
+                    assert intention["price"] == args.price and intention["qty"] == args.qty
+                    previews.append(intention)
+                route.continue_()
+
+            page.route("**/*", guard)
+            page.goto(base + "/futures-test/", wait_until="domcontentloaded")
+            assert page.locator("body").get_attribute("data-futures-test-trading") == "true"
+            page.locator(f"#futuresAccount option[value='{args.account}']").wait_for(state="attached")
+            page.locator("#marketSelector").select_option(exchange)
+            page.locator("#symbolInput").fill(symbol)
+            page.wait_for_timeout(1500)
+            page.locator("#priceInput").fill(args.price)
+            page.locator("#qtyInput").fill(str(args.qty))
+            page.wait_for_function("!document.getElementById('futuresOrderPreviewButton').disabled")
+            page.locator("#futuresOrderPreviewButton").click()
+            page.wait_for_function("document.getElementById('futuresOrderPreviewResult').textContent.includes('\u4eba\u5de5\u9650\u4ef7')")
+            # Observe eligibility, never click the submit or cancel control.
+            page.wait_for_function("!document.getElementById('submitOrderButton').disabled")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2")
+            checks.append({"viewport": [width, height], "preview": page.locator("#futuresOrderPreviewResult").inner_text(), "permission": page.locator("#futuresExecutionPermission").inner_text()})
+            page.screenshot(path=str(out / f"test-{width}.png"), full_page=True)
+            page.close()
+        browser.close()
+    assert not blocked and not errors and len(previews) == 2, (blocked, errors, previews)
+    report = {"checks": checks, "preview_requests": previews, "blocked_requests": blocked, "errors": errors, "broker_commands_sent": 0}
+    (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report))
+
+
+if __name__ == "__main__":
+    main()

@@ -400,8 +400,8 @@ func runDocsPortal(absRoot string, cfg relayconfig.Config, flagAddr string, addr
 		"order_service_enabled", apiDeps.Orders != nil,
 	)
 	var handler http.Handler = mux
-	if cfg.Service.Environment == relayconfig.EnvironmentTest && cfg.Database.DSN == "" && apiDeps.FuturesTerminal != nil && apiDeps.FuturesOrders == nil {
-		handler = readonlyViewerMarker(handler)
+	if cfg.Service.Environment == relayconfig.EnvironmentTest && cfg.Database.DSN == "" && apiDeps.FuturesTerminal != nil {
+		handler = futuresViewerMarker(handler, cfg.FuturesTerminal.ExecutionEnabled && apiDeps.FuturesOrders != nil)
 	}
 	return http.ListenAndServe(listenAddr, httpx.RequestLogger(logger)(handler))
 }
@@ -438,7 +438,7 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 	cleanup := func() {}
 	if strings.TrimSpace(cfg.Database.DSN) == "" {
 		logger.Warn("relay_api_order_service_unavailable", "reason", "database.dsn is required")
-		deps, closeTerminal, err := buildReadonlyFuturesDependencies(cfg)
+		deps, closeTerminal, err := buildStandaloneFuturesDependencies(cfg)
 		return deps, nil, closeTerminal, err
 	}
 
@@ -1153,6 +1153,9 @@ func (s *portalServer) handleTradeTerminal(w http.ResponseWriter, r *http.Reques
 	}
 	if s.cfg.Service.FuturesTestViewerURL != "" {
 		templateData["FuturesViewerEnabled"] = "true"
+	}
+	if s.cfg.Service.FuturesTestTradingEnabled {
+		templateData["FuturesTrading"] = "true"
 	}
 	if serviceEnvironment == string(relayconfig.EnvironmentProduction) {
 		templateData["EnvironmentClass"] = "production"

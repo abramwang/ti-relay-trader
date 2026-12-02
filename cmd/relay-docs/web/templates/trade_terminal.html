@@ -3,19 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{if .FuturesOnly}}Relay Futures - TEST 只读{{else}}Relay Trader - 交易终端{{end}}</title>
+  <title>{{if .FuturesOnly}}Relay Futures - TEST{{if not .FuturesTrading}} 只读{{end}}{{else}}Relay Trader - 交易终端{{end}}</title>
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261202-1">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261202-1">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
-<body data-terminal-prefix="{{.TerminalPrefix}}">
+<body data-terminal-prefix="{{.TerminalPrefix}}" data-futures-test-trading="{{.FuturesTrading}}">
   <div class="terminal-shell view-trade" id="terminalShell">
     <header class="terminal-topbar">
       <a class="terminal-brand" href="/" aria-label="Relay Trader 总览">
         <span class="brand-mark">RT</span>
         <span class="brand-product">
           <strong>{{if .FuturesOnly}}Relay Futures{{else}}Relay Trader{{end}}</strong>
-          <small>{{if .FuturesOnly}}TEST · 只读{{else}}:9092{{end}}</small>
+          <small>{{if .FuturesOnly}}TEST{{if not .FuturesTrading}} · 只读{{end}}{{else}}:9092{{end}}</small>
         </span>
       </a>
       <nav class="terminal-global-nav" aria-label="全局导航">
@@ -44,7 +44,7 @@
         <span class="status-pill" id="dbStatus"><i></i>DB: pending</span>
       </div>
       <div class="account-tabs" id="accountTabs"></div>
-      {{if .FuturesViewerEnabled}}<a href="/futures-test/" id="isolatedFuturesLink" class="futures-account-entry">期货 TEST · 只读</a>{{end}}
+      {{if .FuturesViewerEnabled}}<a href="/futures-test/" id="isolatedFuturesLink" class="futures-account-entry">期货 TEST{{if not .FuturesTrading}} · 只读{{end}}</a>{{end}}
       {{if .FuturesOnly}}<a href="/trade" id="securitiesReturnLink" class="futures-account-entry">证券生产</a>{{end}}
       <button type="button" id="futuresAccountEntry" class="futures-account-entry" hidden>期货账户 · 只读</button>
       <div class="clock-block">
