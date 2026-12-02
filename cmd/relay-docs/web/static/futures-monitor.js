@@ -25,7 +25,13 @@
       const samples=[];
       if(d)samples.push({label:`断开连接 · 原因 ${d.reason_code}`,generation:d.connection_generation,at:d.observed_at,kind:"disconnected"});
       if(l)samples.push({label:this.nativeReconnected(h)?"重连成功 · 登录回调确认":"连接成功 · 登录回调确认",generation:l.connection_generation,at:l.observed_at,kind:"login"});
-      samples.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+      samples.sort((a,b)=>{
+        const time=Date.parse(a.at)-Date.parse(b.at);
+        if(time || !integer(a.generation) || !integer(b.generation))return time;
+        // Callback timestamps have millisecond precision. A higher generation
+        // follows the old disconnect; within one generation login comes first.
+        return a.generation-b.generation || (a.kind==="login"?-1:1);
+      });
       for(const e of samples) {
         const at=Date.parse(e.at), id=JSON.stringify([h.counter_session_id,e.kind,e.generation,e.at]);
         if(!Number.isFinite(at) || at>Date.parse(h.produced_at) || this.nativeIDs.has(id))continue;
@@ -37,7 +43,7 @@
     nativeReconnected(h) {
       const c=h?.connection_observation, d=c?.last_front_disconnected, l=c?.last_login_success;
       return Boolean(d && l && integer(d.connection_generation) && d.connection_generation>0 &&
-        l.connection_generation>d.connection_generation && Date.parse(l.observed_at)>Date.parse(d.observed_at));
+        l.connection_generation>d.connection_generation && Date.parse(l.observed_at)>=Date.parse(d.observed_at));
     }
     observe(a,error,now=Date.now()) {
       const h=a?.heartbeat, at=Date.parse(h?.produced_at), age=now-at;

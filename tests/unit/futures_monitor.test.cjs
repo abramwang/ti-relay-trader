@@ -59,3 +59,35 @@ test("native disconnect and login slots supply original time/reason without dupl
   assert.match(fresh.observe(a,"",now).label,/重连成功 · 登录回调确认/);
   assert.match(fresh.observe(a,"",now+31000).label,/状态未知/);
 });
+test("equal millisecond native callbacks use generation for reconnect and history ordering",()=>{
+  const at=new Date(now).toISOString();
+  const a=account({trade_date:"20261202",connection_generation:3,connection_observation:{
+    last_front_disconnected:{reason_code:4097,observed_at:at,connection_generation:1},
+    last_login_success:{observed_at:at,connection_generation:3,sdk_request_id:17,trade_date:"20261202"}
+  }});
+  const o=new ConnectionObserver();
+  assert.match(o.observe(a,"",now).label,/重连成功 · 登录回调确认/);
+  assert.match(o.events[0].label,/重连成功/);
+  assert.match(o.events[1].label,/断开连接/);
+  o.observe(a,"",now);assert.equal(o.events.length,2);
+  a.heartbeat.broker_ready=false;
+  assert.doesNotMatch(o.observe(a,"",now).label,/连接成功/);
+
+  a.heartbeat.connection_generation=1;
+  a.heartbeat.connection_observation.last_login_success.connection_generation=1;
+  const fresh=new ConnectionObserver();
+  assert.match(fresh.observe(a,"",now).label,/断开连接/);
+  assert.match(fresh.events[0].label,/断开连接/);
+  assert.match(fresh.events[1].label,/^连接成功/);
+});
+test("unknown disconnect generation or reversed source time cannot prove a native reconnect",()=>{
+  for(const [generation,delta] of [[null,0],[1,-1]]){
+    const a=account({trade_date:"20261202",connection_generation:3,connection_observation:{
+      last_front_disconnected:{reason_code:-2147483648,observed_at:new Date(now).toISOString(),connection_generation:generation},
+      last_login_success:{observed_at:new Date(now+delta).toISOString(),connection_generation:3,sdk_request_id:17,trade_date:"20261202"}
+    }});
+    const o=new ConnectionObserver();
+    assert.doesNotMatch(o.observe(a,"",now).label,/重连成功/);
+    assert.equal(o.nativeReconnected(a.heartbeat),false);
+  }
+});

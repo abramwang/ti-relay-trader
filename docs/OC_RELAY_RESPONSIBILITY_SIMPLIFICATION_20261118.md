@@ -2,6 +2,42 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 12月2日终端观测实现交付复核
+
+已核验`reference/oc_ctp_terminal_observability_impl_20261202/`的16项摘要及10条独立body与汇总内UTF-8原文。固定实现为`da599a4673d6d8df086b7d3e7d2670b9ce147235`，材料声明仅离线、未部署；14项OC定向CTest日志是交付方结果，Relay没有重新执行OC SDK测试。
+
+**新增两个诊断块可以沿现有协议接收，无需再改字段或新增确认机制。完整正常运行心跳兼容性仍缺一条样本，不把最小编码器夹具当成在线就绪。**
+
+| 核对项 | Relay独立结果 |
+| --- | --- |
+| 10组连接观测和SDK计数 | 全部解析通过；null、有符号断连原因、未知代次及9007199254740991保持准确，不转成0或日统计 |
+| 完整body严格解码 | unknown/blocked两条关闭态通过；其余8条按材料声明省略既有准入字段，完整解码拒绝，不放宽保护来凑通过 |
+| 完整运行结构兼容 | 将各组新增块叠加到现有正常/阻断完整测试心跳，共20组通过，权限不变；这是明确的合成组合，不是OC完整主循环采样 |
+| 终端显示 | 桌面1440x1000、手机390x844各10场景通过；原生成功、断连、重连、重试失败、阻断、新进程及未知计数分开，重复心跳不重复追加记录 |
+| Relay修正 | 毫秒精度下断连与更高代次成功登录同刻，正确显示重连；同代次同刻的连接记录先登录后断连。缺代次或逆序时间不据此证明重连 |
+
+当前SDK计数仍仅为本进程累计，不与跨会话的Relay发布日统计混算；实际调用后的同步拒绝可增加SDK次数，本地拒绝/重复消息不能增加。最近两个连接观测槽不是全量连接日志，未观测到的尾部不补造。
+
+### 接下来的联合执行
+
+1. **OC只补一条完整心跳**：用此固定版本现有主循环离线测试输出正常body，保留全部既有`admission_evidence`，包括`trade_preparation_pending/trade_response_pending`等。无需重做本批样例、登录、报单或重打材料包；当前8条拒绝是夹具完整性限制，不据此认定真实主循环已坏。
+2. **保留既有心跳时效规则并对齐发布调度**：材料仍声明5秒调度，已有约5.2秒现场间隔与Relay5秒报单时效不匹配。OC在既有循环让出调度/适当提前发布，Relay不静默放宽或用自动重发掩盖；不增加业务门禁或协议。
+3. **确认部署窗口后做只读首验**：固定程序部署并核对新session/代次/TradingDay；Relay按实际绑定对齐独立收件器，沿原owner/cursor续收，不借旧ready开放交易。核对真实新增块后再做已约定的人工测试；本轮不授权重启或断网演练。
+4. **真实场景验收**：终端对照真实SDK调用前后累计及关联回执；断连/重连需在另行安排的受控窗口显示原原因、时间及匹配登录成功，不以本轮截图代替。先核对既有未完成订单，不能为凑展示自动撤单、补单或平仓。
+
+只读现场观察：接口返回时间12月3日07:31:12东八区，新会话登录就绪但两个新增块均未提供，TEST收件状态为`binding_changed`、交易关闭。前一次GET曾返回`redis_unavailable`，后一读恢复，不能据此称网络稳定。这是Relay下一窗口需处理的收件绑定，不要求OC为此重启。主站仍production，本轮无服务启停、环境/权限调整、柜台查询、结算或报撤。
+
+Relay代码及回归已完成，**本轮同毫秒展示修正尚未部署**。67项期货JS、Go相关包/全量回归及定向race通过；浏览器使用本地脚本覆盖，全部业务API拦截，写请求0。首次浏览器新增夹具的时钟安装顺序有误，修正测试时钟后通过；不把夹具失败当现场断连。证据在`outputs/recovery/futures-monitor-oc-impl-review-20261203-r4/`，原交付与运行材料不入Git。
+
+```bash
+RELAY_OC_TERMINAL_OBSERVABILITY_DIR="$PWD/reference/oc_ctp_terminal_observability_impl_20261202" \
+  go test ./internal/futures -run TestOCPrivateHeartbeatObservability -count=1 -v
+.venv/bin/python tests/integration/futures_monitor_smoke.py \
+  --base-url http://127.0.0.1:9092 --local-assets \
+  --oc-review-directory reference/oc_ctp_terminal_observability_impl_20261202 \
+  --output outputs/recovery/futures-monitor-oc-new-check
+```
+
 ## 12月2日飞泰终端七项展示与OC最小增量
 
 用户要求测评信息必须直接出现在终端/控制台，不能只写日志，并确认券商没有指定计数阈值。Relay已增加常驻统计/告警/连接区，保持生产站点的独立`/futures-test/`入口，不切主环境。OC本轮材料`reference/oc_ctp_terminal_observability_20261202/`的3项摘要核对通过，材料明确仅候选，当前r30尚未输出新增块。

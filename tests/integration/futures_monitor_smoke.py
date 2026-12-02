@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Synthetic monitoring UI only. Every API intercepted, all writes blocked."""
 import argparse
+import copy
 from datetime import datetime, timezone, timedelta
+import hashlib
 import json
 from pathlib import Path
 from urllib.parse import urlparse
@@ -10,10 +12,64 @@ from playwright.sync_api import sync_playwright
 from futures_query_facts_smoke import account
 
 
+def review_oc_display(page, directory, out, width):
+    """Display-only mapping: the bundle's minimal admission is not live wire acceptance."""
+    bundle = json.loads((directory / "heartbeat-examples.json").read_text())
+    assert bundle["synthetic_only"] and not bundle["real_sdk_calls"] and not bundle["real_redis"]
+    assert not bundle["deployed"] and len(bundle["cases"]) == 10
+    expected = {
+        "unknown": "柜台未就绪", "initial_connecting": "柜台未就绪",
+        "normal": "连接成功 · 登录回调确认", "disconnected": "断开连接 · 原因 4097",
+        "retry_failed": "柜台未就绪", "reconnected": "重连成功 · 登录回调确认",
+        "blocked": "柜台未就绪", "new_process": "柜台未就绪",
+        "disconnect_before_generation": "断开连接 · 原因 -2147483648",
+        "precision_limit": "重连成功 · 登录回调确认",
+    }
+    # Pause the clock installed before application scripts, then let any
+    # in-flight mocked fetch settle before rendering the private display cases.
+    page.clock.pause_at(page.evaluate("Date.now()") + 1000)
+    page.wait_for_load_state("networkidle")
+    results = []
+    for sample in bundle["cases"]:
+        name = sample["name"]
+        assert name in expected
+        raw = (directory / (name + ".body.json")).read_bytes()
+        assert raw == sample["body_utf8"].encode("utf-8")
+        assert hashlib.sha256(raw).hexdigest() == sample["sha256"]
+        body = json.loads(raw)
+        view = account()
+        view.update(route=body["routing"], account_id=body["routing"]["account_id"], connection_state="execution")
+        view["heartbeat"] = copy.deepcopy(body["payload"])
+        view["heartbeat"].update(produced_at=body["produced_at"], counter_session_id=body["counter_session_id"])
+        for key in ("connection_generation", "connection_observation", "sdk_call_counts"):
+            view["heartbeat"][key] = body["adapter_context"][key]
+        page.clock.set_system_time(datetime.fromisoformat(body["produced_at"]))
+        page.evaluate("a => window.RelayFuturesMonitor.update(a)", view)
+        assert page.locator("#futuresMonitorConnection").inner_text() == expected[name], name
+        counts = body["adapter_context"]["sdk_call_counts"]
+        rendered = ["--" if counts[k] is None else str(counts[k]) for k in ("req_order_insert_total", "req_order_action_total")]
+        assert f"报单 {rendered[0]} · 撤单 {rendered[1]}" in page.locator("#futuresSDKCounts").inner_text(), name
+        assert page.locator("#futuresSubmitCount").inner_text() == "--"  # SDK totals are not daily publication counts.
+        before = page.locator("#futuresConnectionHistory li").count()
+        page.evaluate("a => window.RelayFuturesMonitor.update(a)", view)
+        assert page.locator("#futuresConnectionHistory li").count() == before, name
+        if name == "disconnected":
+            history = page.locator("#futuresConnectionHistory li").all_text_contents()
+            assert "断开连接" in history[0], history
+        if name in ("reconnected", "precision_limit", "disconnect_before_generation"):
+            page.locator("#futuresMonitor").scroll_into_view_if_needed()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2")
+            page.locator("#futuresMonitor").screenshot(path=str(out / f"oc-{name}-{width}.png"))
+        results.append({"case": name, "label": expected[name], "sha256": sample["sha256"]})
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--local-assets", action="store_true", help="preview working-tree monitor script without deployment")
+    parser.add_argument("--oc-review-directory", type=Path, help="optional private OC synthetic display examples")
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
     origin = urlparse(base)
@@ -21,11 +77,13 @@ def main():
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=False)
     errors, writes, results = [], [], []
+    local_script = Path(__file__).resolve().parents[2] / "cmd/relay-docs/web/static/futures-monitor.js"
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         for width, height in [(1440, 1000), (390, 844)]:
             context = browser.new_context(viewport={"width": width, "height": height})
             page = context.new_page()
+            page.clock.install()
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.add_init_script("window.EventSource=class extends EventTarget {close(){}}")
             a = account()
@@ -45,6 +103,9 @@ def main():
                     route.abort()
                     return
                 path = url.path.removeprefix("/futures-test")
+                if args.local_assets and path == "/assets/futures-monitor.js":
+                    route.fulfill(content_type="application/javascript", body=local_script.read_text())
+                    return
                 if not path.startswith("/v1/"):
                     route.continue_()
                     return
@@ -106,7 +167,9 @@ def main():
             page.evaluate("window.dispatchEvent(new CustomEvent('relay-futures-refresh'))")
             page.wait_for_function("document.getElementById('futuresSubmitCount').textContent==='--'")
             assert "状态未知" in page.locator("#futuresMonitorConnection").inner_text()
-            results.append({"width": width, "api_reads": state["reads"], "synthetic_only": True})
+            oc_cases = review_oc_display(page, args.oc_review_directory, out, width) if args.oc_review_directory else []
+            results.append({"width": width, "api_reads": state["reads"], "synthetic_only": True,
+                            "local_assets": args.local_assets, "oc_display_cases": oc_cases})
             context.close()
         browser.close()
     assert not errors, errors
