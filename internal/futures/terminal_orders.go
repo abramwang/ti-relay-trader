@@ -11,12 +11,25 @@ import (
 
 // Local event observations do not certify the incomplete full-account query.
 func (r *TerminalReader) localOrders(ctx context.Context, a TerminalAccountConfig) ([]OrderRow, error) {
+	view, err := r.localEventRows(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	return view.orders, nil
+}
+
+type terminalLocalEvents struct {
+	orders []OrderRow
+	fills  []FillRow
+}
+
+func (r *TerminalReader) localEventRows(ctx context.Context, a TerminalAccountConfig) (*terminalLocalEvents, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT i.body,i.body_sha256,c.body,c.body_sha256,c.scope_json,p.target_json,s.config_json FROM futures_stream_inbox i JOIN futures_stream_receivers s USING(stream_key) JOIN futures_commands c ON convert_from(c.body,'UTF8')::jsonb->>'message_id'=convert_from(i.body,'UTF8')::jsonb->>'origin_message_id' JOIN futures_test_trade_publications p USING(command_id) WHERE i.stream_key=$1 AND c.route_key=$2 AND p.action='order.submit' AND p.state='published' AND i.state<>'quarantined' ORDER BY i.receipt_id LIMIT 10001`, strings.TrimSuffix(queryReplyStream(a.Scope.Route), "reply")+"event", string(commandRouteBytes(a.Scope.Route)))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	latest := map[string]OrderRow{}
+	projections := map[string]*tradeProjection{}
 	count := 0
 	for rows.Next() {
 		count++
@@ -51,31 +64,44 @@ func (r *TerminalReader) localOrders(ctx context.Context, a TerminalAccountConfi
 		if err != nil {
 			return nil, err
 		}
-		if event.Order == nil {
-			continue
+		session := ""
+		if event.Order != nil {
+			session = event.Order.CounterSessionID
+		} else {
+			session = event.Fill.CounterSessionID
 		}
-		o := *event.Order
-		if len(c.Orders) != 1 || o.CounterSessionID != binding.Target.CounterSessionID {
+		if len(c.Orders) != 1 || session != binding.Target.CounterSessionID || !c.Orders[0].matches(event, c.SubmitCommand) {
 			return nil, ErrStreamIdentity
 		}
-		original := c.Orders[0]
-		if o.GatewayOrderID != original.GatewayOrderID || o.Symbol != original.Symbol || o.Exchange != original.Exchange || o.TradeSide != original.TradeSide || o.OffsetType != original.OffsetType || o.OrderQty != original.OrderQty || !equalDecimal(string(o.LimitPrice), string(original.LimitPrice)) {
-			return nil, ErrStreamIdentity
+		day := binding.Target.TradeDate
+		p := projections[day]
+		if p == nil {
+			p = newTradeProjection(TradeScope{Route: scope.Route, NativeBrokerID: scope.NativeBrokerID, InvestorID: scope.InvestorID, TradeDate: day})
+			projections[day] = p
 		}
-		key := o.TradeDate + ":" + o.GatewayOrderID
-		old, ok := latest[key]
-		if ok && (old.GatewayStatus == "cancelled" || old.GatewayStatus == "filled" || old.GatewayStatus == "rejected") && o.GatewayStatus != old.GatewayStatus {
-			continue
+		if event.Order != nil {
+			p.order(*event.Order)
+		} else {
+			p.fill(commandDigest(raw), *event.Fill)
 		}
-		latest[key] = o
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	result := make([]OrderRow, 0, len(latest))
-	for _, o := range latest {
-		result = append(result, o)
+	result := &terminalLocalEvents{orders: []OrderRow{}, fills: []FillRow{}}
+	for _, p := range projections {
+		p.reconcile()
+		if len(p.report.Conflicts) != 0 {
+			return nil, ErrLocalProjectionConflict
+		}
+		for _, o := range p.report.Orders {
+			result.orders = append(result.orders, o.Order)
+		}
+		for _, f := range p.report.Executions {
+			result.fills = append(result.fills, f.Fill)
+		}
 	}
-	sort.Slice(result, func(i, j int) bool { return result[i].GatewayOrderID > result[j].GatewayOrderID })
+	sort.Slice(result.orders, func(i, j int) bool { return result.orders[i].GatewayOrderID > result.orders[j].GatewayOrderID })
+	sort.Slice(result.fills, func(i, j int) bool { return result.fills[i].FillID > result.fills[j].FillID })
 	return result, nil
 }

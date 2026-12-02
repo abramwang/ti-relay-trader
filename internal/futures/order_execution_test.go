@@ -123,9 +123,16 @@ func TestOrderServiceDurableReplayAndUnknown(t *testing.T) {
 			if scenario != "published" && err == nil {
 				t.Fatal("missing failed publication result")
 			}
-			want := map[string]string{"published": "published", "unknown": "attempted", "gate_closed": "registered", "atomic_gate": "not_published"}[scenario]
+			want := map[string]string{"published": "published", "unknown": "attempted", "gate_closed": "not_published", "atomic_gate": "not_published"}[scenario]
 			if first.Publication.State != want || first.BrokerStateKnown || first.RetrySafe || first.Publication.BrokerAccepted || first.Order.Price != "3000.000" {
 				t.Fatal(first)
+			}
+			var pending bool
+			if err := db.QueryRowContext(ctx, `SELECT pending FROM futures_command_work WHERE command_id=$1`, first.Publication.CommandID).Scan(&pending); err != nil || pending != (want != "not_published") {
+				t.Fatal("known unpublished command retained as unresolved work", pending, err)
+			}
+			if scenario == "gate_closed" && first.Publication.Reason != "prepublication_gate_closed" {
+				t.Fatal("preflight failure lost its provenance", first)
 			}
 			market.failed.Store(true)
 			beforeMarket, beforeTargets := market.calls.Load(), targets.Load()

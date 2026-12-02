@@ -342,13 +342,7 @@ func (s *CommandStore) publishTestTrade(ctx context.Context, scope CommandScope,
 			if legacy {
 				return ErrStreamIdentity
 			}
-			gateway, day := "", ""
-			if c.Original.Cancel != nil {
-				gateway, day = c.Original.Cancel.GatewayOrderID, c.Original.Cancel.TradeDate
-			} else {
-				gateway, day = c.Original.Orders[0].GatewayOrderID, c.Original.Orders[0].TradeDate
-			}
-			key = string(framed("ctp.test.day-order.v1/", string(commandRouteBytes(scope.Route)), a.AssessmentID, day, gateway))
+			key = serviceTradeAssessmentKey(c, a)
 		}
 		if c.Original.Action == "order.cancel" {
 			if err := verifyAssessmentCancel(ctx, tx, key, c, target, a); err != nil {

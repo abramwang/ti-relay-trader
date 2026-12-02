@@ -71,3 +71,16 @@ test("complete correlated position response displays without manual audit",()=>{
   c.action="account.asset.query";
   assert.equal(c.tableData(q).rows.length,0);
 });
+
+test("local fills refresh independently of failed or historical facts and deduplicate by trading day",()=>{
+  const c=context("fill.list.query"), q={state:"facts_ready",facts:{items:[{observation_id:"not-a-fill"}]}};
+  const fills=[{fill_id:"fill-1",trade_date:"20261202",qty:1,price:"5127",fee:null}];
+  const result=c.orderObservation({local_fills:fills},q);
+  assert.equal(result.local_event_view,true);
+  assert.equal(result.fills.length,1);
+  assert.equal(result.fills[0],fills[0]);
+  assert.equal(q.fills,undefined);
+  const snapshot={state:"response_ready",response_validated:true,response_persisted:true,fills:[fills[0],{...fills[0],trade_date:"20261201"}]};
+  assert.equal(c.orderObservation({local_fills:fills},snapshot).fills.length,2);
+  assert.equal(c.localViewAvailable({local_fills:fills}),true);
+});

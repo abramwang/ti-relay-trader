@@ -111,6 +111,7 @@ def main():
             page.goto(args.base_url + "/trade", wait_until="domcontentloaded")
             page.locator("#futuresAccountEntry").click()
             page.locator('[data-futures-query="order.list.query"]').click()
+            page.locator('[data-query-view="facts"]').click()
             page.wait_for_function("document.querySelector('#futuresFactsCoverage').textContent.includes('原生 23')")
             assert "事实已收齐" in page.locator("#futuresQueryStatus").inner_text()
             assert "历史会话" not in page.locator("#futuresQueryStatus").inner_text()

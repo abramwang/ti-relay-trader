@@ -66,6 +66,7 @@ type TerminalAccount struct {
 	Queries         []TerminalQuery        `json:"queries"`
 	LedgerError     string                 `json:"ledger_error,omitempty"`
 	LocalOrders     []OrderRow             `json:"local_orders"`
+	LocalFills      []FillRow              `json:"local_fills"`
 	LocalOrderError string                 `json:"local_order_error,omitempty"`
 	Execution       *TerminalExecutionView `json:"execution,omitempty"`
 	Capture         *CaptureHealthView     `json:"capture,omitempty"`
@@ -212,11 +213,13 @@ func (r *TerminalReader) snapshot(ctx context.Context, includeQueries bool) []Te
 			item.Queries = queries
 		}
 		ectx, ecancel := context.WithTimeout(ctx, 3*time.Second)
-		item.LocalOrders, err = r.localOrders(ectx, a)
+		local, err := r.localEventRows(ectx, a)
 		ecancel()
 		if err != nil {
 			item.LocalOrders = nil
 			item.LocalOrderError = "local_order_observation_invalid"
+		} else {
+			item.LocalOrders, item.LocalFills = local.orders, local.fills
 		}
 		out = append(out, item)
 	}

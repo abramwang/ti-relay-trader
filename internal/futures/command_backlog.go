@@ -153,7 +153,13 @@ func (p *ReplyProjector) reconcileOneCommand(ctx context.Context, h StreamHandle
 			return false, nil
 		}
 		if state == "not_published" {
-			if reason != "atomic_gate_changed" || entry.Valid {
+			proven := reason == "atomic_gate_changed"
+			if reason == "prepublication_gate_closed" && table == "futures_test_trade_publications" {
+				if err := tx.QueryRowContext(ctx, `SELECT proof_json='{"failure_stage":"prepublication","append_invoked":false}'::jsonb AND target_json->'approval'->>'assessment_id'='relay-order-service-v1' AND target_json->'approval'->>'permission_profile'='relay_test_execution.v1' FROM futures_test_trade_publications WHERE command_id=$1`, id).Scan(&proven); err != nil {
+					return false, err
+				}
+			}
+			if !proven || entry.Valid {
 				return false, ErrStreamIdentity
 			}
 		} else {

@@ -4,6 +4,9 @@
   const panel = document.getElementById("futuresExecutionRecords");
   if (!panel) return;
   let accounts = [], selected = "", unavailable = true, storageError = "", records = [], busy = false;
+  let checking = false;
+  const checkedAt = new Map();
+  const publicationReasons = {prepublication_gate_closed:"发送前就绪校验未通过，未发送柜台",atomic_gate_changed:"发送时状态已变化，未发送柜台",operator_verified_no_publish_attempt:"已核对未发出，未发送柜台"};
   const states = {sending:"发送中", unknown:"结果未知 · 待核对", registered:"已登记 · 尚未确认发送", attempted:"发送结果未知", published:"命令已发出", not_published:"未发出", rejected:"请求被拒绝"};
   const orderStates = {accepted:"柜台已受理",working:"柜台已报",partially_filled:"部分成交",filled:"全部成交",cancelled:"已撤单",rejected:"柜台拒单"};
   const routeKey = a => JSON.stringify(a.route);
@@ -79,7 +82,7 @@
     const returned = r.kind === "submit" ? data.order : data;
     if (!returned || !Object.keys(original).every(k => returned[k] === original[k])) throw new Error("命令意图不匹配 · 待核对");
     if (r.kind === "submit" && !data.gateway_order_id || r.kind === "cancel" && !data.cancel_id) throw new Error("命令身份缺失 · 待核对");
-    r.result = data; r.state = data.publication.state; r.error = "";
+    r.result = data; r.state = data.publication.state; r.error = publicationReasons[data.publication.reason] || data.publication.reason || "";
   }
   async function send(kind, body, a) {
     if (busy || !window.crypto?.getRandomValues) return;
@@ -108,11 +111,11 @@
     await send("cancel", {account_id:a.account_id,gateway_order_id:row.gateway_order_id,trade_date:row.trade_date}, a);
   }
   async function check(r) {
-    if (busy || !activeRecords(account()).includes(r)) return;
-    busy=true; render(); notify();
+    if (busy || checking || !activeRecords(account()).includes(r)) return;
+    checking=true; checkedAt.set(r.body.idempotency_key,Date.now()); render();
     try { accept(r, await api(`/v1/futures/${r.kind === "submit" ? "order" : "cancel"}-command?` + new URLSearchParams({account_id:r.account,idempotency_key:r.body.idempotency_key}))); }
     catch (err) { r.error=err.message + " · 不重发"; }
-    finally { busy=false; save(); render(); notify(); }
+    finally { checking=false; save(); render(); notify(); }
   }
   function render() {
     const a=account();
@@ -122,11 +125,11 @@
       const line=document.createElement("div"); line.className="futures-command-record";
       const label=document.createElement("span");
       const o=observed(r,a);
-      const actual = o ? (r.kind === "cancel" && o.gateway_status !== "cancelled" ? "原单：" : "") + (orderStates[o.gateway_status] || o.gateway_status) : "暂无柜台回报";
+      const actual = o ? (r.kind === "cancel" && o.gateway_status !== "cancelled" ? "原单：" : "") + (orderStates[o.gateway_status] || o.gateway_status) : ["registered","not_published"].includes(r.state)?"未取得柜台受理":"暂无柜台回报";
       const intent=r.kind === "submit" ? r.body.order : r.body;
       label.textContent=`${r.kind === "submit" ? "报单" : "撤单"} · ${intent.security_id || intent.gateway_order_id} · ${states[r.state] || "待核对"} · ${actual}${r.error ? " · "+r.error : ""}`;
       const key=document.createElement("small"); key.textContent=r.body.idempotency_key;
-      const button=document.createElement("button");button.type="button";button.textContent="核对状态";button.disabled=busy;button.addEventListener("click",()=>check(r));
+      const button=document.createElement("button");button.type="button";button.textContent="核对状态";button.disabled=busy||checking;button.addEventListener("click",()=>check(r));
       line.append(label,button,key);panel.append(line);
     }
     if (!panel.childNodes.length) { const p=document.createElement("p");p.textContent="暂无本页报撤记录";panel.append(p); }
@@ -145,5 +148,11 @@
     update(accountsValue,selectedValue,failed) { accounts=accountsValue;selected=selectedValue;unavailable=Boolean(failed);render();notify(); },
   };
   window.setInterval(notify,1000);
+  window.setInterval(()=>{
+    if(document.hidden || unavailable || busy || checking)return;
+    const a=account();
+    const r=activeRecords(a).find(r=>["unknown","registered","attempted","published"].includes(r.state) && !observed(r,a) && Date.now()-(checkedAt.get(r.body.idempotency_key)||0)>3000);
+    if(r)check(r);
+  },1000);
   render();
 })();

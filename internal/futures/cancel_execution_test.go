@@ -64,7 +64,7 @@ func TestCancelServiceDurableReplay(t *testing.T) {
 			f.gateError = scenario == "preflight"
 			f.rejected = scenario == "atomic_gate"
 			result, err := s.Cancel(ctx, r)
-			want := map[string]string{"published": "published", "unknown": "attempted", "preflight": "registered", "atomic_gate": "not_published"}[scenario]
+			want := map[string]string{"published": "published", "unknown": "attempted", "preflight": "not_published", "atomic_gate": "not_published"}[scenario]
 			if (scenario == "published" && err != nil) || (scenario != "published" && err == nil) || result.Publication.State != want || result.BrokerStateKnown || result.RetrySafe {
 				t.Fatal(result, err)
 			}
@@ -295,7 +295,7 @@ func TestCancelServicePublicationRechecksLatest(t *testing.T) {
 		return f, func() {}, nil
 	}
 	result, err := s.Cancel(ctx, r)
-	if err == nil || result.Publication.State != "registered" || f.appends.Load() != 1 {
+	if err == nil || result.Publication.State != "not_published" || f.appends.Load() != 1 {
 		t.Fatal(result, err)
 	}
 	again, err := s.Cancel(ctx, r)

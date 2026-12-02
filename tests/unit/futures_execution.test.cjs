@@ -12,8 +12,8 @@ class Element {
   addEventListener(k,f) { this.events[k]=f; }
 }
 function fixture(overrides={}) {
-  const panel=new Element(), calls=[], storage=new Map();
-  const window={crypto:webcrypto,confirm:()=>true,dispatchEvent(){},setInterval(){}};
+  const panel=new Element(), calls=[], storage=new Map(), intervals=[];
+  const window={crypto:webcrypto,confirm:()=>true,dispatchEvent(){},setInterval(fn){intervals.push(fn);}};
   const ctx={document:{getElementById:()=>panel,createElement:()=>new Element()},window,
     sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
     CustomEvent:class {},URLSearchParams,AbortSignal,Uint8Array,
@@ -25,7 +25,7 @@ function fixture(overrides={}) {
   const intent={account_id:a.account_id,security_id:"RB2701.SHFE",trade_date:"20261119",trade_side:"B",offset_type:"O",hedge_type:"speculation",qty:1,price:"3000.000"};
   const engine=ctx.window.RelayFuturesExecution;
   engine.update([a],a.account_id,false);
-  return {engine,a,intent,calls,panel,storage,ctx};
+  return {engine,a,intent,calls,panel,storage,ctx,intervals};
 }
 function response(url,opts) {
   const body=JSON.parse(opts.body);
@@ -111,6 +111,29 @@ test("explicit status check only GETs original key; 404 cannot unlock resend",as
   await p.panel.childNodes[0].childNodes[1].events.click();
   assert.equal(p.calls.length,2);assert.match(p.calls[1][0],new RegExp("idempotency_key="+key));
   assert.equal(p.calls[1][1].method,undefined);assert.equal(p.engine.sync(p.intent).enabled,false);
+});
+
+test("background status checks never resend and show a durable preflight refusal",async()=>{
+  const p=fixture({fetch:async(u,o)=>{
+    const r=await response(u,o), b=await r.json();
+    b.data.publication={command_id:1,state:"registered",command_published:null};
+    return {...r,json:async()=>b};
+  }});
+  await p.engine.submit(p.intent);
+  const original=record(p), reads=[];
+  p.ctx.fetch=async(url,opts)=>{
+    reads.push([url,opts]);
+    return {ok:true,headers:{get:()=>"application/json"},json:async()=>({ok:true,data:{...original.result,publication:{command_id:1,state:"not_published",command_published:false,reason:"prepublication_gate_closed"}}})};
+  };
+  p.intervals[1]();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads.length,1);assert.equal(reads[0][1].method,undefined);
+  assert.match(reads[0][0],new RegExp(original.body.idempotency_key));
+  assert.equal(record(p).state,"not_published");
+  assert.match(p.panel.childNodes[0].childNodes[0].textContent,/未发送柜台/);
+  assert.equal(p.engine.sync(p.intent).enabled,true);
+  p.intervals[1]();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads.length,1);
 });
 test("cancel is independent of submit and no market request or second cancel is made",async()=>{
   const p=fixture();p.a.execution.submit_enabled=false;p.a.local_orders=[row(p)];

@@ -2,6 +2,19 @@
 
 当前测试覆盖 Go 核心模块、Python SDK、交易日任务、临时 PostgreSQL migration/repository、9092 页面/API 轻量冒烟和关键运维页面 Playwright 交互。
 
+## 期货终端实时回报
+
+`terminal_events_test.go`使用隔离PG覆盖成交先到、重复成交、迟到working不回退filled、同成交身份异经济字段冲突，以及未发布/错会话/错来源拒绝；不访问业务Redis。`TestOrderServiceDurableReplayAndUnknown`区分发送前明确未发出与attempted未知，重复请求只读、不再发送，已知未发出释放本地待处理计数。
+
+```bash
+node --test tests/unit/futures*.test.cjs
+.venv/bin/python tests/integration/futures_live_events_smoke.py \
+  --base-url http://127.0.0.1:9092 \
+  --output outputs/recovery/futures-live-events-new-check
+```
+
+浏览器脚本使用临时TEST页面及已有事实夹具，拦截全部API、禁止任何写请求；验证桌面/手机自动委托终态及成交展示、查询事实分开、原命令GET核对、不重发。结果和截图标记synthetic，不作为柜台验收证据。输出须为新目录。历史事实回归现在显式点击“查询事实”，因为默认优先实时回报。
+
 ## 期货存储故障心跳
 
 11-24原文接续：`ctp_blocked_heartbeat_review_20261124.json`原样保存用户附件，SHA256=`fe973c0030366fe9725d555f529487eb1dda594a5505070f8d4c7242ecfb24f2`。JSON/SQLite两组各3条`published_blocked_heartbeats[].body`，均1515字节；另有2条启动观察。全部是OC测试替身输出，真实SDK/Redis均false，禁止向业务账户流投递。

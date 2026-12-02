@@ -138,6 +138,9 @@ func (s *TestOrderService) Cancel(ctx context.Context, request CancelExecutionRe
 	}
 	result := serviceCancelResult(reg, r.IdempotencyKey)
 	pub, err := s.store.publishTestTrade(ctx, reg.Scope, reg.CommandID, reg.Original.MessageID, target, approval, transport)
+	if pub.CommandID == 0 && errors.Is(err, ErrQueryPublishGate) {
+		pub, err = s.store.recordServicePreflightFailure(ctx, reg, target, approval)
+	}
 	if pub.CommandID > 0 {
 		result.Publication = pub
 	}

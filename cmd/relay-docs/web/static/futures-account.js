@@ -4,7 +4,7 @@
   const picker = el("futuresAccount");
   if (!picker) return;
   let accounts = [], selected = "", action = "account.positions.query", page = 0, sort = 0, ascending = true, loading = false, loadError = "";
-  let queryView = "facts", factFilter = "all", renderedFactsMessage = "";
+  let queryView = "local", factFilter = "all", renderedFactsMessage = "";
   const size = 20;
   const names = {"account.asset.query":"资金", "account.positions.query":"持仓", "order.list.query":"委托", "fill.list.query":"成交", commands:"报撤命令"};
   const states = {not_queried:"尚未查询", publication_unknown:"查询发送结果未知", not_published:"查询未发出", awaiting_reply:"等待回复", pending_review:"回复已收 · 待独立核验", collecting:"分页未完整", failed:"查询失败", invalid:"证据校验失败", ready:"历史查询已核验", response_ready:"柜台查询快照 · 回包校验通过", facts_ready:"查询事实已收齐 · 非业务快照"};
@@ -45,7 +45,7 @@
     });
     return {columns,rows};
   }
-  const displayable = (q) => Boolean(q && (q.reviewed && q.state === "ready" || q.local_event_view && action === "order.list.query" || (q.response_persisted || action === "account.positions.query") && q.response_validated && q.state === "response_ready"));
+  const displayable = (q) => Boolean(q && (q.reviewed && q.state === "ready" || q.local_event_view && ["order.list.query","fill.list.query"].includes(action) || (q.response_persisted || action === "account.positions.query") && q.response_validated && q.state === "response_ready"));
   function tableData(q) {
     if (!displayable(q)) return {columns:[], rows:[]};
     if (action === "account.positions.query") return {
@@ -60,11 +60,21 @@
     return {columns:[fill?"成交编号":"委托编号","柜台委托号","合约","交易所","买卖","开平","价格","数量",fill?"费用":"已成交",fill?"成交时间（东八区）":"委托时间（东八区）",fill?"费用完整":"状态"],rows:(fill?q.fills||[]:q.orders||[]).map(r=>[cell(fill?r.fill_id:r.gateway_order_id),cell(r.native_ids?.order_sys_id),cell(r.symbol),cell(r.exchange),cell(r.trade_side,{B:"买入",S:"卖出"}[r.trade_side]||r.trade_side),cell(r.offset_type,{O:"开仓",C:"平仓",T:"平今",Y:"平昨"}[r.offset_type]||r.offset_type),cell(Number(fill?r.price:r.limit_price),number(fill?r.price:r.limit_price)),cell(fill?r.qty:r.order_qty),cell(fill?r.fee:r.cum_filled_qty),cell(fill?r.matched_at:r.submitted_at,date(fill?r.matched_at:r.submitted_at)),cell(fill?r.fee_complete:r.gateway_status,fill?text(r.fee_complete):({working:"已报",cancelled:"已撤单",filled:"全部成交",partially_filled:"部分成交",rejected:"已拒绝"}[r.gateway_status]||r.gateway_status))])};
   }
   function orderObservation(a, q) {
-    if(action!=="order.list.query" || !a || !Array.isArray(a.local_orders) || !a.local_orders.length)return q;
+    const fill=action==="fill.list.query", property=fill?"fills":"orders";
+    const local=localRows(a);
+    if(!local.length)return q;
     const complete=q && (q.reviewed && q.state==="ready" || q.response_persisted && q.response_validated && q.state==="response_ready");
-    const merged=new Map((complete?q.orders||[]:[]).map(r=>[r.gateway_order_id,r]));
-    for(const row of a.local_orders)merged.set(row.gateway_order_id,row);
-    return {...q,orders:[...merged.values()],local_event_view:true};
+    const key=r=>[r.trade_date,fill?r.fill_id:r.gateway_order_id].join(":");
+    const merged=new Map((complete?q[property]||[]:[]).map(r=>[key(r),r]));
+    for(const row of local)merged.set(key(row),row);
+    return {...q,[property]:[...merged.values()],local_event_view:true};
+  }
+  function localRows(a) {
+    const rows=action==="order.list.query"?a?.local_orders:action==="fill.list.query"?a?.local_fills:null;
+    return Array.isArray(rows)?rows:[];
+  }
+  function localViewAvailable(a) {
+    return localRows(a).length>0;
   }
   function render() {
     const a=accounts.find(a=>a.account_id===selected);
@@ -86,12 +96,13 @@
     for (const b of el("futuresQueryTabs").querySelectorAll("button")) {
       const query=a && a.queries.find(q=>q.action===b.dataset.futuresQuery);
       b.setAttribute("aria-selected", String(b.dataset.futuresQuery===action));
-      b.textContent=names[b.dataset.futuresQuery]+(factsDisplayable(query)?` · ${query.row_count}`:b.dataset.futuresQuery==="order.list.query" && a?.local_orders?.length?` · ${a.local_orders.length}`:query && query.row_count!==null && query.row_count!==undefined?` · ${query.row_count}`:query && query.state==="failed"?" · 失败":"");
+      const n=b.dataset.futuresQuery==="order.list.query"?a?.local_orders?.length:b.dataset.futuresQuery==="fill.list.query"?a?.local_fills?.length:0;
+      b.textContent=names[b.dataset.futuresQuery]+(n?` · ${n} 实时`:factsDisplayable(query)?` · ${query.row_count} 查询`:query && query.row_count!==null && query.row_count!==undefined?` · ${query.row_count}`:query && query.state==="failed"?" · 失败":"");
     }
     const commandView=action==="commands";
     for(const id of ["futuresQueryStatus","futuresQueryWrap","futuresQueryPager","futuresQuerySource"])el(id).hidden=commandView;
     const factsAvailable=!loadError && !a?.ledger_error && factsDisplayable(q);
-    const splitView=factsAvailable && action==="order.list.query" && Boolean(a?.local_orders?.length);
+    const splitView=factsAvailable && localViewAvailable(a);
     const factMode=factsAvailable && (!splitView || queryView==="facts");
     el("terminalShell").classList.toggle("has-query-facts",!commandView && factMode);
     el("futuresQueryView").hidden=commandView || !splitView;
@@ -109,8 +120,8 @@
     status.dataset.failed=String(Boolean(loadError || a && a.ledger_error || q && ["failed","invalid"].includes(q.state)));
     status.textContent=loadError || a && a.ledger_error || (q?[states[q.state]||q.state,q.code!=="OK"?q.code:"",q.message,q.produced_at?`回报 ${date(q.produced_at)}`:"",q.trade_date?`交易日 ${q.trade_date}`:"",q.message_id && (!hb || hb.counter_session_id!==q.counter_session_id || !["read_only","assessment","execution"].includes(a.connection_state))?"历史会话采样":""].filter(Boolean).join(" · "):"尚无查询结果");
     if(q?.state==="facts_ready" && !factsAvailable && !loadError && !a?.ledger_error){status.textContent="查询事实不可展示 · 完整性或隔离标记未通过";status.dataset.failed="true";}
-    if(action==="order.list.query" && a && a.local_orders?.length)status.textContent += ` · 本地委托回报 ${a.local_orders.length} 笔`;
-    if(action==="order.list.query" && a && a.local_order_error)status.textContent += ` · ${a.local_order_error}`;
+    if(localViewAvailable(a) && !factMode)status.textContent=`实时${action==="fill.list.query"?"成交":"委托"}回报 · ${localRows(a).length} 笔`;
+    if(["order.list.query","fill.list.query"].includes(action) && a?.local_order_error)status.textContent += ` · ${a.local_order_error}`;
     const observation=orderObservation(a,q);
     const data=loadError || a && a.ledger_error?{columns:[],rows:[]}:factMode?factTableData(q,factFilter):tableData(observation);
     if(action==="order.list.query" && !factMode && data.columns.length){
@@ -147,8 +158,8 @@
     }catch(err){loadError=err.message;}finally{loading=false;el("futuresAccountRefresh").disabled=false;render();}
   }
   el("futuresAccountEntry").addEventListener("click",()=>window.dispatchEvent(new CustomEvent("relay-futures-account-open")));
-  picker.addEventListener("change",()=>{selected=picker.value;page=sort=0;ascending=true;queryView="facts";factFilter="all";render();});
-  el("futuresQueryTabs").addEventListener("click",e=>{const b=e.target.closest("button[data-futures-query]");if(!b)return;action=b.dataset.futuresQuery;page=sort=0;ascending=true;queryView="facts";factFilter="all";render();});
+  picker.addEventListener("change",()=>{selected=picker.value;page=sort=0;ascending=true;queryView="local";factFilter="all";render();});
+  el("futuresQueryTabs").addEventListener("click",e=>{const b=e.target.closest("button[data-futures-query]");if(!b)return;action=b.dataset.futuresQuery;page=sort=0;ascending=true;queryView="local";factFilter="all";render();});
   el("futuresQueryView").addEventListener("click",e=>{const b=e.target.closest("button[data-query-view]");if(!b)return;queryView=b.dataset.queryView;page=sort=0;ascending=true;render();});
   el("futuresFactsFilter").addEventListener("change",()=>{factFilter=el("futuresFactsFilter").value;page=0;render();});
   el("futuresQueryTable").addEventListener("click",e=>{const b=e.target.closest("button[data-sort]");if(!b)return;const next=Number(b.dataset.sort);ascending=sort===next?!ascending:true;sort=next;render();});
