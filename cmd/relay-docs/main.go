@@ -29,7 +29,6 @@ import (
 	relayconfig "ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/credentials"
 	"ti-relay-trader/internal/events"
-	"ti-relay-trader/internal/futures"
 	"ti-relay-trader/internal/httpx"
 	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/logging"
@@ -427,7 +426,8 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 	cleanup := func() {}
 	if strings.TrimSpace(cfg.Database.DSN) == "" {
 		logger.Warn("relay_api_order_service_unavailable", "reason", "database.dsn is required")
-		return api.Dependencies{}, nil, cleanup, nil
+		deps, closeTerminal, err := buildReadonlyFuturesDependencies(cfg)
+		return deps, nil, closeTerminal, err
 	}
 
 	db, err := sql.Open("pgx", cfg.Database.DSN)
@@ -566,29 +566,21 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 		DatabasePing:    db.PingContext,
 	}
 	if cfg.FuturesTerminal.ManifestFile != "" && cfg.Service.Environment == relayconfig.EnvironmentTest {
-		observationDB, openErr := sql.Open("pgx", cfg.FuturesTerminal.Database.DSN)
+		terminal, _, closeTerminal, openErr := openFuturesTerminal(cfg)
 		if openErr != nil {
-			logger.Warn("ctp_terminal_unavailable", "reason", "observation database configuration")
+			logger.Warn("ctp_terminal_unavailable", "reason", "observation database or manifest validation")
 		} else {
-			observationDB.SetMaxOpenConns(2)
-			observationDB.SetMaxIdleConns(1)
-			terminal, terminalErr := futures.NewTerminalReader(observationDB, cfg.Redis.URL, cfg.FuturesTerminal.ManifestFile)
-			if terminalErr != nil {
-				observationDB.Close()
-				logger.Warn("ctp_terminal_unavailable", "reason", "observation manifest or evidence validation")
-			} else {
-				previousCleanup := cleanup
-				cleanup = func() { terminal.Close(); observationDB.Close(); previousCleanup() }
-				deps.FuturesTerminal = terminal
-				if cfg.FuturesTerminal.ExecutionEnabled || terminal.HasOrderPolicy() {
-					checkCtx, checkCancel := context.WithTimeout(ctx, 5*time.Second)
-					execution, executionErr := terminal.NewOrderService(checkCtx, cfg.Redis.URL, cfg.FuturesTerminal.Database.ExpectedName, marketClient)
-					checkCancel()
-					if executionErr != nil {
-						logger.Warn("ctp_execution_unavailable", "reason", "TEST policy or database validation failed")
-					} else {
-						deps.FuturesOrders = execution
-					}
+			previousCleanup := cleanup
+			cleanup = func() { closeTerminal(); previousCleanup() }
+			deps.FuturesTerminal = terminal
+			if cfg.FuturesTerminal.ExecutionEnabled || terminal.HasOrderPolicy() {
+				checkCtx, checkCancel := context.WithTimeout(ctx, 5*time.Second)
+				execution, executionErr := terminal.NewOrderService(checkCtx, cfg.Redis.URL, cfg.FuturesTerminal.Database.ExpectedName, marketClient)
+				checkCancel()
+				if executionErr != nil {
+					logger.Warn("ctp_execution_unavailable", "reason", "TEST policy or database validation failed")
+				} else {
+					deps.FuturesOrders = execution
 				}
 			}
 		}

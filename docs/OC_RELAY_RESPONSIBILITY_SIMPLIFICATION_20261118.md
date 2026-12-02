@@ -2,6 +2,43 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 12月2日独立TEST终端与持续收件已运行
+
+本节取代下节“独立终端/持续收件待接线”。**生产主服务仍为9092，未切环境、重启或部署；独立本机TEST页面为 `http://127.0.0.1:19195/trade`。** 这不是公网生产页面升级，也不是新增柜台查询/报撤窗口。
+
+### 实际状态
+
+- 19:37至19:44北京时间只读核验新session=`ctpproc-4a6a31d35deffdaa4dda9a06689954a6`、代次1、TradingDay=`20261202`；登录/查询及transport recovery就绪、blocking=0。run_id=`8a2a2b3e3da6a0a1715414b8f0e6f991cc154a28`和既有epoch未变。结算/报撤ready来自OC心跳，不表示Relay独立核验了新PID/exe或结算SDK行为。
+- 终端接独立库 `relay_ctp_feitai_r29_20261201_test`，只读PG连接开启 `default_transaction_read_only=on`；不接证券主库，不构造证券账本/发布器/定时任务或期货执行服务。独立模式遇到 `execution_enabled=true` 或清单带执行策略时拒绝创建观察依赖，不因OC接受交易而开放本机报撤。
+- 真实页面显示12月1日三批事实：30订单（26已映射/4待核验）、18成交（5/13）、1资金（0/1）。今天的新心跳与昨天查询明确分开，显示“历史会话采样”；今天持仓尚未查询不解释为空仓。全部事实仍不入正式账本/风险计算，原生字段和值保持。
+- 19:44以现有 `cmd/relay-ctp-worker` 恢复reply/event持续收件。保持原service_id、来源、库及配置，从PG保存的owner/cursor接管，未重新初始化。接管后reply cursor仍 `1796121089668-0`，event cursor仍 `1796038691063-0`；原位点对应body在Redis仍存在，health为running，没有新增输出可读，不冒称完成新业务回包验收。
+- 原3条命令/3个结果及两个验收起点留档保持；命令流49条query/18条trade是历史累计，两个OC组pending/lag=0。本轮未发布查询/结算/报撤、重启OC、改消费组、清pending或补旧DLQ。心跳为页面实时读取，不声称本轮启动了hb/DLQ全量长期归档。
+
+### 运行与复现
+
+私有目录 `.runtime/feitai-test/r29-viewer-20261202/` 保存viewer配置、无执行策略的manifest、二进制、PID及日志；凭据只在受限配置/进程环境，不放命令参数或Git。启动时viewer PID2238333、receiver PID2238263仅供本次记录，后续必须核对实际PID及可执行文件，不能盲目据旧PID停止进程。
+
+接收器继续使用 `.runtime/feitai-test/r29-session-20261201/capture.json` 和独立环境变量 `RELAY_CTP_CAPTURE_REDIS_URL / RELAY_CTP_CAPTURE_DATABASE_URL`，从已有服务持久记录续接，不把原初始检查点重置为当前游标。它保留12月1日发布目标用于原查询投影；**将来发新会话命令前，应显式更新投影目标并沿原服务位点重载，不能修改旧命令/回包归属或复用旧session发查询。** 本轮没有为展示发送新查询。
+
+使用现有程序，不新建运行框架：
+
+```bash
+go build -o .runtime/relay-ctp-worker ./cmd/relay-ctp-worker
+.runtime/relay-ctp-worker --config /absolute/private/capture.json --check-config
+# 只有准备好专用TEST环境变量和原服务位点后，才执行 --run。
+go build -o .runtime/relay-futures-viewer ./cmd/relay-docs
+.runtime/relay-futures-viewer -config /absolute/private/viewer.yaml -addr 127.0.0.1:19195
+python tests/integration/futures_live_readonly_smoke.py \
+  --base-url http://127.0.0.1:19195 --account 600102001 \
+  --output outputs/recovery/futures-live-readonly-20261202
+```
+
+测试只允许本机URL，使用真实GET响应，不注入合成事实；拦截所有非GET，验证桌面1600x1000/手机390x844六组表格、待核验筛选、历史标记、原生详情与API逐项一致、按钮禁用及无页面溢出。截图/结果保存在上述私有outputs目录。测试初跑的本机代理502和Playwright参数引用错误已修正，不是柜台故障。全量Go、启动/API/worker定向race、72项JS通过。19:50收尾核验5条PG原文180751字节及3个结果摘要全部匹配，仍3条命令/0条交易发布；接收器running、游标不变，生产API/worker原PID未变。
+
+当前仅保持两个独立进程运行，没有安装cron或自动重启。`/v1/status`中的证券服务/worker依赖缺省不代表这个只读终端取得证券执行能力；期货数据可用性以 `/v1/futures/terminal` 的连接/账表状态和PG独立capture health为准。Redis noeviction/AOF写状态正常，但maxmemory=0、物理容量未知，仍不是断电或长期容量认证。
+
+**下一项：** Relay继续固定版本稳定性、事实业务关联及新会话查询安排；OC保留既有程序和XADD交付边界，不重复三查询转换、不新增确认协议或授权门禁。当前新会话/部署版本变化不能自动计作固定版本完整交易日通过，CFFEX三日日盘、生产资金/风险/硬件采集等未验项仍保留。
+
 ## 12月1日终端事实视图已接线
 
 **Relay前端源码完成，未部署到生产页面。** 复用已有`/v1/futures/terminal`的`facts_ready/facts`，没有改OC wire、查询调度或授权，也没有向柜台追加查询、结算或报撤。
