@@ -187,7 +187,7 @@ func (p *LocalEventProjector) authorize(ctx context.Context, tx *sql.Tx, scope e
 		if err != nil {
 			return "", err
 		}
-		if b.target != p.target {
+		if !b.target.sameCaptureSession(p.target) {
 			return "foreign_cancel_target", nil
 		}
 		return "", nil
@@ -242,7 +242,7 @@ func (p *LocalEventProjector) authorize(ctx context.Context, tx *sql.Tx, scope e
 	if published != "published" || action != "order.submit" || command.Original.Action != action {
 		return "publication_not_confirmed", nil
 	}
-	if b.Target != p.target {
+	if !b.Target.sameCaptureSession(p.target) {
 		return "foreign_publication_target", nil
 	}
 	return "", nil

@@ -199,6 +199,8 @@ func projectionFill(t *testing.T, f projectionFixture) []byte {
 
 func TestLocalProjectionFillBeforeOrder(t *testing.T) {
 	f := newProjectionFixture(t)
+	// Capture may use a different query age policy than the order publisher.
+	f.project.target.QueryHeartbeatMaxAgeSeconds = 15
 	f.capture(t, "0-0", "1-0", projectionFill(t, f))
 	p, err := f.project.Step(f.ctx, f.handle, 32)
 	if err != nil || p.Applied != 1 || storedCount(t, f.db, "futures_order_states") != 0 {
@@ -251,6 +253,7 @@ func TestLocalProjectionCancelRejection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	p.target.QueryHeartbeatMaxAgeSeconds = 15
 	captureStream(t, store, f.ctx, h, "0-0", StreamInput{"1-0", f.raw})
 	page, err := p.Step(f.ctx, h, 32)
 	if err != nil || page.Applied != 1 {

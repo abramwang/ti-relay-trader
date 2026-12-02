@@ -140,7 +140,7 @@ func (p *ReplyProjector) apply(ctx context.Context, h StreamHandle, id int64) (s
 	if err != nil {
 		return "", "", err
 	}
-	if target != p.target {
+	if !target.sameCaptureSession(p.target) {
 		return "", "foreign_publication_target", nil
 	}
 	// All response writes for this physical stream share the receiver lock.

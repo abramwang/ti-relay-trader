@@ -27,6 +27,17 @@ type TestQueryTarget struct {
 	QueryHeartbeatMaxAgeSeconds int64 `json:"query_heartbeat_max_age_seconds,omitempty"`
 }
 
+// Received facts belong to the original transport/session, not to the
+// receiver's current query freshness policy. Publication checks stay exact.
+func (t TestQueryTarget) sameCaptureSession(other TestQueryTarget) bool {
+	if t.Validate() != nil || other.Validate() != nil {
+		return false
+	}
+	t.QueryHeartbeatMaxAgeSeconds = 0
+	other.QueryHeartbeatMaxAgeSeconds = 0
+	return t == other
+}
+
 func DecodeTestQueryTarget(raw []byte) (TestQueryTarget, error) {
 	var target TestQueryTarget
 	if len(raw) > 4096 {

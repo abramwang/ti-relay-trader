@@ -300,6 +300,7 @@ func TestReplyProjectionTradeHistoryAndNoOrderMutation(t *testing.T) {
 			if _, err := db.ExecContext(ctx, `INSERT INTO futures_test_trade_publications(command_id,assessment_key,action,target_json,proof_json,state,entry_id,finished_at) VALUES($1,'reply-test',$2,$3,'{}','published','1-0',clock_timestamp())`, r.CommandID, r.Original.Action, binding); err != nil {
 				t.Fatal(err)
 			}
+			target.QueryHeartbeatMaxAgeSeconds = 15
 			store, _ := NewStreamStore(db)
 			h, err := store.OpenReplyCapture(ctx, StreamConfig{Scope: r.Scope, Role: "reply", SourceID: target.SourceID}, HeartbeatCheckpoint{Cursor: "0-0"}, target)
 			if err != nil {
