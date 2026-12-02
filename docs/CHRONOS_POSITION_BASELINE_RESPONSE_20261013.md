@@ -2,6 +2,32 @@
 
 日期：2026-10-13，业务时间 `Asia/Shanghai`。对应需求：`/home/ti-chronos-strategy/docs/RELAY-POSITION-BASELINE-REQUIREMENTS-20261011.md`。
 
+## 12月2日涌盈收盘基线修复
+
+账户 `307000051388` 的 `2026-12-02` 基线已于北京时间22:32修复并通过公网SDK校验。
+这是收盘数量基线修复，不是清仓、重新查询柜台或绩效最终净值认证。
+
+- 15:01券商捕获完整保存622条持仓；15:02结算因622条收盘估值缺失未写该户close快照，其他两户成功。
+- 原结算复用了页面补数据的3秒预算，逐证券成交成本查询与行情共用截止时间；现场日志记录行情请求超时。现复用完整分页成交账本计算成本，行情独立限时30秒；真实缺行情仍不发布。
+- 原批次`completed`只代表批次处理完毕，包含账户错误却被任务登记为`succeeded`。新任务登记检查账户错误、资产发布和持仓写入数，存在失败时记录`failed`及原因；成功账户的原快照和下游按账户筛选保持。原历史报告未改成成功补跑。
+- 使用原`broker_close`及既有成交账本，先dry-run再仅发布本账户；修复运行`close-repair-307000051388-20261202`，发布来源`reconciliation_run`。未覆盖原采集任务或查询，不用当前持仓顶替历史。
+
+核验结果：`completeness=complete`、`total_rows=622`、`quality_flags=[]`，两页500/122；
+`missing_security_means_zero=true`只在完整基线内成立，不表示账户空仓。
+`execution_ready=false`仍为本接口固有边界，不是修复未完成。
+
+```text
+baseline_id: pb-975bd22c022a65a992a656fcf9f41097b894d6ba033d7d0e68aef4fa24877043
+content_sha256: 1439557c2f4fcb1a91b52d6bd720e253b514ced989ea75f2b7a80a03c43ef0d2
+```
+
+Chronos重新从首页获取基线，不复用旧不可用baseline_id/cursor；现有SDK的`get_position_baseline`完整分页、摘要与作用域校验通过，无需放宽`POSITION_BASELINE_INCOMPLETE`保护。
+622条证券/数量/可卖量逐项匹配原快照，原broker_close及648条查询归档核对不变。
+私有前后快照、试算/发布及公网分页证据在`.runtime/yongying-close-repair-20261202/`，不入Git。
+
+部署仅更新生产API，worker PID1103954、生产环境和三户交易权限未变；未发任何柜台查询、报撤或结算确认。
+验证包括Go全量、定向API/race、隔离PG基线/race及22项日任务Python测试；隔离套件中需要显式Redis路径的额外用例未运行，本次不涉及Redis运输改动。
+
 ## 能力与边界
 
 SDK `0.1.43` 新增完整历史 `close` 数量基线：

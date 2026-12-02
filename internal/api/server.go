@@ -69,6 +69,7 @@ const (
 	settlementPageLimit          = 500
 	settlementMaxRows            = 20000
 	settlementAccountConcurrency = 3
+	settlementValuationTimeout   = 30 * time.Second
 )
 
 type OrderService interface {
@@ -4821,8 +4822,21 @@ func (s *Server) buildAccountSettlementSnapshot(ctx context.Context, accountID s
 	}
 	brokerAsset := assetResult.Asset
 	brokerPositions := append([]trading.Position(nil), positionResult.Positions...)
+	ordersResult := orderflow.ListOrdersResult{}
+	fillsResult := orderflow.ListFillsResult{}
+	var fillsErr error
+	if !snapshotOnly {
+		ordersResult, err = s.listAllSettlementOrders(ctx, accountID, tradeDate)
+		if err != nil {
+			out.Errors = append(out.Errors, fmt.Sprintf("orders: %v", err))
+		}
+		fillsResult, fillsErr = s.listAllSettlementFills(ctx, accountID, tradeDate)
+		if fillsErr != nil {
+			out.Errors = append(out.Errors, fmt.Sprintf("fills: %v", fillsErr))
+		}
+	}
 	if len(positionResult.Positions) > 0 && !snapshotOnly {
-		enrichmentCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		enrichmentCtx, cancel := context.WithTimeout(ctx, settlementValuationTimeout)
 		clearPositionValuations(positionResult.Positions)
 		if snapshotType == "open" {
 			previous, previousErr := s.previousTradingDate(enrichmentCtx, tradeDate)
@@ -4839,7 +4853,21 @@ func (s *Server) buildAccountSettlementSnapshot(ctx context.Context, accountID s
 			if tradeDate != timeutil.Now().Format("2006-01-02") {
 				valuationSource = "meridian_1d_close"
 			}
-			s.enrichPositionsForPnL(enrichmentCtx, positionResult.Positions, trading.PositionQuery{AccountID: accountID, TradeDate: tradeDate})
+			// Settlement already has the full fill ledger. Per-security UI cost
+			// queries must not consume the budget needed to value the snapshot.
+			costs := settlementBuyCosts(fillsResult.Fills)
+			quotes := s.positionMarketQuotes(enrichmentCtx, positionResult.Positions, tradeDate)
+			for i := range positionResult.Positions {
+				position := &positionResult.Positions[i]
+				id := securityID(position.Symbol, string(position.Exchange))
+				cost := costs[id]
+				if positionNeedsFillDerivedCost(*position) {
+					if avg, ok := cost.averageCost(); ok && cost.qty >= position.Quantity {
+						position.AvgCost = avg
+					}
+				}
+				applyPositionPnL(position, quotes[id], cost)
+			}
 		}
 		cancel()
 		missing := missingPositionValuations(positionResult.Positions)
@@ -4857,19 +4885,9 @@ func (s *Server) buildAccountSettlementSnapshot(ctx context.Context, accountID s
 	} else if !snapshotOnly && (snapshotType == "open" || snapshotType == "close") {
 		assetResult.Asset = applyPositionTotalsToAsset(assetResult.Asset, assetPositionTotals{})
 	}
-	ordersResult := orderflow.ListOrdersResult{}
-	fillsResult := orderflow.ListFillsResult{}
 	reverseRepoSource := "not_applied"
 	if !snapshotOnly {
-		ordersResult, err = s.listAllSettlementOrders(ctx, accountID, tradeDate)
-		if err != nil {
-			out.Errors = append(out.Errors, fmt.Sprintf("orders: %v", err))
-		}
-		fillsResult, err = s.listAllSettlementFills(ctx, accountID, tradeDate)
-		if err != nil {
-			out.Errors = append(out.Errors, fmt.Sprintf("fills: %v", err))
-		}
-		if snapshotType == "close" && inputSnapshotType == "broker_close" && err == nil {
+		if snapshotType == "close" && inputSnapshotType == "broker_close" && fillsErr == nil {
 			assetResult.Asset = applyReverseRepoReceivableToAsset(assetResult.Asset, relayperformance.ReverseRepoPrincipalFromFillsAsOf(fillsResult.Fills, accountCapturedAt))
 			reverseRepoSource = "ordinary_fill_ledger"
 		}
@@ -5001,6 +5019,21 @@ func (s *Server) buildAccountSettlementSnapshot(ctx context.Context, accountID s
 	out.ReconciliationBreaks = openReconciliationBreakCount(out.breaks)
 	out.Breaks = append(out.Breaks, out.breaks...)
 	return out
+}
+
+func settlementBuyCosts(fills []trading.Fill) map[string]positionFillCost {
+	costs := make(map[string]positionFillCost)
+	for _, fill := range fills {
+		if (fill.TradeSide != trading.TradeSideBuy && fill.TradeSide != trading.TradeSidePurchase) || fill.Qty <= 0 || fill.Price <= 0 {
+			continue
+		}
+		id := securityID(fill.Symbol, string(fill.Exchange))
+		cost := costs[id]
+		cost.qty += fill.Qty
+		cost.amount += fill.Price * float64(fill.Qty)
+		costs[id] = cost
+	}
+	return costs
 }
 
 func (s *Server) listAllSettlementPositions(ctx context.Context, query trading.PositionQuery) (orderflow.ListPositionsResult, error) {
@@ -6129,6 +6162,16 @@ func jobRunFromRequest(req JobRunRequest) (ledger.JobRun, error) {
 			errorSummary = fmt.Sprint(errorsValue[0])
 		}
 	}
+	// A completed batch can contain failed accounts. Keep its successful
+	// snapshots, but do not advertise the entire close job as successful.
+	if jobName == "post_close_settlement" && (status == "succeeded" || status == "completed") && !boolFromMap(report, "dry_run") {
+		if failure := settlementJobFailure(report); failure != "" {
+			status = "failed"
+			if errorSummary == "" {
+				errorSummary = failure
+			}
+		}
+	}
 	return ledger.JobRun{
 		RunID:           req.RunID,
 		JobName:         jobName,
@@ -6143,6 +6186,33 @@ func jobRunFromRequest(req JobRunRequest) (ledger.JobRun, error) {
 		Report:          report,
 		ErrorSummary:    errorSummary,
 	}, nil
+}
+
+func settlementJobFailure(report map[string]any) string {
+	wrapper, ok := report["settlement_snapshot"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	raw, err := json.Marshal(wrapper["result"])
+	if err != nil {
+		return ""
+	}
+	var result SettlementSnapshotResult
+	if err := json.Unmarshal(raw, &result); err != nil || result.DryRun {
+		return ""
+	}
+	for _, account := range result.Accounts {
+		if len(account.Errors) > 0 {
+			return fmt.Sprintf("%s: %s", account.AccountID, account.Errors[0])
+		}
+		if !account.AssetSnapshotWritten || account.PositionSnapshotsWritten != account.PositionsCount {
+			return fmt.Sprintf("%s: close snapshot publication incomplete", account.AccountID)
+		}
+	}
+	if result.AccountErrors > 0 {
+		return fmt.Sprintf("close snapshot failed for %d accounts", result.AccountErrors)
+	}
+	return ""
 }
 
 func currentTradingDayStatus() TradingDayStatusView {
