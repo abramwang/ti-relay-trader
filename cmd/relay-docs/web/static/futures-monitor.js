@@ -1,0 +1,129 @@
+((root) => {
+  "use strict";
+  const defaults = {submit:100,cancel:50};
+  const integer = v => Number.isSafeInteger(v) && v >= 0;
+  const threshold = v => typeof v === "number" && integer(v) && v > 0 && v <= 10000000;
+  const routeKey = a => JSON.stringify([a?.route?.env,a?.route?.broker_id,a?.route?.gateway_id,a?.account_id]);
+  function activityView(activity, limits, readError) {
+    const valid = !readError && activity?.scope === "relay_published_commands" && !activity.error &&
+      /^\d{8}$/.test(activity.trade_date) && [activity.submit_count,activity.cancel_count,activity.publication_unknown].every(integer);
+    if (!valid) return {submit:"--",cancel:"--",status:"统计不可用，不代表零笔",warnings:[]};
+    const warnings = [];
+    for(const [kind,label] of [["submit","报单"],["cancel","撤单"]]) {
+      if(threshold(limits[kind]) && activity[kind+"_count"] > limits[kind])
+        warnings.push(`${label}笔数 ${activity[kind+"_count"]} 已超过提示阈值 ${limits[kind]}`);
+    }
+    return {submit:String(activity.submit_count),cancel:String(activity.cancel_count),warnings,
+      status:activity.publication_unknown ? `另有 ${activity.publication_unknown} 笔发送结果未知（未计入）` : "已确认发布 · 按命令去重"};
+  }
+  // Browser observations are display-only. A stale heartbeat cannot prove an
+  // SDK disconnect, and an API recovery cannot prove a broker reconnection.
+  class ConnectionObserver {
+    constructor(){this.last=null;this.ready=null;this.events=[];this.nativeIDs=new Set();this.view={state:"unknown",label:"连接状态未知",level:"warning"};}
+    rememberNative(h,now) {
+      const c=h?.connection_observation, d=c?.last_front_disconnected, l=c?.last_login_success;
+      const samples=[];
+      if(d)samples.push({label:`断开连接 · 原因 ${d.reason_code}`,generation:d.connection_generation,at:d.observed_at,kind:"disconnected"});
+      if(l)samples.push({label:this.nativeReconnected(h)?"重连成功 · 登录回调确认":"连接成功 · 登录回调确认",generation:l.connection_generation,at:l.observed_at,kind:"login"});
+      samples.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+      for(const e of samples) {
+        const at=Date.parse(e.at), id=JSON.stringify([h.counter_session_id,e.kind,e.generation,e.at]);
+        if(!Number.isFinite(at) || at>Date.parse(h.produced_at) || this.nativeIDs.has(id))continue;
+        this.nativeIDs.add(id);if(this.nativeIDs.size>64)this.nativeIDs.delete(this.nativeIDs.values().next().value);
+        this.events.unshift({label:e.label,observed_at:now,native_at:e.at,session:h.counter_session_id,generation:e.generation,heartbeat_at:h.produced_at});
+        this.events=this.events.slice(0,32);
+      }
+    }
+    nativeReconnected(h) {
+      const c=h?.connection_observation, d=c?.last_front_disconnected, l=c?.last_login_success;
+      return Boolean(d && l && integer(d.connection_generation) && d.connection_generation>0 &&
+        l.connection_generation>d.connection_generation && Date.parse(l.observed_at)>Date.parse(d.observed_at));
+    }
+    observe(a,error,now=Date.now()) {
+      const h=a?.heartbeat, at=Date.parse(h?.produced_at), age=now-at;
+      const session=h?.counter_session_id, generation=h?.connection_generation;
+      if(!error && h)this.rememberNative(h,now);
+      let next;
+      if(error || !h || a.connection_state==="unavailable") next={state:"unknown",label:"连接状态未知 · 读取不可用",level:"warning"};
+      else if(!Number.isFinite(age) || age<0 || age>30000 || a.connection_state==="stale") next={state:"stale",label:"心跳中断 · 柜台连接状态未知",level:"warning"};
+      else if(this.last && this.last.session===session && (at<this.last.at || generation!=null && this.last.generation!=null && generation<this.last.generation)) return this.view;
+      else {
+        this.last={session,generation,at};
+        if(a.connection_state==="stopped" || h.state_text==="stopping") next={state:"stopped",label:"OC已停止",level:"warning"};
+        else if(h.broker_ready===true && session && integer(generation) && generation>0) {
+          const reconnected=this.ready?.session===session && generation>this.ready.generation;
+          const unchanged=this.ready?.session===session && generation===this.ready.generation && this.view.state==="connected";
+          const login=h.connection_observation?.last_login_success;
+          const native=login && login.connection_generation===generation && login.trade_date===h.trade_date && Date.parse(login.observed_at)<=at;
+          next={state:"connected",label:native?(this.nativeReconnected(h)?"重连成功 · 登录回调确认":"连接成功 · 登录回调确认"):reconnected?"重连成功 · 新代次登录就绪":unchanged?this.view.label:"连接成功 · 柜台登录就绪",level:"ok"};
+          this.ready={session,generation};
+        } else {
+          const d=h.connection_observation?.last_front_disconnected, l=h.connection_observation?.last_login_success;
+          const disconnected=d && Date.parse(d.observed_at)<=at && (!l || Date.parse(d.observed_at)>=Date.parse(l.observed_at)) &&
+            (d.connection_generation===generation || generation==null);
+          next=disconnected?{state:"disconnected",label:`断开连接 · 原因 ${d.reason_code}`,level:"warning"}:{state:"not_ready",label:"柜台未就绪",level:"warning"};
+        }
+      }
+      const signature=JSON.stringify([next.state,next.label,session,generation]);
+      if(signature!==this.signature) {
+        const native=this.events.some(e=>e.native_at && e.session===session && e.generation===generation && e.label===next.label);
+        if(!native)this.events.unshift({...next,observed_at:now,session,generation,heartbeat_at:h?.produced_at||null});
+        this.events=this.events.slice(0,32);this.signature=signature;
+      }
+      this.view=next;
+      return next;
+    }
+  }
+  const exports={activityView,ConnectionObserver,threshold,routeKey};
+  if(typeof module!=="undefined" && module.exports)module.exports=exports;
+  if(!root.document)return;
+  const el=id=>root.document.getElementById(id);
+  if(!el("futuresMonitor"))return;
+  const observers=new Map();
+  let active=null,readError="",key="",limits={...defaults},saveError=false;
+  const setText=(id,value)=>{if(el(id).textContent!==value)el(id).textContent=value;};
+  const storageKey=k=>"relay.futures.monitor.thresholds.v1:"+k;
+  function render() {
+    const stats=activityView(active?.activity,limits,readError);
+    setText("futuresSubmitCount",stats.submit);setText("futuresCancelCount",stats.cancel);
+    setText("futuresActivityDay",`统计交易日 ${active?.activity?.trade_date||"--"}${active?.activity?.day_source==="last_publication"?" · 最近已知":""}`);
+    setText("futuresActivityStatus",stats.status);
+    setText("futuresThresholdStatus",saveError?"阈值仅本页生效 · 浏览器存储不可用":"本浏览器提示阈值 · 不自动拦单");
+    el("futuresActivityAlert").hidden=!stats.warnings.length;
+    setText("futuresActivityAlert",stats.warnings.join("；"));
+    let observer=observers.get(key);
+    if(!observer){observer=new ConnectionObserver();if(observers.size>=16)observers.delete(observers.keys().next().value);observers.set(key,observer);}
+    const view=observer.observe(active,readError);
+    setText("futuresMonitorConnection",view.label);el("futuresMonitorConnection").dataset.level=view.level;
+    const hb=active?.heartbeat;
+    setText("futuresMonitorSession",`会话 ${hb?.counter_session_id||"--"} · 代次 ${hb?.connection_generation??"--"}`);
+    const calls=hb?.sdk_call_counts, known=!readError && calls?.scope==="counter_session";
+    setText("futuresSDKCounts",`SDK本进程调用：报单 ${known && integer(calls.req_order_insert_total)?calls.req_order_insert_total:"--"} · 撤单 ${known && integer(calls.req_order_action_total)?calls.req_order_action_total:"--"}${calls?" · 非当日汇总":" · OC尚未提供"}`);
+    const list=el("futuresConnectionHistory");
+    list.replaceChildren(...observer.events.map(e=>{
+      const li=root.document.createElement("li");
+      li.textContent=`${new Date(e.native_at||e.observed_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})} · ${e.label} · 代次 ${e.generation??"--"} · ${e.native_at?"SDK回调":"页面观测"}`;
+      li.title=`${e.native_at?"SDK回调时间":"本页观测时间"}；原心跳 ${e.heartbeat_at||"--"}；会话 ${e.session||"--"}`;
+      return li;
+    }));
+  }
+  for(const [kind,id] of [["submit","futuresSubmitThreshold"],["cancel","futuresCancelThreshold"]]) {
+    el(id).addEventListener("change",()=>{
+      const value=Number(el(id).value);
+      if(!threshold(value)){el(id).setCustomValidity("请输入1至10000000的整数");el(id).reportValidity();return;}
+      el(id).setCustomValidity("");limits[kind]=value;
+      try{root.localStorage.setItem(storageKey(key),JSON.stringify(limits));saveError=false;}catch{saveError=true;}
+      render();
+    });
+    el(id).addEventListener("input",()=>el(id).setCustomValidity(""));
+  }
+  root.RelayFuturesMonitor={update(account,error=""){
+    const nextKey=routeKey(account);
+    if(nextKey!==key){
+      key=nextKey;limits={...defaults};saveError=false;
+      try{const stored=JSON.parse(root.localStorage.getItem(storageKey(key)));for(const k of ["submit","cancel"])if(threshold(stored?.[k]))limits[k]=stored[k];}catch{saveError=true;}
+      el("futuresSubmitThreshold").value=limits.submit;el("futuresCancelThreshold").value=limits.cancel;
+    }
+    active=account;readError=error;render();
+  }};
+})(typeof window!=="undefined"?window:globalThis);

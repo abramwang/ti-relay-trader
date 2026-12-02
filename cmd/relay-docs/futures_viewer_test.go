@@ -125,6 +125,11 @@ func TestFuturesViewerPageAndProductionLinkRemainSeparate(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "terminalPrefix") {
 		t.Fatal("isolated asset unavailable")
 	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/futures-test/assets/futures-monitor.js", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "RelayFuturesMonitor") {
+		t.Fatal("isolated monitoring asset unavailable")
+	}
 }
 
 func TestFuturesViewerWriteChecksBackendBeforeForwarding(t *testing.T) {

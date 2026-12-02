@@ -70,6 +70,7 @@ type TerminalAccount struct {
 	LocalOrderError string                 `json:"local_order_error,omitempty"`
 	Execution       *TerminalExecutionView `json:"execution,omitempty"`
 	Capture         *CaptureHealthView     `json:"capture,omitempty"`
+	Activity        *TerminalActivity      `json:"activity,omitempty"`
 }
 
 type TerminalQuery struct {
@@ -204,6 +205,9 @@ func (r *TerminalReader) snapshot(ctx context.Context, includeQueries bool) []Te
 			out = append(out, item)
 			continue
 		}
+		actx, acancel := context.WithTimeout(ctx, 3*time.Second)
+		item.Activity = r.activity(actx, a, item.Heartbeat)
+		acancel()
 		qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		queries, err := r.queries(qctx, a)
 		cancel()
@@ -279,6 +283,7 @@ func (r *TerminalReader) connection(ctx context.Context, index int) (*Advertised
 		day = &h.TradeDate
 	}
 	view := &AdvertisedHeartbeat{SessionID: h.CounterSessionID, TradeDate: day, ProducedAt: h.ProducedAt, AgeMilliseconds: age.Milliseconds(), State: h.State, StateText: h.StateText, RedisReady: h.RedisReady, BrokerReady: h.BrokerReady, Operations: h.Operations}
+	view.ConnectionObservation, view.SDKCallCounts = h.ConnectionObservation, h.SDKCallCounts
 	if h.ReadOnly != nil {
 		view.ReadOnlyReconciliation = h.ReadOnly.Reconciliation
 		view.ConnectionGeneration = h.ReadOnly.ConnectionGeneration

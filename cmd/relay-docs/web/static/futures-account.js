@@ -78,6 +78,7 @@
   }
   function render() {
     const a=accounts.find(a=>a.account_id===selected);
+    window.RelayFuturesMonitor?.update(a,loadError);
     window.RelayFuturesExecution?.update(accounts,selected,loadError);
     const q=a && a.queries.find(q=>q.action===action);
     const hb=a && a.heartbeat;

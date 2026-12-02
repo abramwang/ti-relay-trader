@@ -71,6 +71,8 @@ type AdvertisedHeartbeat struct {
 	OrderSnapshotScope             string                  `json:"order_snapshot_scope,omitempty"`
 	NativeOrderSnapshotReady       *bool                   `json:"native_order_snapshot_ready,omitempty"`
 	OrderProjectionReady           *bool                   `json:"order_projection_ready,omitempty"`
+	ConnectionObservation          *ConnectionObservation  `json:"connection_observation,omitempty"`
+	SDKCallCounts                  *SDKCallCounts          `json:"sdk_call_counts,omitempty"`
 }
 
 type InspectedHeartbeat struct {
@@ -176,6 +178,7 @@ func InspectTestHeartbeats(ctx context.Context, reader StreamReadClient, req Hea
 				State: h.State, StateText: h.StateText, RedisReady: h.RedisReady, BrokerReady: h.BrokerReady,
 				SettlementConfirmed: h.SettlementConfirmed, OrderSnapshotReady: h.OrderSnapshotReady,
 				AcceptingTradeCommands: h.AcceptingTradeCommands, AcceptingCancelCommands: h.AcceptingCancelCommands, Operations: h.Operations}
+			a.ConnectionObservation, a.SDKCallCounts = h.ConnectionObservation, h.SDKCallCounts
 			if h.TradeDate != "" {
 				a.TradeDate = &h.TradeDate
 			}

@@ -18,6 +18,8 @@ type Heartbeat struct {
 	ReadOnly                                                         *HeartbeatReadOnly
 	Assessment                                                       *HeartbeatAssessment
 	Operations                                                       *HeartbeatOperations
+	ConnectionObservation                                            *ConnectionObservation
+	SDKCallCounts                                                    *SDKCallCounts
 	ProducedAt                                                       time.Time
 	RedisReady, BrokerReady, SettlementConfirmed, OrderSnapshotReady bool
 	AcceptingTradeCommands, AcceptingCancelCommands                  bool
@@ -105,6 +107,9 @@ func DecodeHeartbeat(raw []byte, expected QueryRoute) (Heartbeat, error) {
 		}
 	}
 	h.ProducedAt, _ = time.Parse(time.RFC3339Nano, textField(obj, "produced_at"))
+	if err := decodeHeartbeatObservability(fields, &h); err != nil {
+		return bad("connection observation or SDK counts")
+	}
 	values := []*bool{&h.RedisReady, &h.BrokerReady, &h.SettlementConfirmed, &h.OrderSnapshotReady, &h.AcceptingTradeCommands, &h.AcceptingCancelCommands}
 	for i, key := range flags {
 		if !literal(p[key], "true") && !literal(p[key], "false") {
