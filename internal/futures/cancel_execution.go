@@ -62,7 +62,7 @@ func (s *TestOrderService) Cancel(ctx context.Context, request CancelExecutionRe
 	if !errors.Is(err, ErrOrderRequestMissing) {
 		return CancelExecutionResult{}, err
 	}
-	if !a.CancelEnabled || !time.Now().Before(a.AuthorizationExpiresAt) {
+	if !a.CancelEnabled || !a.authorizationActive(time.Now()) {
 		return CancelExecutionResult{}, ErrOrderExecutionOff
 	}
 	target, err := s.cancelTarget(ctx, a.Source.Scope)
@@ -94,10 +94,7 @@ func (s *TestOrderService) Cancel(ctx context.Context, request CancelExecutionRe
 		return CancelExecutionResult{}, err
 	}
 	raw, evidence := buildServiceCancel(a.Source.Scope, r, time.Now())
-	expires := time.Now().Add(5 * time.Second)
-	if a.AuthorizationExpiresAt.Before(expires) {
-		expires = a.AuthorizationExpiresAt
-	}
+	expires := a.limitAuthorization(time.Now().Add(5 * time.Second))
 	approval := TestTradeApproval{PermissionProfile: relayTestExecutionProfile,
 		ExecutionPermission: &TestExecutionPermission{Cancel: true}, AssessmentID: "relay-order-service-v1",
 		CommandSHA256: commandDigest(raw), ExpiresAt: timeutil.FormatRFC3339Nano(expires), CancelReceiptID: receipt}

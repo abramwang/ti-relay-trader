@@ -9,16 +9,17 @@ import (
 // Display-only eligibility, never a reusable command permission. Publication
 // still checks the current raw heartbeat, source binding and order evidence.
 type TerminalExecutionView struct {
-	SubmitAuthorized bool                  `json:"submit_authorized"`
-	CancelAuthorized bool                  `json:"cancel_authorized"`
-	SubmitEnabled    bool                  `json:"submit_enabled"`
-	CancelEnabled    bool                  `json:"cancel_enabled"`
-	ValidUntil       time.Time             `json:"valid_until"`
-	TradeDate        string                `json:"trade_date"`
-	PriceSource      string                `json:"price_source"`
-	Reason           string                `json:"reason"`
-	CFFEX            *CFFEXExecutionView   `json:"cffex,omitempty"`
-	Markets          []MarketExecutionView `json:"markets,omitempty"`
+	SubmitAuthorized        bool                  `json:"submit_authorized"`
+	CancelAuthorized        bool                  `json:"cancel_authorized"`
+	AuthorizationPersistent bool                  `json:"authorization_persistent,omitempty"`
+	SubmitEnabled           bool                  `json:"submit_enabled"`
+	CancelEnabled           bool                  `json:"cancel_enabled"`
+	ValidUntil              time.Time             `json:"valid_until"`
+	TradeDate               string                `json:"trade_date"`
+	PriceSource             string                `json:"price_source"`
+	Reason                  string                `json:"reason"`
+	CFFEX                   *CFFEXExecutionView   `json:"cffex,omitempty"`
+	Markets                 []MarketExecutionView `json:"markets,omitempty"`
 }
 
 type MarketExecutionView struct {
@@ -41,10 +42,11 @@ type CFFEXExecutionView struct {
 func (s *TestOrderService) TerminalExecution(account TerminalAccount, now time.Time) TerminalExecutionView {
 	v := TerminalExecutionView{Reason: "relay_account_read_only", PriceSource: "meridian_futures_snapshot.v1"}
 	a, ok := s.accounts[account.AccountID]
-	if !ok || a.Source.Scope.Route != account.Route || !now.Before(a.AuthorizationExpiresAt) {
+	if !ok || a.Source.Scope.Route != account.Route || !a.authorizationActive(now) {
 		return v
 	}
 	v.SubmitAuthorized, v.CancelAuthorized = a.SubmitEnabled, a.CancelEnabled
+	v.AuthorizationPersistent = a.AuthorizationPersistent
 	for _, p := range a.Markets {
 		v.Markets = append(v.Markets, MarketExecutionView{MarketExecutionPolicy: *cloneMarketPolicy(&p)})
 	}
@@ -74,8 +76,8 @@ func (s *TestOrderService) TerminalExecution(account TerminalAccount, now time.T
 				continue
 			}
 			m.SubmitEnabled, m.CancelEnabled = a.SubmitEnabled && h.AcceptingTradeCommands, a.CancelEnabled && h.AcceptingCancelCommands
-			m.ValidUntil = h.ProducedAt.Add(5 * time.Second)
-			for _, limit := range []time.Time{a.AuthorizationExpiresAt, end, account.Capture.ValidUntil} {
+			m.ValidUntil = a.limitAuthorization(h.ProducedAt.Add(5 * time.Second))
+			for _, limit := range []time.Time{end, account.Capture.ValidUntil} {
 				if limit.Before(m.ValidUntil) {
 					m.ValidUntil = limit
 				}
@@ -89,8 +91,8 @@ func (s *TestOrderService) TerminalExecution(account TerminalAccount, now time.T
 		if end, open := cffexIndexSessionEnd(local); open {
 			v.CFFEX.SubmitEnabled = a.SubmitEnabled && h.AcceptingTradeCommands
 			v.CFFEX.CancelEnabled = a.CancelEnabled && h.AcceptingCancelCommands
-			v.CFFEX.ValidUntil = h.ProducedAt.Add(5 * time.Second)
-			for _, limit := range []time.Time{a.AuthorizationExpiresAt, end, account.Capture.ValidUntil} {
+			v.CFFEX.ValidUntil = a.limitAuthorization(h.ProducedAt.Add(5 * time.Second))
+			for _, limit := range []time.Time{end, account.Capture.ValidUntil} {
 				if limit.Before(v.CFFEX.ValidUntil) {
 					v.CFFEX.ValidUntil = limit
 				}
@@ -103,8 +105,8 @@ func (s *TestOrderService) TerminalExecution(account TerminalAccount, now time.T
 	}
 	endMinute := []int{615, 690, 900}[segment-1]
 	end := time.Date(local.Year(), local.Month(), local.Day(), endMinute/60, endMinute%60, 0, 0, local.Location())
-	v.ValidUntil = h.ProducedAt.Add(5 * time.Second)
-	for _, limit := range []time.Time{a.AuthorizationExpiresAt, end, account.Capture.ValidUntil} {
+	v.ValidUntil = a.limitAuthorization(h.ProducedAt.Add(5 * time.Second))
+	for _, limit := range []time.Time{end, account.Capture.ValidUntil} {
 		if limit.Before(v.ValidUntil) {
 			v.ValidUntil = limit
 		}

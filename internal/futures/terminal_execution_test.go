@@ -84,4 +84,20 @@ func TestOrderServiceTerminalDatabaseAndPolicy(t *testing.T) {
 	if _, err := r.NewOrderService(ctx, "unused", name, market); err == nil {
 		t.Fatal("production route accepted")
 	}
+	r.manifest.Accounts[0].Scope, _ = manualScopeFixture(t)
+	r.manifest.Accounts[0].Execution = &TerminalExecutionConfig{SubmitEnabled: true, CancelEnabled: true, AuthorizationPersistent: true,
+		CommandGroup: "existing-group", Markets: []MarketExecutionPolicy{manualPolicyFixture()}}
+	s, err = r.NewOrderService(ctx, "unused", name, market)
+	if err != nil || !s.accounts["600102001"].AuthorizationPersistent || !s.accounts["600102001"].AuthorizationExpiresAt.IsZero() {
+		t.Fatal("explicit persistent TEST policy not loaded", err)
+	}
+	r.manifest.Accounts[0].Execution.AuthorizationExpiresAt = "2026-12-09T23:59:59+08:00"
+	if _, err := r.NewOrderService(ctx, "unused", name, market); err == nil {
+		t.Fatal("ambiguous expiry accepted")
+	}
+	r.manifest.Accounts[0].Execution.AuthorizationExpiresAt = ""
+	r.manifest.Accounts[0].Execution.AuthorizationPersistent = false
+	if _, err := r.NewOrderService(ctx, "unused", name, market); err == nil {
+		t.Fatal("missing expiry silently made persistent")
+	}
 }

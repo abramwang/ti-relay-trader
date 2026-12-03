@@ -63,12 +63,13 @@ type OrderMarketEvidence interface {
 // Operator-owned bindings only. Neither this policy nor a session/approval is
 // accepted in the public order intention. A nil service leaves HTTP disabled.
 type TestOrderAccount struct {
-	Source                 TestSourceConfig
-	SubmitEnabled          bool
-	CancelEnabled          bool
-	AuthorizationExpiresAt time.Time
-	CFFEX                  *CFFEXExecutionPolicy
-	Markets                []MarketExecutionPolicy
+	Source                  TestSourceConfig
+	SubmitEnabled           bool
+	CancelEnabled           bool
+	AuthorizationExpiresAt  time.Time
+	AuthorizationPersistent bool
+	CFFEX                   *CFFEXExecutionPolicy
+	Markets                 []MarketExecutionPolicy
 }
 
 type TestOrderService struct {
@@ -110,6 +111,9 @@ func NewTestOrderService(store *CommandStore, accounts []TestOrderAccount, marke
 			}
 		}
 		a.Markets = cloneMarketPolicies(a.Markets)
+		if a.AuthorizationPersistent && !a.persistentAuthorizationAllowed() {
+			return nil, ErrOrderExecutionOff
+		}
 		s.accounts[scope.Route.AccountID] = a
 	}
 	s.transport = func(c TestSourceConfig, t TestQueryTarget, a TestTradeApproval) (queryPublicationTransport, func(), error) {
@@ -155,7 +159,7 @@ func (s *TestOrderService) Submit(ctx context.Context, request OrderExecutionReq
 	if !errors.Is(err, ErrOrderRequestMissing) {
 		return OrderExecutionResult{}, err
 	}
-	if !a.SubmitEnabled || !time.Now().Before(a.AuthorizationExpiresAt) {
+	if !a.SubmitEnabled || !a.authorizationActive(time.Now()) {
 		return OrderExecutionResult{}, ErrOrderExecutionOff
 	}
 	target, err := s.target(ctx, a.Source.Scope)
@@ -190,10 +194,7 @@ func (s *TestOrderService) Submit(ctx context.Context, request OrderExecutionReq
 		return OrderExecutionResult{}, err
 	}
 	raw, evidence := buildServiceOrder(a.Source.Scope, r, binding, time.Now())
-	expires := prepared.ValidUntil
-	if a.AuthorizationExpiresAt.Before(expires) {
-		expires = a.AuthorizationExpiresAt
-	}
+	expires := a.limitAuthorization(prepared.ValidUntil)
 	approval := TestTradeApproval{PermissionProfile: relayTestExecutionProfile,
 		ExecutionPermission: &TestExecutionPermission{Submit: true},
 		AssessmentID:        "relay-order-service-v1", CommandSHA256: commandDigest(raw),

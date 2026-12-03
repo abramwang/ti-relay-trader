@@ -75,6 +75,8 @@ HTTP202只表示已取得持久登记身份，返回原始order、idempotency_ke
 
 运行配置分两层：`futures_terminal.execution_enabled`默认false；期货专用manifest账户可选`execution`包含`submit_enabled`、`cancel_enabled`（缺省false）、带时区的`authorization_expires_at`、既有`command_group`。这些均由服务端运维配置，不从心跳取得授权、不由请求覆盖。必须已有独立、名称以`_test`结尾的数据库且`current_database()`与ExpectedName一致；不自动建库/迁移/初始化Redis。启用仍需独立收件及可用撤单路径，不因编排已完成直接开放终端。
 
+用户明确授权的飞泰人工TEST作用域可设置`authorization_persistent=true`并省略/清空`authorization_expires_at`，表示直到显式撤销前持续授权，而不是延长某条命令或心跳的有效期。两者不得同时指定；未开启persistent时仍要求有效的到期时间，缺失不自动视为永久授权。该选项仅接受现有飞泰人工TEST路由、全部市场显式`manual_test=true`的配置，不扩展普通行情定价或生产权限。终端`execution.authorization_persistent`如实返回该策略；仍按所选`execution.markets[]`判断实际可报撤，不用顶层聚合布尔值代替市场状态。心跳5秒、收件健康、来源/会话、幂等、合约/tick及数量/持仓约束保持；撤销报单可单独设置`submit_enabled=false`，不强制关闭独立撤单权限。
+
 11月19日普通CFFEX服务源码增量（未部署/未配置启用）：账户manifest的`execution`可附加`"cffex":{"products":["IF","IH","IC","IM"],"max_order_qty":3}`。其中3仅为配置示例，不是已授予的额度。只接受这四类股指期货的非空、无重复产品列表及正int32手数上限；缺省不开放CFFEX，不影响原SHFE测评限制。支持B/S、O/C、speculation，多手不超过配置值；CT/CY、国债和期权不支持。仍使用Meridian原价和tick，最终报价/账户检查由柜台执行，不据此宣称保证金风控已完成。
 
 CFFEX发布仅连续日盘09:30–11:30、13:00–15:00及非周末，并核对柜台TradingDay、新鲜行情/心跳和收件健康。此时段检查不是完整节假日日历；本阶段不支持夜盘、跨会话/跨日恢复。所有生产HTTP发送仍503。

@@ -30,15 +30,24 @@ func (r *TerminalReader) NewOrderService(ctx context.Context, redisURL, expected
 		if a.Execution == nil {
 			continue
 		}
-		end, err := time.Parse(time.RFC3339Nano, a.Execution.AuthorizationExpiresAt)
+		var end time.Time
+		var err error
+		if a.Execution.AuthorizationPersistent {
+			if a.Execution.AuthorizationExpiresAt != "" {
+				return nil, ErrOrderExecutionOff
+			}
+		} else {
+			end, err = time.Parse(time.RFC3339Nano, a.Execution.AuthorizationExpiresAt)
+		}
 		if err != nil || !validID(a.Execution.CommandGroup) || len(a.Execution.CommandGroup) > 128 {
 			return nil, ErrOrderExecutionOff
 		}
 		accounts = append(accounts, TestOrderAccount{
 			Source:        TestSourceConfig{Scope: a.Scope, DeploymentID: a.DeploymentID, RedisURL: redisURL},
 			SubmitEnabled: a.Execution.SubmitEnabled, CancelEnabled: a.Execution.CancelEnabled, AuthorizationExpiresAt: end,
-			CFFEX:   cloneCFFEXPolicy(a.Execution.CFFEX),
-			Markets: cloneMarketPolicies(a.Execution.Markets),
+			AuthorizationPersistent: a.Execution.AuthorizationPersistent,
+			CFFEX:                   cloneCFFEXPolicy(a.Execution.CFFEX),
+			Markets:                 cloneMarketPolicies(a.Execution.Markets),
 		})
 	}
 	store, err := NewCommandStore(r.db)

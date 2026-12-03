@@ -2,6 +2,18 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 12月3日飞泰人工TEST授权常开
+
+用户明确要求测试终端报单权限保持开启。已将600102001的人工TEST策略改为`authorization_persistent=true`，移除原12月9日到期时间；报单和原有撤单开关均保持true，直到用户明确调整。范围仍是原DCE市场、每单最多10手及原开平能力，不新增生产权限或OC授权流程，不以设置遥远日期冒充无到期。
+
+常开是Relay账户策略，不是无条件发送：新鲜心跳、当前会话/代次/TradingDay、收件健康、原生身份、合约/tick、数量及持仓/幂等规则照旧。单笔授权继续为有界短时证据，未知结果不重发；未显式选择persistent的旧策略仍按原日期到期，生产及其他账户不能借该配置获得常开权限。终端API新增可选`execution.authorization_persistent`供区分策略和当前可执行状态，OC wire不变。
+
+仅重载本机19195独立TEST终端，当前程序为`.runtime/feitai-test/manual-terminal-20261202/relay-docs-persistent`，PID2944659，保留同一私有配置、manifest、PG及全部原责任；原manifest另存`manifest.before-persistent-20261203.json`。20:33:11东八区接口实读persistent/submit_authorized/cancel_authorized均true，DCE市场submit_enabled/cancel_enabled均true，capture为running。主站仍production，生产API PID2433487、worker PID1103954均未重启，OC保持4963d会话。
+
+另发现原TEST接收器20:22:44因`capture_failed`退出，日志未给足以确定根因的底层原因，不能归因于权限到期。核对来源/epoch/会话和29条PG/Redis原文未变后，20:32沿原reply/event位点续接，现为`worker-persistent-20261203.pid/.jsonl`、PID2944366；不清位点、不补发订单、不用自动循环重启掩盖故障。这项可用性风险仍保留，授权常开不把失联伪装成可交易。
+
+Go相关包及隔离PG/race定向回归通过，覆盖持续授权、到期旧策略、生产/错账户/混合配置拒绝、陈旧心跳/收件阻断、独立撤单和显式撤销、持久幂等及短时命令期限。首次新增撤单夹具未同步其刚创建的receiver owner，按既有seed方式补齐后通过，未放宽实际收件校验。本轮未发布柜台查询、结算、报单或撤单；私有配置及运行材料不入Git。
+
 ## 12月3日r31在线首验与终端续收通过
 
 用户已部署r31。Relay核验`reference/oc_ctp_feitai_r31_online/`全部5项摘要，54条完整心跳的entry/body/字节数/SHA与当前Redis逐条一致；启动期未知代次/日期仍未知，52条登录及查询ready、44条全部入口ready，按原body复算最大就绪间隔4688ms，与材料相符。现有严格解析器无需放宽或修改协议。
