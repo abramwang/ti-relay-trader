@@ -16,6 +16,16 @@
     return {submit:String(activity.submit_count),cancel:String(activity.cancel_count),warnings,
       status:activity.publication_unknown ? `另有 ${activity.publication_unknown} 笔发送结果未知（未计入）` : "已确认发布 · 按命令去重"};
   }
+  function captureView(capture, readError, now=Date.now()) {
+    const warning=label=>({label,level:"warning"});
+    if(readError || !capture)return warning("回报收件状态未知");
+    const until=Date.parse(capture.valid_until);
+    if(capture.state==="running" && capture.ready===true && Number.isFinite(until) && until>now)
+      return {label:"回报收件正常",level:"ok"};
+    const reasons={stopped:"回报收件已停止",starting:"回报收件等待就绪",backpressured:"回报收件积压",binding_changed:"回报收件绑定未对齐",stale:"回报收件状态已过期",unavailable:"回报收件不可用"};
+    if(Object.hasOwn(reasons,capture.state))return warning(reasons[capture.state]);
+    return warning(capture.state==="running" && Number.isFinite(until) && until<=now?"回报收件状态已过期":"回报收件状态待核验");
+  }
   // Browser observations are display-only. A stale heartbeat cannot prove an
   // SDK disconnect, and an API recovery cannot prove a broker reconnection.
   class ConnectionObserver {
@@ -80,7 +90,7 @@
       return next;
     }
   }
-  const exports={activityView,ConnectionObserver,threshold,routeKey};
+  const exports={activityView,captureView,ConnectionObserver,threshold,routeKey};
   if(typeof module!=="undefined" && module.exports)module.exports=exports;
   if(!root.document)return;
   const el=id=>root.document.getElementById(id);
@@ -101,6 +111,8 @@
     if(!observer){observer=new ConnectionObserver();if(observers.size>=16)observers.delete(observers.keys().next().value);observers.set(key,observer);}
     const view=observer.observe(active,readError);
     setText("futuresMonitorConnection",view.label);el("futuresMonitorConnection").dataset.level=view.level;
+    const capture=captureView(active?.capture,readError);
+    setText("futuresCaptureStatus",capture.label);el("futuresCaptureStatus").dataset.level=capture.level;
     const hb=active?.heartbeat;
     setText("futuresMonitorSession",`会话 ${hb?.counter_session_id||"--"} · 代次 ${hb?.connection_generation??"--"}`);
     const calls=hb?.sdk_call_counts, known=!readError && calls?.scope==="counter_session";
@@ -132,4 +144,6 @@
     }
     active=account;readError=error;render();
   }};
+  // Lease expiry remains visible if a fetch stalls or the tab stops polling.
+  root.setInterval(()=>{if(active && !root.document.hidden)render();},1000);
 })(typeof window!=="undefined"?window:globalThis);

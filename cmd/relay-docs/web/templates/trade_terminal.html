@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .FuturesOnly}}Relay Futures - TEST{{if not .FuturesTrading}} 只读{{end}}{{else}}Relay Trader - 交易终端{{end}}</title>
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261202-1">
-  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261202-2">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261203-3">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
 <body data-terminal-prefix="{{.TerminalPrefix}}" data-futures-test-trading="{{.FuturesTrading}}">
@@ -222,7 +222,7 @@
             <div class="futures-monitor-context"><span id="futuresActivityDay">统计交易日 --</span><span id="futuresActivityStatus">统计尚未读取</span><span id="futuresThresholdStatus">本浏览器提示阈值</span></div>
           </div>
           <div id="futuresActivityAlert" class="futures-monitor-alert" role="alert" hidden></div>
-          <div class="futures-monitor-connection"><strong id="futuresMonitorConnection" role="status">连接状态未知</strong><span id="futuresMonitorSession">会话 -- · 代次 --</span></div>
+          <div class="futures-monitor-connection"><strong id="futuresMonitorConnection" role="status">连接状态未知</strong><strong id="futuresCaptureStatus" role="status">回报收件状态未知</strong><span id="futuresMonitorSession">会话 -- · 代次 --</span></div>
           <div id="futuresSDKCounts" class="futures-monitor-sdk">SDK本进程调用：报单 -- · 撤单 --</div>
           <details class="futures-monitor-history"><summary>连接记录</summary><ol id="futuresConnectionHistory"></ol></details>
         </div>
@@ -1008,7 +1008,7 @@
   <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261203-2"></script>
   <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261202-1"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261202-1"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-monitor.js?v=20261203-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-monitor.js?v=20261203-3"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261202-2"></script>
 </body>
 </html>

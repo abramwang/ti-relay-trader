@@ -1,9 +1,25 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
-const {activityView,ConnectionObserver,threshold,routeKey}=require("../../cmd/relay-docs/web/static/futures-monitor.js");
+const {activityView,captureView,ConnectionObserver,threshold,routeKey}=require("../../cmd/relay-docs/web/static/futures-monitor.js");
 const now=Date.parse("2026-12-02T14:00:00Z");
 const account=(extra={})=>({account_id:"600102001",route:{env:"test",broker_id:"ctp_1022",gateway_id:"600102001"},connection_state:"execution",heartbeat:{counter_session_id:"first",connection_generation:1,broker_ready:true,produced_at:new Date(now).toISOString(),...extra}});
 const stats={scope:"relay_published_commands",trade_date:"20261202",submit_count:6,cancel_count:1,publication_unknown:0};
+test("capture readiness is separate from broker login and expires without a new response",()=>{
+  const healthy={state:"running",ready:true,valid_until:new Date(now+15000).toISOString()};
+  assert.equal(captureView(healthy,"",now).level,"ok");
+  assert.match(captureView(healthy,"",now+15000).label,/已过期/);
+  for(const [state,text] of [["stopped","已停止"],["starting","等待就绪"],["backpressured","积压"],["binding_changed","未对齐"],["stale","已过期"],["unavailable","不可用"]]){
+    const capture={...healthy,state,ready:false};
+    assert.match(captureView(capture,"",now).label,new RegExp(text));
+    assert.equal(captureView(capture,"",now).level,"warning");
+    const o=new ConnectionObserver();
+    assert.match(o.observe({...account(),capture},"",now).label,/连接成功/);
+    assert.equal(o.events.some(e=>e.label.includes("断开")),false);
+  }
+  for(const bad of [null,{...healthy,ready:false},{...healthy,valid_until:null},{...healthy,valid_until:"bad"},{...healthy,state:"unknown"}])
+    assert.equal(captureView(bad,"",now).level,"warning");
+  assert.match(captureView(healthy,"api_error",now).label,/状态未知/);
+});
 test("strictly exceeding thresholds warns; never invent zero or count unknown",()=>{
   assert.equal(activityView(stats,{submit:6,cancel:1}).warnings.length,0);
   assert.equal(activityView(stats,{submit:5,cancel:1}).warnings.length,1);

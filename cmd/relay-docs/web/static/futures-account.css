@@ -59,8 +59,9 @@ body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
 .futures-monitor-alert { border-left: 3px solid #e5484d; padding: 8px 10px; margin: 8px 0; color: #ff9b9e; background: #3a1c25; overflow-wrap: anywhere; }
 .futures-monitor-connection { display: flex; flex-wrap: wrap; gap: 5px 16px; padding-top: 7px; }
 #futuresMonitorSession { color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
-#futuresMonitorConnection[data-level="ok"] { color: #65c9a5; }
-#futuresMonitorConnection[data-level="warning"] { color: #efa66d; }
+.futures-monitor-connection strong { min-width: 0; overflow-wrap: anywhere; }
+.futures-monitor-connection [data-level="ok"] { color: #65c9a5; }
+.futures-monitor-connection [data-level="warning"] { color: #efa66d; }
 .futures-monitor-history { margin-top: 6px; color: var(--muted); }
 .futures-monitor-sdk { margin-top: 6px; color: var(--muted); overflow-wrap: anywhere; }
 .futures-monitor-history summary { cursor: pointer; }

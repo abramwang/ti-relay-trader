@@ -27,7 +27,7 @@ def review_oc_display(page, directory, out, width):
     }
     # Pause the clock installed before application scripts, then let any
     # in-flight mocked fetch settle before rendering the private display cases.
-    page.clock.pause_at(page.evaluate("Date.now()") + 1000)
+    page.clock.pause_at(datetime.fromtimestamp(page.evaluate("Date.now()") / 1000 + 1, timezone.utc))
     page.wait_for_load_state("networkidle")
     results = []
     for sample in bundle["cases"]:
@@ -90,7 +90,8 @@ def main():
             a["heartbeat"].update(broker_ready=True, connection_generation=1, trade_date="20261202")
             a["activity"] = {"scope": "relay_published_commands", "trade_date": "20261202", "day_source": "heartbeat",
                              "submit_count": 6, "cancel_count": 1, "publication_unknown": 0}
-            state = {"fail": False, "stale": False, "reads": 0}
+            a["capture"] = {"state": "running", "ready": True}
+            state = {"fail": False, "stale": False, "reads": 0, "held_terminal": []}
 
             def intercept(route):
                 request = route.request
@@ -111,11 +112,15 @@ def main():
                     return
                 if path == "/v1/futures/terminal":
                     state["reads"] += 1
+                    if state.get("hold_terminal"):
+                        state["held_terminal"].append(route)
+                        return
                     if state["fail"]:
                         route.fulfill(status=503, json={"ok": False})
                         return
                     at = datetime.now(timezone.utc) - timedelta(seconds=40 if state["stale"] else 0)
                     a["heartbeat"]["produced_at"] = at.isoformat()
+                    a["capture"]["valid_until"] = (datetime.now(timezone.utc) + timedelta(seconds=15)).isoformat()
                     data = {"accounts": [a]}
                 elif path == "/v1/status":
                     data = {"environment": "test", "status": "ok", "trading_day": {"trade_date": "20261202", "date": "20261202"}}
@@ -127,7 +132,41 @@ def main():
             page.goto(base + "/futures-test/", wait_until="domcontentloaded")
             page.wait_for_function("document.getElementById('futuresSubmitCount').textContent==='6'")
             assert "连接成功" in page.locator("#futuresMonitorConnection").inner_text()
+            assert page.locator("#futuresCaptureStatus").inner_text() == "回报收件正常"
             assert "报单 --" in page.locator("#futuresSDKCounts").inner_text()
+            for capture_state, label in [("stopped", "已停止"), ("starting", "等待就绪"),
+                                         ("backpressured", "积压"), ("binding_changed", "绑定未对齐")]:
+                a["capture"].update(state=capture_state, ready=False)
+                page.evaluate("window.dispatchEvent(new CustomEvent('relay-futures-refresh'))")
+                page.wait_for_function("label => document.getElementById('futuresCaptureStatus').textContent.includes(label)", arg=label)
+                assert page.locator("#futuresCaptureStatus").get_attribute("data-level") == "warning"
+                assert "连接成功" in page.locator("#futuresMonitorConnection").inner_text()
+                assert "断开连接" not in page.locator("#futuresConnectionHistory").inner_text()
+                if capture_state == "stopped":
+                    page.locator("#futuresMonitor").screenshot(path=str(out / f"capture-stopped-{width}.png"))
+            # A lease must expire in the page even without a new API response.
+            page.clock.pause_at(datetime.fromtimestamp(page.evaluate("Date.now()") / 1000 + 1, timezone.utc))
+            page.wait_for_load_state("networkidle")
+            state["hold_terminal"] = True
+            now = page.evaluate("Date.now()")
+            a["heartbeat"]["produced_at"] = datetime.fromtimestamp(now / 1000, timezone.utc).isoformat()
+            a["capture"].update(state="running", ready=True,
+                                valid_until=datetime.fromtimestamp((now + 500) / 1000, timezone.utc).isoformat())
+            page.evaluate("a => window.RelayFuturesMonitor.update(a)", a)
+            assert page.locator("#futuresCaptureStatus").inner_text() == "回报收件正常"
+            page.clock.run_for(1100)
+            assert page.locator("#futuresCaptureStatus").inner_text() == "回报收件状态已过期"
+            assert "断开连接" not in page.locator("#futuresConnectionHistory").inner_text()
+            a["heartbeat"]["produced_at"] = datetime.now(timezone.utc).isoformat()
+            a["capture"]["valid_until"] = (datetime.now(timezone.utc) + timedelta(seconds=15)).isoformat()
+            state["hold_terminal"] = False
+            for held in state["held_terminal"]:
+                held.fulfill(json={"ok": True, "data": {"accounts": [a]}})
+            state["held_terminal"].clear()
+            page.clock.set_system_time(datetime.now(timezone.utc))
+            page.clock.resume()
+            page.evaluate("window.dispatchEvent(new CustomEvent('relay-futures-refresh'))")
+            page.wait_for_function("document.getElementById('futuresCaptureStatus').textContent==='回报收件正常'")
             for ident, value in [("futuresSubmitThreshold", "5"), ("futuresCancelThreshold", "1")]:
                 page.locator("#" + ident).fill(value)
                 page.locator("#" + ident).press("Tab")
@@ -167,8 +206,10 @@ def main():
             page.evaluate("window.dispatchEvent(new CustomEvent('relay-futures-refresh'))")
             page.wait_for_function("document.getElementById('futuresSubmitCount').textContent==='--'")
             assert "状态未知" in page.locator("#futuresMonitorConnection").inner_text()
+            assert page.locator("#futuresCaptureStatus").inner_text() == "回报收件状态未知"
             oc_cases = review_oc_display(page, args.oc_review_directory, out, width) if args.oc_review_directory else []
             results.append({"width": width, "api_reads": state["reads"], "synthetic_only": True,
+                            "capture_states_checked": True, "lease_expiry_without_response_checked": True,
                             "local_assets": args.local_assets, "oc_display_cases": oc_cases})
             context.close()
         browser.close()

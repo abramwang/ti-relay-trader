@@ -100,7 +100,7 @@ func TestFuturesViewerPageAndProductionLinkRemainSeparate(t *testing.T) {
 	s, h := viewerFixture(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("HTML/assets must not contact backend") }))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/futures-test/", nil))
-	for _, required := range []string{`data-terminal-prefix="/futures-test"`, `data-environment="test"`, `期货 TEST · 只读`, `href="/trade"`, `src="/futures-test/assets/trade-terminal.js`} {
+	for _, required := range []string{`data-terminal-prefix="/futures-test"`, `data-environment="test"`, `期货 TEST · 只读`, `href="/trade"`, `src="/futures-test/assets/trade-terminal.js`, `id="futuresCaptureStatus" role="status"`, `回报收件状态未知`} {
 		if !strings.Contains(w.Body.String(), required) {
 			t.Fatal("missing", required)
 		}

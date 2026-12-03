@@ -52,6 +52,8 @@ def main():
             assert args.trade_date in page.locator("#futuresActivityDay").inner_text()
             assert "连接成功" in page.locator("#futuresMonitorConnection").inner_text()
             assert "登录回调确认" in page.locator("#futuresMonitorConnection").inner_text()
+            assert page.locator("#futuresCaptureStatus").inner_text() == "回报收件正常"
+            assert page.locator("#futuresCaptureStatus").get_attribute("data-level") == "ok"
             counts = page.locator("#futuresSDKCounts").inner_text()
             assert "OC尚未提供" not in counts and "--" not in counts
             assert "非当日汇总" in counts
