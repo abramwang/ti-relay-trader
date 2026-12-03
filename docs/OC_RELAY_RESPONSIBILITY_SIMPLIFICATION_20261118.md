@@ -2,6 +2,48 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 12月3日r31在线首验与终端续收通过
+
+用户已部署r31。Relay核验`reference/oc_ctp_feitai_r31_online/`全部5项摘要，54条完整心跳的entry/body/字节数/SHA与当前Redis逐条一致；启动期未知代次/日期仍未知，52条登录及查询ready、44条全部入口ready，按原body复算最大就绪间隔4688ms，与材料相符。现有严格解析器无需放宽或修改协议。
+
+实际路由仍为`test / ctp_1022 / 600102001 / 600102001`，新session为`ctpproc-4963dca314672e940b50ce21d3e7e3bf`，代次1、TradingDay20261203。真实登录成功观测时间为19:23:19.768东八区、SDK请求2；断连观测为null，本进程SDK报单/撤单调用均0。完整标准订单、持仓及资金范围未核验项仍为false，不因正常心跳升级。材料报告部署提交`3c519142beccc0c5ce9fc2186f55f4f8c808c1fa`及程序指纹，Relay没有远程读取运行中的可执行文件，也未独立审计结算SDK动作。
+
+### 独立现场结果
+
+| 项目 | 结果及范围 |
+| --- | --- |
+| 连续只读观察 | 19:46:42.622至19:51:48.207东八区，305.585秒、82条心跳，全部当前会话就绪；无解析错误、阻断或代次变化 |
+| 实测时效 | body时间最大相邻间隔4931ms；298次约1秒采样，最新body最大年龄4870ms、达到5秒样本0。轮询采样不证明采样间隙从未陈旧，也不是硬实时保证 |
+| 来源及业务流 | run_id/epoch不变；查询流49条、交易流25条，尾ID和两组pending/lag=0均前后不变；reply77/event41/DLQ尾位点不变，无新增命令 |
+| 原文保全 | PG既有11条reply、18条event，共237056字节，逐条与Redis及持久摘要一致；各1条原隔离记录保持隔离，没有为清零标记成功 |
+| 终端真实GET | 桌面1440x1000、手机390x844均展示“连接成功·登录回调确认”、原生时间、SDK本进程0/0及当日Relay发布0/0；无JS错误、业务写请求或生产API越界，无合成事实注入 |
+| 现场不足 | 19:48:42一次终端GET暂时不可用，19:48:57恢复；未定位根因，不据后续成功宣称网络整日稳定。4931ms离5秒仍较近，继续记录实际时效，不延长期限 |
+
+### Relay收件已对齐
+
+此前`binding_changed`来自昨日停止的接收器，不是r31未登录。检查无活动接收实例、来源/epoch/PG服务及原文后，仅将私有capture配置的session/TradingDay对齐本轮，并启动现有`relay-ctp-worker`独立TEST程序。服务ID、数据库、来源和消费责任不换，重新接管时按既有事务规则轮换owner，**cursor及原文计数不变**：reply=`1796219414119-0`、event=`1796219414586-0`。19:50:50健康记录为running，终端`capture.ready=true`；不回放旧命令，不创建OC消费组、不清pending。
+
+独立TEST接收器运行位置仍在`.runtime/feitai-test/manual-terminal-20261202/`，本轮为`worker-r31.pid/.jsonl`和`relay-ctp-worker-r31`；配置变更前保留`capture.before-r31.json`。持续服务保留运行，无自动重启脚本。主站仍production，生产API/worker、独立终端服务及权限配置未重启或修改；现有人工TEST许可仍受当前收件/心跳条件约束，没有借本次核验扩大权限。
+
+原文及只读报告在`.runtime/feitai-test/r31-online-20261203T114641Z/`，浏览器证据在`outputs/recovery/futures-monitor-r31-live-20261203-r2/`，均不入Git。本轮新增可复跑私有材料回归及真实GET监控页面检查；首次测试脚本的摘要数字类型、折叠连接记录读取方式已修正，不是OC解析或页面故障。
+
+```bash
+RELAY_OC_ONLINE_HEARTBEAT_DIR="$PWD/reference/oc_ctp_feitai_r31_online" \
+  go test ./internal/futures -run TestOCPrivateOnlineHeartbeatReview -count=1 -v
+.venv/bin/python tests/integration/futures_monitor_live_smoke.py \
+  --base-url http://127.0.0.1:9092 \
+  --session ctpproc-4963dca314672e940b50ce21d3e7e3bf --trade-date 20261203 \
+  --output outputs/recovery/futures-monitor-r31-live-new
+```
+
+### 下一步无需重复材料
+
+1. **可以进入已有人工TEST报撤验证**：分别对照Relay唯一发布计数、OC进程SDK计数和真实订单/成交/撤成；两种计数不相加，不把历史journal attempts当SDK调用。当前本进程为0，尚无在线增量验证。本轮不代用户发单、补单或平仓。
+2. **连接场景独立安排**：真实断连/重连尚未发生，null不能当“断连已测试”。先核对当前活动单，再在明确受控窗口验证断连原因/时间、成功登录及代次、重连不清SDK计数。无需为当前正常会话再次重启或确认结算。
+3. **既有网页同毫秒重连修正仍待发布**：本轮真实普通登录/计数已可显示，没有为边界修正重启生产网页服务；受控重连验证前部署已提交修正，不再增加OC协议或计数平台。
+
+这关闭“新版完整心跳到达、当前会话续收、前台真实诊断显示”的首验，不等于真实报撤计数增量、断连恢复、整日稳定性、CFFEX或生产验收通过。以下旧现场状态按时间保留。
+
 ## 12月3日完整心跳与调度补交通过
 
 `reference/oc_ctp_heartbeat_followup_20261203/`的13项摘要全部通过。旧固定实现`da599a4`的完整主循环样例已补齐；调度修正固定为`d7b9ea271a66c27cf556a2f72f9c209144020c16`。材料明确仅本地验证、未部署。**此前要求补一条完整心跳的事项已关闭，Relay不需要修改解析器、wire或5秒时效，也不再索取同类材料。**
