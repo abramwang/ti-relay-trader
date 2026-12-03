@@ -138,6 +138,11 @@ func followTestPairMode(ctx context.Context, source *TestStreamSource, store *St
 			if err := check.Err(); err != nil {
 				return err
 			}
+			if p.Phase == "reconnecting" {
+				// Invalidate this lane immediately. The healthy peer cannot renew
+				// it; only a full verified read cycle can restore readiness.
+				return health.observe(check, *p)
+			}
 			if p.Phase == "backpressured" {
 				// Close publication readiness before draining. Projection alone
 				// must not renew ingress health without a verified subsequent read.

@@ -106,7 +106,8 @@ func (w *captureHealthWriter) observe(ctx context.Context, p ResidentCaptureProg
 			role = k
 		}
 	}
-	if role == "" || !p.CheckpointVerified || !oneOf(p.Phase, "captured", "idle", "waiting_stream", "backpressured") {
+	reconnecting := p.Phase == "reconnecting"
+	if role == "" || (!p.CheckpointVerified && !reconnecting) || !oneOf(p.Phase, "captured", "idle", "waiting_stream", "backpressured", "reconnecting") {
 		return ErrCaptureUnavailable
 	}
 	// Column names come from the two hard-coded roles, never input SQL.
@@ -118,7 +119,7 @@ func (w *captureHealthWriter) observe(ctx context.Context, p ResidentCaptureProg
 	// the middle of a health write, before the final stopped update can commit.
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	result, err := w.conn.ExecContext(writeCtx, `UPDATE futures_capture_health SET `+role+`_checked_at=CASE WHEN $4 THEN NULL ELSE clock_timestamp() END,`+role+`_owner=$3,`+role+`_backpressured=$4,state=CASE WHEN $4 OR `+other+`_backpressured THEN 'backpressured' WHEN `+other+`_checked_at IS NULL THEN 'starting' ELSE 'running' END,updated_at=clock_timestamp() WHERE route_key=$1 AND owner_id=$2 AND state<>'stopped'`, w.key, w.owner, p.Checkpoint.Owner, p.Phase == "backpressured")
+	result, err := w.conn.ExecContext(writeCtx, `UPDATE futures_capture_health SET `+role+`_checked_at=CASE WHEN $4 OR $5 THEN NULL ELSE clock_timestamp() END,`+role+`_owner=$3,`+role+`_backpressured=$4,state=CASE WHEN $4 OR `+other+`_backpressured THEN 'backpressured' WHEN $5 OR `+other+`_checked_at IS NULL THEN 'starting' ELSE 'running' END,updated_at=clock_timestamp() WHERE route_key=$1 AND owner_id=$2 AND state<>'stopped'`, w.key, w.owner, p.Checkpoint.Owner, p.Phase == "backpressured", reconnecting)
 	if err != nil {
 		return err
 	}

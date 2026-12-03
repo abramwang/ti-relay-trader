@@ -27,7 +27,11 @@ func NewRedisStreamReader(client *redis.Client) (*RedisStreamReader, error) {
 }
 
 func (r *RedisStreamReader) XInfoStream(ctx context.Context, key string) *redis.XInfoStreamCmd {
-	return r.client.XInfoStream(ctx, key)
+	cmd := r.client.XInfoStream(ctx, key)
+	if err := cmd.Err(); err != nil {
+		cmd.SetErr(redisCaptureReadError("redis_stream_info", err))
+	}
+	return cmd
 }
 
 func (r *RedisStreamReader) ReadStream(ctx context.Context, key, cursor string, limit int) (any, error) {
@@ -37,7 +41,8 @@ func (r *RedisStreamReader) ReadStream(ctx context.Context, key, cursor string, 
 	if _, err := streamID(cursor); err != nil {
 		return nil, err
 	}
-	return r.client.Do(ctx, "XREAD", "COUNT", limit, "STREAMS", key, cursor).Result()
+	raw, err := r.client.Do(ctx, "XREAD", "COUNT", limit, "STREAMS", key, cursor).Result()
+	return raw, redisCaptureReadError("redis_xread", err)
 }
 
 var ErrStreamHistory = errors.New("futures stream history continuity not established")

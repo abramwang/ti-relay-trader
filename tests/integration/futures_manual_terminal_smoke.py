@@ -62,8 +62,11 @@ def main():
             page.wait_for_function("document.getElementById('futuresOrderPreviewResult').textContent.includes('\u4eba\u5de5\u9650\u4ef7')")
             # Observe eligibility, never click the submit or cancel control.
             page.wait_for_function("!document.getElementById('submitOrderButton').disabled")
+            submit = page.locator("#submitOrderButton")
+            submit.scroll_into_view_if_needed()
+            assert submit.is_visible() and submit.is_enabled()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2")
-            checks.append({"viewport": [width, height], "preview": page.locator("#futuresOrderPreviewResult").inner_text(), "permission": page.locator("#futuresExecutionPermission").inner_text()})
+            checks.append({"viewport": [width, height], "preview": page.locator("#futuresOrderPreviewResult").inner_text(), "permission": page.locator("#futuresExecutionPermission").inner_text(), "submit_text": submit.inner_text(), "submit_enabled": submit.is_enabled()})
             page.screenshot(path=str(out / f"test-{width}.png"), full_page=True)
             page.close()
         browser.close()

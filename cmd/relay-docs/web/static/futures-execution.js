@@ -46,6 +46,19 @@
     if (exchange === "CFFEX") return intent.qty <= p.max_order_qty && ["O","C"].includes(intent.offset_type) && p.products?.includes(intent.security_id.match(/^([A-Z]+)\d{4}\.CFFEX$/)?.[1]);
     return intent.trade_side === "B" && intent.offset_type === "O" && intent.qty === 1;
   }
+  function unavailableReason(a, exchange) {
+    if (unavailable || !a || a.connection_error) return "TEST 终端连接不可用";
+    if (a.ledger_error || a.local_order_error) return "TEST 订单账本读取失败";
+    if (a.execution?.reason === "relay_capture_unavailable") {
+      const state = a.capture?.state;
+      return state === "stopped" ? "TEST 回报收件已停止 · 暂停报单" : state === "starting" ? "TEST 回报收件正在恢复 · 暂停报单" : "TEST 回报收件未就绪 · 暂停报单";
+    }
+    if (a.execution?.submit_authorized === false) return "TEST 报单权限未开放";
+    if (a.heartbeat?.broker_ready === false) return "TEST 柜台尚未登录";
+    if (a.heartbeat?.settlement_confirmed === false) return "TEST 当日结算未确认";
+    if (!exchange) return "请选择期货合约";
+    return "TEST 报单状态未就绪或已过期";
+  }
   function unresolved(a) {
     return activeRecords(a).some(r => r.kind === "submit" && !["rejected","not_published"].includes(r.state) && !observed(r,a));
   }
@@ -54,7 +67,7 @@
     const exchange = intent?.security_id?.split(".")[1];
     const valid = intent && intent.account_id === selected && /^\d{8}$/.test(intent.trade_date) && intent.trade_date === a?.execution?.trade_date && /^[A-Z][A-Z0-9]{0,79}\.[A-Z][A-Z0-9]{0,7}$/.test(intent.security_id) && allowedIntent(a,intent,exchange) && /^\d+(?:\.\d+)?$/.test(intent.price) && /[1-9]/.test(intent.price);
     const enabled = !busy && records.length < 100 && permission(a,"submit",exchange) && valid && !unresolved(a);
-    const reason = storageError || (unresolved(a) ? "上一笔报单待核对" : !permission(a,"submit",exchange) ? "TEST 报单权限关闭或状态已过期" : !valid ? "超出账户市场配置或开平能力" : busy ? "请求处理中" : records.length >= 100 ? "请求记录已满 · 待核对" : a.execution.price_source === "manual_test_limit.v1" ? "TEST · 人工限价 · 柜台受理" : "TEST · Meridian 定价");
+    const reason = storageError || (unresolved(a) ? "上一笔报单待核对" : !permission(a,"submit",exchange) ? unavailableReason(a,exchange) : !valid ? "请填写有效的合约、价格、手数和开平" : busy ? "请求处理中" : records.length >= 100 ? "请求记录已满 · 待核对" : a.execution.price_source === "manual_test_limit.v1" ? "TEST · 人工限价 · 柜台受理" : "TEST · Meridian 定价");
     return {enabled,reason};
   }
   function canCancel(row) {

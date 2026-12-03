@@ -104,15 +104,24 @@ func (p *TestQueryPublisher) verifyTransportStream(ctx context.Context, suffix s
 		return ErrStreamIdentity
 	}
 	info, err := p.client.Info(ctx, "server").Result()
-	if err != nil || !strings.Contains(info, "\r\nrun_id:"+p.target.ServerRunID+"\r\n") {
+	if err != nil {
+		return errors.Join(ErrQueryPublishGate, redisCaptureReadError("redis_server", err))
+	}
+	if !strings.Contains(info, "\r\nrun_id:"+p.target.ServerRunID+"\r\n") {
 		return ErrQueryPublishGate
 	}
 	epoch, err := p.client.Get(ctx, p.prefix()+":cmd.trade:transport-epoch").Result()
-	if err != nil || epoch != p.target.Epoch {
+	if err != nil {
+		return errors.Join(ErrQueryPublishGate, redisCaptureReadError("redis_epoch", err))
+	}
+	if epoch != p.target.Epoch {
 		return ErrQueryPublishGate
 	}
 	groups, err := p.client.XInfoGroups(ctx, p.prefix()+":"+suffix).Result()
-	if err != nil || len(groups) != 1 || groups[0].Name != p.target.Group {
+	if err != nil {
+		return errors.Join(ErrQueryPublishGate, redisCaptureReadError("redis_groups", err))
+	}
+	if len(groups) != 1 || groups[0].Name != p.target.Group {
 		return ErrQueryPublishGate
 	}
 	return nil

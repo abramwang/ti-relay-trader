@@ -35,6 +35,8 @@ type ResidentCaptureProgress struct {
 	CheckpointVerified bool                 `json:"checkpoint_verified"`
 	Captured           int                  `json:"captured"`
 	StopReason         string               `json:"stop_reason,omitempty"`
+	FailureStage       string               `json:"failure_stage,omitempty"`
+	FailureReason      string               `json:"failure_reason,omitempty"`
 	BusinessAuthorized bool                 `json:"business_authorized"`
 	LocalProjection    *LocalProjectionPage `json:"local_projection,omitempty"`
 	ReplyProjection    *ReplyProjectionPage `json:"reply_projection,omitempty"`
@@ -82,6 +84,13 @@ func followTestStream(ctx context.Context, source *TestStreamSource, store *Stre
 		return emit(p)
 	}
 	defer func() {
+		p.FailureStage, p.FailureReason = "", ""
+		var readErr *captureReadError
+		if errors.As(result, &readErr) {
+			p.FailureStage, p.FailureReason = readErr.stage, readErr.reason
+		} else if errors.Is(result, ErrQueryPublishGate) {
+			p.FailureStage, p.FailureReason = "transport_binding", "source_epoch_or_group_changed"
+		}
 		p.CheckpointVerified = false
 		if opened {
 			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -139,9 +148,19 @@ func followTestStream(ctx context.Context, source *TestStreamSource, store *Stre
 				return 0, false, err
 			}
 			if !opened {
+				if !p.CheckpointVerified {
+					cp, err := store.captureCheckpoint(stepCtx, cfg)
+					if err != nil {
+						return 0, false, err
+					}
+					if cp.Owner != actual.Owner || cp.Cursor != actual.Cursor || cp.Registered != actual.Registered {
+						return 0, false, ErrStreamOwner
+					}
+					p.Checkpoint, p.CheckpointVerified = cp, true
+				}
 				kind, err := source.reader.client.Type(stepCtx, key).Result()
 				if err != nil {
-					return 0, false, err
+					return 0, false, redisCaptureReadError("redis_stream_type", err)
 				}
 				if kind == "none" {
 					if actual.Registered {
@@ -169,7 +188,7 @@ func followTestStream(ctx context.Context, source *TestStreamSource, store *Stre
 				// reading a page that cannot fit or retaining its body in memory.
 				info, err := source.reader.client.XInfoStream(stepCtx, key).Result()
 				if err != nil {
-					return 0, false, err
+					return 0, false, redisCaptureReadError("redis_stream_info", err)
 				}
 				if err := checkStreamHistory(info, p.Checkpoint.Cursor); err != nil {
 					return 0, false, err
@@ -223,10 +242,17 @@ func followTestStream(ctx context.Context, source *TestStreamSource, store *Stre
 			if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 				return ctx.Err()
 			}
-			return err
+			var readErr *captureReadError
+			if service == nil || !errors.As(err, &readErr) || !readErr.retry {
+				return err
+			}
+			p.FailureStage, p.FailureReason = readErr.stage, readErr.reason
+			p.CheckpointVerified = false
 		}
 		phase := "idle"
-		if backlog != nil {
+		if err != nil {
+			phase = "reconnecting"
+		} else if backlog != nil {
 			phase = "backpressured"
 		} else if waiting {
 			phase = "waiting_stream"
@@ -235,6 +261,10 @@ func followTestStream(ctx context.Context, source *TestStreamSource, store *Stre
 		}
 		phaseChanged := p.Phase != phase
 		p.Phase = phase
+		if err == nil {
+			p.FailureStage, p.FailureReason = "", ""
+		}
+		p.LocalProjection, p.ReplyProjection = nil, nil
 		if observe != nil {
 			stepCtx, cancel := context.WithTimeout(ctx, o.StepTimeout)
 			err := observe(stepCtx, h, &p)
@@ -296,7 +326,7 @@ func verifyResidentTail(ctx context.Context, source *TestStreamSource, store *St
 	}
 	response, err := source.reader.client.Do(ctx, "XRANGE", h.stream, cursor, cursor, "COUNT", 1).Result()
 	if err != nil {
-		return err
+		return redisCaptureReadError("redis_cursor_original", err)
 	}
 	rows, err := decodeStreamRead(h.stream, "0-0", 1, []any{[]any{h.stream, response}})
 	if err != nil || len(rows) != 1 || rows[0].EntryID != cursor || !bytes.Equal(rows[0].Raw, raw) {

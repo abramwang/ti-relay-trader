@@ -36,6 +36,20 @@ function response(url,opts) {
 function record(p) { return JSON.parse([...p.storage.values()][0])[0]; }
 function row(p) { return {account_id:p.a.account_id,trade_date:"20261119",counter_session_id:"new",gateway_order_id:"relay-web-order-original",symbol:"rb2701",exchange:"SHFE",gateway_status:"working",leaves_qty:1}; }
 
+test("persistent authorization does not hide a stopped or reconnecting receiver",()=>{
+  const p=fixture();
+  Object.assign(p.a.execution,{authorization_persistent:true,submit_authorized:true,submit_enabled:false,reason:"relay_capture_unavailable"});
+  p.a.capture={ready:false,state:"stopped"};
+  assert.equal(p.engine.sync(p.intent).enabled,false);
+  assert.match(p.engine.sync(p.intent).reason,/收件已停止/);
+  p.a.capture.state="starting";
+  assert.match(p.engine.sync(p.intent).reason,/收件正在恢复/);
+  Object.assign(p.a.execution,{submit_enabled:true,reason:""});
+  p.a.capture={ready:true,state:"running"};
+  assert.equal(p.engine.sync(p.intent).enabled,true);
+  assert.equal(p.calls.length,0);
+});
+
 test("manual TEST price needs explicit market policy and uses counter trading day",async()=>{
   const p=fixture();
   p.a.execution.price_source="manual_test_limit.v1";
