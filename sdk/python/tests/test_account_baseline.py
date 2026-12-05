@@ -44,7 +44,7 @@ class BaselineOpener:
     def manifest(self, identity):
         queries = []
         for resource, action in (("asset", "account.asset.query"), ("positions", "account.positions.query"),
-                                 ("orders", "order.list.query"), ("fills", "trade.list.query")):
+                                 ("orders", "order.list.query"), ("fills", "fill.list.query")):
             count = 1 if resource == "asset" else len(self.rows[resource])
             queries.append({"resource": resource, "action": action, "origin_message_id": "query-" + resource,
                             "query_id": None, "counter_session_id": "session-1", "connection_generation": 1,
@@ -205,7 +205,7 @@ class AccountBaselineTests(unittest.TestCase):
                 self.read(BaselineOpener(mutate=mutate))
 
     def test_query_proof_and_scope_are_not_inferred_from_complete_label(self):
-        cases = ("query_missing", "query_partial", "query_count", "query_context", "query_page", "query_reused", "coverage", "watermarks", "cash", "cash_integer", "scope", "revision", "atomic")
+        cases = ("query_missing", "query_partial", "query_count", "query_context", "query_page", "query_reused", "query_action", "coverage", "watermarks", "cash", "cash_integer", "scope", "revision", "atomic")
         for case in cases:
             with self.subTest(case=case):
                 def mutate(path, data, count):
@@ -217,6 +217,7 @@ class AccountBaselineTests(unittest.TestCase):
                     if case == "query_context": data["queries"][0]["counter_session_id"] = "other"
                     if case == "query_page": data["queries"][0]["pages"][0]["page_index"] = 1
                     if case == "query_reused": data["queries"][1]["origin_message_id"] = data["queries"][0]["origin_message_id"]
+                    if case == "query_action": data["queries"][3]["action"] = "trade.list.query"
                     if case == "coverage": data["consistency"]["coverage_verified"] = False
                     if case == "watermarks": del data["consistency"]["source_watermarks"]
                     if case == "cash": data["cash"] = None

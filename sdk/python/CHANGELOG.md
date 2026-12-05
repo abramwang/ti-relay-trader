@@ -6,6 +6,9 @@
   explicit fixed-ID reads. Preserve manifest, every response's original bytes,
   all declared resources and final validity; validate scope, string versions,
   query proof structure, continuous pages and canonical digests.
+- Match securities fill-query proofs to the existing `fill.list.query` action,
+  not the distinct futures `trade.list.query` action. Reject mismatched proofs;
+  this correction does not publish a new SDK version or capability.
 - Bound rows/pages and cumulative response bytes; partial, invalidated, expired,
   malformed and unavailable reads fail with retained evidence, never refresh,
   switch IDs or recommend automatic retries. This is source-only preparation:

@@ -54,6 +54,10 @@ type wire struct {
 	OriginMessageID      string                     `json:"origin_message_id"`
 	Action               string                     `json:"action"`
 	ResultType           string                     `json:"result_type"`
+	EventType            string                     `json:"event_type"`
+	GatewayOrderID       string                     `json:"gateway_order_id"`
+	RequestID            string                     `json:"request_id"`
+	IdempotencyKey       string                     `json:"idempotency_key"`
 	Status               string                     `json:"status"`
 	SentAt               time.Time                  `json:"sent_at"`
 	ProducedAt           time.Time                  `json:"produced_at"`
@@ -158,6 +162,9 @@ func Assemble(src ledger.CurrentBaselineSources, collectionID string, started ti
 		return c, err
 	}
 	if err := appendCommandObservations(&c, src.TradeCommands, &budget); err != nil {
+		return c, err
+	}
+	if err := appendCommandOutputs(&c, src.TradeCommands, &budget); err != nil {
 		return c, err
 	}
 	if src.SourceHealth != nil {

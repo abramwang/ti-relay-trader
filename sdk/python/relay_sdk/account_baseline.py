@@ -165,7 +165,7 @@ class _Reader:
 def _query_evidence(reader, manifest, scope):
     """Check the published query proof structure, not broker economic semantics."""
     actions = {"asset": "account.asset.query", "positions": "account.positions.query",
-               "orders": "order.list.query", "fills": "trade.list.query"}
+               "orders": "order.list.query", "fills": "fill.list.query"}
     seen, messages, origins = set(), set(), set()
     for query in manifest["queries"]:
         reader.check(isinstance(query, dict), "invalid query proof")

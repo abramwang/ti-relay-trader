@@ -17,10 +17,23 @@ type CurrentBaselineCommandSources struct {
 	Archives      []CurrentBaselineCommandArchive
 	Orders        []CurrentBaselineRecord
 	Registrations []SecuritiesCommandRecord
+	Outputs       []CurrentBaselineCommandOutput
+}
+
+type CurrentBaselineCommandOutput struct {
+	Archive                CurrentBaselineArchive
+	IndexedOriginMessageID string
 }
 
 func readCurrentBaselineCommands(ctx context.Context, tx *sql.Tx, scope CurrentBaselineScope, budget *int) (*CurrentBaselineCommandSources, error) {
 	out := &CurrentBaselineCommandSources{Archives: []CurrentBaselineCommandArchive{}, Orders: []CurrentBaselineRecord{}}
+	ids, seen := []string{}, map[string]bool{}
+	addID := func(id string) {
+		if id != "" && !seen[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
 	account := scope.AccountID
 	available, err := securitiesCommandTracking(ctx, tx)
 	if err != nil {
@@ -44,6 +57,7 @@ func readCurrentBaselineCommands(ctx context.Context, tx *sql.Tx, scope CurrentB
 				return nil, ErrCurrentBaselineLimit
 			}
 			out.Registrations = append(out.Registrations, r)
+			addID(r.MessageID)
 		}
 		err = rows.Err()
 		rows.Close()
@@ -60,7 +74,6 @@ ORDER BY raw_stream_messages.raw_message_pk LIMIT $2`, account, currentBaselineM
 	if err != nil {
 		return nil, err
 	}
-	ids, seen := []string{}, map[string]bool{}
 	for rows.Next() {
 		var c CurrentBaselineCommandArchive
 		r := &c.Archive
@@ -74,15 +87,20 @@ ORDER BY raw_stream_messages.raw_message_pk LIMIT $2`, account, currentBaselineM
 			return nil, ErrCurrentBaselineLimit
 		}
 		out.Archives = append(out.Archives, c)
-		if c.IndexedMessageID != "" && !seen[c.IndexedMessageID] {
-			ids = append(ids, c.IndexedMessageID)
-			seen[c.IndexedMessageID] = true
-		}
+		addID(c.IndexedMessageID)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil || len(ids) == 0 {
+		out.Outputs = []CurrentBaselineCommandOutput{}
 		return out, err
+	}
+	if len(ids) > currentBaselineMaxRows {
+		return nil, ErrCurrentBaselineLimit
+	}
+	out.Outputs, err = readCurrentBaselineCommandOutputs(ctx, tx, account, ids, budget)
+	if err != nil {
+		return nil, err
 	}
 	// Include terminal rows solely as command associations, not live risks. The
 	// assembler checks every child and immutable intent against original bytes.
@@ -109,6 +127,33 @@ ORDER BY orders.order_pk LIMIT $3`, account, ids, currentBaselineMaxRows+1)
 			return nil, ErrCurrentBaselineLimit
 		}
 		out.Orders = append(out.Orders, CurrentBaselineRecord{Key: "ledger-order:" + key, Document: json.RawMessage(body)})
+	}
+	return out, rows.Err()
+}
+
+func readCurrentBaselineCommandOutputs(ctx context.Context, tx *sql.Tx, account string, ids []string, budget *int) ([]CurrentBaselineCommandOutput, error) {
+	// Origin-indexed observations, including failed/malformed replies. Unindexed
+	// and orphan outputs are not covered by this read and cannot be called closed.
+	rows, err := tx.QueryContext(ctx, `SELECT raw_message_pk::text,stream_key,stream_id,direction,stream_role,
+COALESCE(body_text,''),COALESCE(parse_error,''),received_at,COALESCE(origin_message_id,'')
+FROM raw_stream_messages WHERE account_id=$1 AND origin_message_id=ANY($2::text[]) AND stream_role<>'cmd.trade'
+ORDER BY raw_stream_messages.raw_message_pk LIMIT $3`, account, ids, currentBaselineMaxRows+1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CurrentBaselineCommandOutput{}
+	for rows.Next() {
+		var item CurrentBaselineCommandOutput
+		r := &item.Archive
+		if err = rows.Scan(&r.ArchiveID, &r.Stream, &r.EntryID, &r.Direction, &r.Role, &r.Body, &r.ParseError, &r.ReceivedAt, &item.IndexedOriginMessageID); err != nil {
+			return nil, err
+		}
+		*budget += len(r.Body)
+		if len(out) >= currentBaselineMaxRows || *budget > currentBaselineMaxBytes {
+			return nil, ErrCurrentBaselineLimit
+		}
+		out = append(out, item)
 	}
 	return out, rows.Err()
 }

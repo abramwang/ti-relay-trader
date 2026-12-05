@@ -233,13 +233,17 @@ func appendCommandObservations(c *ledger.CurrentBaselineCandidate, src *ledger.C
 }
 
 func commandScopeValid(r ledger.CurrentBaselineArchive, w wire, s ledger.CurrentBaselineScope, end time.Time) bool {
+	_, _, physical := physicalID(r.EntryID)
+	return physical && r.Direction == "in" && r.Role == "cmd.trade" && r.Receipt == nil && !r.ReceivedAt.IsZero() && !r.ReceivedAt.After(end) && commandEnvelopeScopeValid(r.Stream, w, s, end)
+}
+
+func commandEnvelopeScopeValid(stream string, w wire, s ledger.CurrentBaselineScope, end time.Time) bool {
 	env := s.Environment
 	if env == "production" {
 		env = "prod"
 	}
-	parts := strings.Split(r.Stream, ":")
-	_, _, physical := physicalID(r.EntryID)
-	if len(parts) != 6 || parts[0] != "relay" || parts[1] != env || parts[2] != "v1" || parts[3] != s.BrokerID || parts[4] == "" || parts[5] != "cmd.trade" || !physical || r.Direction != "in" || r.Role != "cmd.trade" || r.Receipt != nil || w.Protocol != "relay.stream.v1" || w.MessageType != "command" || text(w.Payload["account_id"]) != s.AccountID || w.SentAt.IsZero() || w.SentAt.After(end) || r.ReceivedAt.IsZero() || r.ReceivedAt.After(end) {
+	parts := strings.Split(stream, ":")
+	if len(parts) != 6 || parts[0] != "relay" || parts[1] != env || parts[2] != "v1" || parts[3] != s.BrokerID || parts[4] == "" || parts[5] != "cmd.trade" || w.Protocol != "relay.stream.v1" || w.MessageType != "command" || text(w.Payload["account_id"]) != s.AccountID || w.SentAt.IsZero() || w.SentAt.After(end) {
 		return false
 	}
 	return (w.Routing.Env == "" || w.Routing.Env == env) && (w.Routing.BrokerID == "" || w.Routing.BrokerID == s.BrokerID) && (w.Routing.AccountID == "" || w.Routing.AccountID == s.AccountID) && (w.Routing.GatewayID == "" || w.Routing.GatewayID == parts[4])

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// This links only observed archive pages, not all pages the broker produced.
+// This links only observed output archives, not all outputs the broker produced.
 // OriginalBody is used internally; published evidence contains digests, not owners.
 type CurrentBaselineReplyReceipt struct {
 	Status         string                            `json:"status"`
@@ -62,14 +62,25 @@ func validateBaselineReceiptBatch(r LedgerReadReceipt) error {
 }
 
 func linkCurrentBaselineReplyReceipts(ctx context.Context, tx *sql.Tx, src *CurrentBaselineSources, budget *int) error {
-	stream := currentBaselineStreamPrefix(src.Scope) + ":reply"
+	var archives []*CurrentBaselineArchive
+	for _, resource := range []string{"asset", "positions", "orders", "fills"} {
+		q := src.Queries[resource]
+		for i := range q.Replies {
+			archives = append(archives, &q.Replies[i])
+		}
+	}
+	return linkCurrentBaselineOutputReceipts(ctx, tx, src, "reply", archives, budget)
+}
+
+func linkCurrentBaselineOutputReceipts(ctx context.Context, tx *sql.Tx, src *CurrentBaselineSources, role string, archives []*CurrentBaselineArchive, budget *int) error {
+	stream := currentBaselineStreamPrefix(src.Scope) + ":" + role
 	state := "unavailable"
 	var receiver *CurrentBaselineReceiptObservation
 	if src.SourceHealth != nil && len(src.SourceHealth.Receipts) > 0 {
 		state = "receiver_missing"
 		for i := range src.SourceHealth.Receipts {
 			r := &src.SourceHealth.Receipts[i]
-			if r.Role == "reply" && r.Found {
+			if r.Role == role && r.Found {
 				receiver = r
 				break
 			}
@@ -86,12 +97,10 @@ func linkCurrentBaselineReplyReceipts(ctx context.Context, tx *sql.Tx, src *Curr
 	}
 	ids := []string{}
 	seen := map[string]bool{}
-	for _, resource := range []string{"asset", "positions", "orders", "fills"} {
-		for _, r := range src.Queries[resource].Replies {
-			if r.Stream == stream && r.Role == "reply" && r.Direction == "out" && !seen[r.EntryID] {
-				ids = append(ids, r.EntryID)
-				seen[r.EntryID] = true
-			}
+	for _, r := range archives {
+		if r.Stream == stream && r.Role == role && r.Direction == "out" && !seen[r.EntryID] {
+			ids = append(ids, r.EntryID)
+			seen[r.EntryID] = true
 		}
 	}
 	linked := map[string]*CurrentBaselineReplyReceipt{}
@@ -192,42 +201,37 @@ ORDER BY b.batch_sequence,e.ordinal LIMIT $3`, stream, ids, currentBaselineMaxRo
 			link.Observations = append(link.Observations, ref)
 		}
 	}
-	for _, resource := range []string{"asset", "positions", "orders", "fills"} {
-		q := src.Queries[resource]
-		for i := range q.Replies {
-			r := &q.Replies[i]
-			link := CurrentBaselineReplyReceipt{Status: state, Observations: []CurrentBaselineReceiptReference{}}
-			if r.Stream != stream || r.Role != "reply" || r.Direction != "out" {
-				link.Status = "scope_mismatch"
-			} else if found := linked[r.EntryID]; found != nil {
-				link = *found
-				if string(link.OriginalBody) == r.Body {
-					link.ArchiveMatch = "exact"
-				} else if strings.TrimSpace(string(link.OriginalBody)) == r.Body {
-					link.ArchiveMatch = "legacy_trimmed"
-				} else if link.Status != "conflict" {
-					link.Status = "archive_mismatch"
-				}
-			} else if state == "missing" {
-				cmp, err := CompareCurrentBaselineStreamIDs(r.EntryID, receiver.InitialCursor)
-				if err != nil {
-					return ErrCurrentBaselineInput
-				}
-				if cmp <= 0 {
-					link.Status = "before_capture"
-				}
+	for _, r := range archives {
+		link := CurrentBaselineReplyReceipt{Status: state, Observations: []CurrentBaselineReceiptReference{}}
+		if r.Stream != stream || r.Role != role || r.Direction != "out" {
+			link.Status = "scope_mismatch"
+		} else if found := linked[r.EntryID]; found != nil {
+			link = *found
+			if string(link.OriginalBody) == r.Body {
+				link.ArchiveMatch = "exact"
+			} else if strings.TrimSpace(string(link.OriginalBody)) == r.Body {
+				link.ArchiveMatch = "legacy_trimmed"
+			} else if link.Status != "conflict" {
+				link.Status = "archive_mismatch"
 			}
-			r.Receipt = &link
-			raw, err := json.Marshal(link)
+		} else if state == "missing" {
+			cmp, err := CompareCurrentBaselineStreamIDs(r.EntryID, receiver.InitialCursor)
 			if err != nil {
-				return err
+				return ErrCurrentBaselineInput
 			}
-			*budget += len(raw)
-			if *budget > currentBaselineMaxBytes {
-				return ErrCurrentBaselineLimit
+			if cmp <= 0 {
+				link.Status = "before_capture"
 			}
 		}
-		src.Queries[resource] = q
+		r.Receipt = &link
+		raw, err := json.Marshal(link)
+		if err != nil {
+			return err
+		}
+		*budget += len(raw)
+		if *budget > currentBaselineMaxBytes {
+			return ErrCurrentBaselineLimit
+		}
 	}
 	return nil
 }
