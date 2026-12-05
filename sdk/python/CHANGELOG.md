@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add draft capability-gated current-account strict readers for latest-once and
+  explicit fixed-ID reads. Preserve manifest, every response's original bytes,
+  all declared resources and final validity; validate scope, string versions,
+  query proof structure, continuous pages and canonical digests.
+- Bound rows/pages and cumulative response bytes; partial, invalidated, expired,
+  malformed and unavailable reads fail with retained evidence, never refresh,
+  switch IDs or recommend automatic retries. This is source-only preparation:
+  no wheel, HTTP capability, refresh or execution/reservation contract is live.
 - Clarify that `reconcile_current_state()` performs independent GET reads, not
   a verified current-account snapshot. Its result exposes read-only
   `consistency_level`, `current_baseline_verified`, and

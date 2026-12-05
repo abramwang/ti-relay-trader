@@ -212,6 +212,56 @@ The planned current-account contract is documented in
 it is not yet an advertised capability or a replacement for the accepted
 historical close baseline.
 
+### Current Account Baseline Readers (Unreleased)
+
+The working tree now includes two draft strict readers. **They are not in the
+published 0.1.43 wheel, and the server does not yet advertise
+`accounts.current_baseline.v1`.** Missing capability stops at `GET /v1/schema`;
+the SDK does not probe unpublished account paths or fall back to independent
+reads. Do not use these source tests to enable freezing or trading in Chronos.
+
+Once the service contract and wheel are released, the intended calls are:
+
+```python
+# Contract example, not an available production API today.
+snapshot = client.get_current_account_baseline(
+    trade_date="20261119", expected_environment="test",
+)
+original = client.get_account_baseline(
+    baseline_id=snapshot.baseline_id, expected_environment="test",
+    trade_date="20261119",  # optional on fixed-ID reads, checked when supplied
+)
+```
+
+Both methods use one validator. The current selector is resolved once; fixed-ID
+reads never resolve latest. Every declared resource (`positions/orders/fills`,
+and `commands` when present) is read using that ID and its string versions, then
+final server validity is checked. Unknown fields and null values are retained;
+fills are not added to positions. A complete result is not an execution lock or
+permission to trade. Source coverage still has to be established by Relay.
+
+`AccountBaselineSnapshot` contains `manifest`, `resources`, `validity`, and
+`responses`. Each response retains its path, query, original HTTP body bytes and
+decoded envelope. `AccountBaselineReadError.responses` retains everything
+received before failure, including the bad page/validity; its code, HTTP status,
+request ID and raw error remain available. There is no retry, refresh, ID
+substitution, or successful empty fallback. Even HTTP 503 retry guidance requires
+an explicit same-ID decision, not automatically resolving a new latest version.
+
+Defaults are 500 rows/page, at most 1000 pages and 100000 rows **per resource**,
+and a cumulative 128 MiB HTTP-body budget for manifest/pages/validity. Limits can
+be lowered, not silently exceeded; partial data never returns as success. An
+oversized response retains only a bounded prefix with `body_complete=False`;
+transport failures may have no body. This byte budget is not a process RAM
+guarantee. Capability discovery uses the existing SDK transport separately.
+
+The canonical digest follows the existing `relay.sorted_json.v1` Go vector,
+including UTF-8, escaping, null and exact decimal strings. Resource rows require
+stable, strictly increasing `record_id`; source query page indices are zero-based.
+Standalone diagnostic page/validity methods and explicit asynchronous refresh
+remain pending, as do the HTTP publisher, source-coverage proof and conditional
+execution/reservation path. No new capability is enabled by installing source.
+
 Refresh methods return a command receipt. Use its `message_id` to verify that
 OC produced one completed final query reply:
 

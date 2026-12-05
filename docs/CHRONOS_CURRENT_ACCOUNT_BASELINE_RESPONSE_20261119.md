@@ -3,7 +3,7 @@
 日期：2026-11-19，Asia/Shanghai。契约草案：`draft.1`。
 
 对应需求：Chronos `RELAY-CURRENT-ACCOUNT-BASELINE-REQUIREMENTS-20261119.md`。
-本轮交付范围与字段合同，供消费端并行开发；后续已完成内部候选存储、来源组装、本地修订、来源健康观察及显式持久收件，见第9至13节（最新增量2026-11-20）。下文新HTTP接口、能力名和 SDK 方法仍为**待实现合同，不是已上线能力**。
+本轮交付范围与字段合同，供消费端并行开发；内部候选、来源组装、修订、持久收件及发送前登记进展见第9至18节。2026-12-05增加SDK固定ID严格读取源码，见第19节；第20节明确条件提交与接续的实施合同。**新HTTP接口/能力尚未发布，两个SDK严格读取只有源码与离线回归、没有新wheel；不代表完整基线或执行准入已上线。**
 已验收的历史 close 基线、SDK 0.1.43 和原三笔订单的独立处置保持不变。
 
 ## 1. 结论与已核实差距
@@ -175,6 +175,7 @@ SDK恢复操作是替换已核对的基线，不是“持仓加 fills”；需�
 每页 `data` 包含 `baseline_id/publication_generation/ledger_revision/resource/offset/`
 `count/total_rows/items/page_sha256/next_cursor/page_complete`。
 单页1..500；不接受证券/状态过滤来冒充全账户。固定稳定主键排序，游标绑定账户、ID、资源及分页位置。
+每个资源行都携带对应稳定主键`record_id`，同资源按该值严格递增；源查询证据的`pages[].page_index`从0连续编号。内部partial候选未满足完整合同前，不能直接提升为该HTTP接口。
 `page_complete=true` 仅表示该资源没有后页，不等于其他资源完整或基线仍有效。
 每资源最多100000行，超过则明确失败，不截断/忽略在途；历史无关终态不为此无界加入。
 
@@ -213,10 +214,10 @@ validity 返回 `baseline_id/checked_at/status/current_ledger_revision/valid_unt
 
 ## 7. SDK 与消费端并行安排
 
-计划方法（当前尚不存在）：
+合同方法（均未发布；前两项2026-12-05已有源码，其他仍待实现）：
 
-- `get_current_account_baseline(account_id, trade_date, require_complete=True)`：能力握手，解析固定 ID，读完三资源并核验总数、摘要、范围、连续页，最后核验 validity。
-- `get_account_baseline(account_id, baseline_id, require_complete=True)`：严格按指定ID读取manifest、三资源全页与最终validity；不解析latest，不在原ID失效时切换新ID。与上一方法复用同一完整性校验实现。
+- `get_current_account_baseline(account_id, *, trade_date, expected_environment, ...)`：能力握手，仅解析一次current，固定 ID 后读完三资源及已声明的commands，核验总数、摘要、范围、连续页和最终validity。
+- `get_account_baseline(account_id, *, baseline_id, expected_environment, trade_date=None, ...)`：严格按指定ID读取manifest、全部资源页与最终validity；不解析latest，不在原ID失效时切换新ID。与上一方法复用同一校验实现；高层方法始终严格，不提供`require_complete=False`绕过，诊断另用下列待实现方法。
 - `get_account_baseline_page(account_id, baseline_id, resource, ...)`：保留原 envelope/页摘要，可诊断 partial，不隐含刷新。
 - `validate_account_baseline(account_id, baseline_id)`：独立 GET，返回结构化有效性，不自动替换 ID。
 - `refresh_account_baseline(account_id, trade_date, idempotency_key)`：显式 POST，只有调用它才尝试有权限的柜台刷新；未知结果保留原 key/任务身份，不自动以新 key 重发。
@@ -236,7 +237,7 @@ Chronos现在可先实现能力缺失停冻、上述模型/错误分支、固定
 | CB1 契约与旧接口边界 | 本文、路线图、SDK独立读取标记 | 本轮已提供草案及源码标记；新能力未发布 |
 | CB2 固定发布与完整性 | PG不可变候选及内部固定读取、归档四查询组装与跨日未决订单并集已实现；来源覆盖、未落订单的命令责任及HTTP仍待 | 内部501跨页/并发/回滚/原文校验已通过；源查询完整性不因存储或末页检查通过而成立 |
 | CB3 修订与来源覆盖 | 已实现本地修订、健康观察、显式来源绑定及不可变收件/账表/位点原子提交；worker接管、源连续性、事件包含关系与有效期仍待 | 本地修订/收件证据不等于源覆盖；资金与可卖冻结不重复计、外部/执行未知保留、会话/日期/修正/断流失效；不能证明覆盖就不发布完整能力 |
-| CB4 SDK与刷新 | typed SDK、原页与原因、独立刷新协调、发布能力 | 读不产生柜台命令；同key/未知不重发；SDK固定完整读取与最终validity验证 |
+| CB4 SDK与刷新 | 两个严格读取及证据模型已有源码；HTTP、诊断单页/validity、独立刷新协调、wheel及能力发布仍待 | 读不产生柜台命令；固定ID/最终validity离线验证不升级为线上验收 |
 | CB5 联合验收 | 获授权TEST的资金/持仓/委托/成交对照、Chronos独立消费验收 | 不以单方自测代替；通过后才接真实首次冻结及服务端提交前置 |
 
 必测：非空/完整空；501行翻页时新增/清零/成交；只有资金成功；缺末页/缺前页/重复冲突；
@@ -578,3 +579,31 @@ relayctl ledger-receipts -mode apply -config /private/isolated-test.yaml \
 本轮尚未关联柜台命令回执、订单/成交/撤单结果，也没有证明跨采样的经济包含关系、来源连续性和TTL。所有完整性标志保持false，`valid_until=null`，不能向Chronos宣称完整current接口已就绪。下一项先做回执及事件闭合，再进行显式TEST启用与真实链路验证；无需OC为此增加功能。
 
 隔离回归覆盖并发登记/发送尝试、修改参数冲突、三类命令成功/丢响应后的重建服务重试、关闭开关防回退、缺迁移拒发、归档事务失败、固定基线不变和降级/触发器保护。另以本机故障TCP端点验证XADD丢响应不重试，Unix socket Redis验证原文字节；均不是柜台实盘或生产启用验收。
+
+## 19. 12月5日消费端评审接续与固定ID读取
+
+用户再次转交Chronos的11月19日契约评审。两项意见仍成立：**严格读取必须可指定原ID；只读核验不能代替执行时的版本比较与预留。** 不重做历史close，不把本轮源码当作全需求完成。12月5日只读核对运行服务仍为production、三户交易权限不变；`/v1/schema`仍只公布`positions.close_baseline.v1`，没有完整current或刷新能力。没有探测未发布路径、查询柜台、修改权限、部署、迁移或安装SDK到Chronos。
+
+本轮只补SDK消费端：
+
+- 两个高层方法先用原SDK能力握手，缺能力即停止；固定ID方法不访问current，current方法只解析一次，后续三资源及可选commands、最终validity都绑定该ID。`expected_environment`显式必填；固定ID可另传交易日作比对，不把自然日期填为柜台日。
+- 保留十进制字符串版本、原金额字符串及null，不转浮点、不拿未知当零。核验manifest作用域/完整性/覆盖声明、四查询完成证据结构、源页0起连续编号/数量/末页、逐资源严格递增record_id、分页偏移/总量和page/content摘要。Go内部组装当前仍只有partial诊断，不能直接挂成已完成此合同的HTTP返回。
+- 每份`AccountBaselineResponse`保留请求路径/参数、原HTTP body字节与解码envelope；成功snapshot保留manifest、全部资源及最终validity。失败`AccountBaselineReadError.responses`保留所有已收到证据及失败页，不承诺尚未读取的页已留存。HTTP权限、不可用、scope冲突、retired、核验不可用与partial/expired/invalidated/coverage未证分开，保留上游code/status/request_id；503也不建议自动切latest重读。
+- 默认每页500、每资源100000行/1000页，manifest/页/validity原body累计128MiB。超过预算明确失败，不截断为成功；超长body仅留有界前缀并标`body_complete=false`，并非完整原文。这不是RAM上限或保证任意100000行都能放入预算。没有隐含刷新、下单、SSE增量加仓或客户端重试。
+- 最终validity须仍是原ID、原修订与原有效期、无失效原因且服务端核验时刻未过期；本机时钟不续期。此检查只证明服务端核验时刻，不产生执行锁或资金预留。
+
+本轮SDK全量92项测试通过，含18项新增测试及其参数矩阵：A之后latest为B仍复读A、A失效保留其全部页而不改读B、501和10001条、空/partial/unavailable、查询缺证、重复/错页/错作用域、超预算与网络/HTTP失败。共用Go规范化摘要向量核验非ASCII/转义/null/负零。完整成功均为明确的合成未来合同，不是线上账户事实或Chronos独立验收。SDK版本保持0.1.43，未构建/发布wheel。
+
+给Chronos的当前交接：可参考仓库`sdk/python/tests/test_account_baseline.py`的合成断言接消费适配，但不要升级成生产冻结。下一项仍先补CB3命令回执/事件闭合、全部writer启用边界、实际源覆盖与有效期，再接HTTP与诊断/刷新方法；完成后发布能力和wheel并安排独立TEST验收。OC不新增对账/策略审批系统。
+
+## 20. 执行接通前的版本与预留合同
+
+以下是实施约束，**未实现、未发布新请求字段或交易能力**，不能用于调用现有报单接口。既有发送前登记不等于资金/可卖预留；现有批量草稿也不是原子接收。条件提交和返回结构完成时再发布专属能力，不偷偷改变旧订单API语义。
+
+1. 受信账户作用域内先查询同一幂等身份及原意图。相同请求已受理则返回原命令、原受理版本/预留和已有结果，即使首次提交已经推进版本；异文冲突。已登记且发送/执行未知保留原未知，不能因重试改成未发送。再处理首次请求的基线ID/修订/当前来源和资源条件，不让自己的首次受理破坏幂等取回。
+2. 新请求在同一账户事务中核对版本、登记全部本地责任、预留现金/可卖并推进修订。只有事务成功后才取得首次发送资格；已知条件失败/回滚须与提交结果未知区分。提交未知不得换key重新竞争，也不能先XADD再补预留。服务端账户锁解决本地调用方竞争，不宣称锁住柜台的外部交易。
+3. 后续切片不得继续使用已失效的原baseline，也不能仅凭父计划ID跳过检查。返回证据需绑定原命令、受理前后版本及预留变更；只有完整可归属的责任链和当前资源核验才能接续。无法归属的外部变化、源断流或未知执行暂停新意图并对账；原冻结目标不重定规模，重核的是剩余资源和数量。
+4. 同一账户买卖两侧及其他调用方共用资源预留，而不是每侧复制一份余额/可卖量。柜台已冻和本地预留仅按同一命令及已证明包含关系去重；`unknown`不猜已扣或未扣。部分成交/撤余依真实结果调整，accepted、发送成功或撤单请求本身不能释放资源。
+5. 首期条件执行先验证单笔接续。当前非原子批量不能借用此能力；后续条件批量按**整批本地登记/预留原子接收、柜台逐项结果**实现，任何子项前置失败则整批不获发送资格。整批受理不等于全部柜台成功，发布/执行未知按原子命令身份保留，不能重新提交成功子集或换父ID掩盖未知。
+
+执行验收必须另外覆盖：同版本并发竞争、受理后响应丢失同键取回、首片正常后次片继续、外部插单、部成撤余、未知结果，以及双侧冻结不重复扣减。只有这些和真实来源覆盖一起通过，才允许Chronos接新网页冻结/执行；本轮SDK读取测试不抵扣。

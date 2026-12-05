@@ -56,6 +56,7 @@ from .position_baseline import (
     invalid_baseline,
     position_baseline_digest,
 )
+from .account_baseline import AccountBaselineSnapshot, MAX_BYTES as BASELINE_MAX_BYTES, read_account_baseline
 
 
 TERMINAL_STATUSES = {"filled", "cancelled", "rejected"}
@@ -473,6 +474,37 @@ class RelayClient:
             seen_cursors.add(page.next_cursor)
             cursor = page.next_cursor
         raise invalid_baseline("baseline exceeded max_pages without completion", pages[-1].raw, "POSITION_BASELINE_INCOMPLETE")
+
+    def get_account_baseline(
+        self, account_id: str | None = None, *, baseline_id: str,
+        expected_environment: str, trade_date: str | None = None,
+        page_size: int = 500, max_pages: int = 1000,
+        max_rows: int = 100000, max_bytes: int = BASELINE_MAX_BYTES,
+    ) -> AccountBaselineSnapshot:
+        """Draft GET-only fixed-ID reader; requires the unpublished current capability.
+
+        Read every resource and final validity without resolving latest, refreshing
+        the counter, or granting execution. Errors retain all received evidence.
+        """
+        if not isinstance(baseline_id, str) or not baseline_id:
+            raise ValueError("baseline_id is required; fixed reads never resolve latest")
+        return read_account_baseline(
+            self, self._resolve_account(account_id), baseline_id=baseline_id,
+            trade_date=trade_date, expected_environment=expected_environment,
+            page_size=page_size, max_pages=max_pages, max_rows=max_rows, max_bytes=max_bytes,
+        )
+
+    def get_current_account_baseline(
+        self, account_id: str | None = None, *, trade_date: str,
+        expected_environment: str, page_size: int = 500, max_pages: int = 1000,
+        max_rows: int = 100000, max_bytes: int = BASELINE_MAX_BYTES,
+    ) -> AccountBaselineSnapshot:
+        """Draft strict reader: resolve current once, then pin all reads to its ID."""
+        return read_account_baseline(
+            self, self._resolve_account(account_id), trade_date=trade_date,
+            expected_environment=expected_environment, page_size=page_size,
+            max_pages=max_pages, max_rows=max_rows, max_bytes=max_bytes,
+        )
 
     def get_positions_raw(self, account_id: str | None = None) -> list[Position]:
         """Return locally stored broker positions without names, quotes, or PnL enrichment."""
@@ -2553,6 +2585,7 @@ class RelayClient:
         json_body: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
+        raw_http_errors: bool = False,
     ):
         url = self._url(path, query)
         request_headers = {
@@ -2570,6 +2603,9 @@ class RelayClient:
         try:
             return self.opener.open(req, timeout=self.timeout if timeout is None else timeout)
         except urlerror.HTTPError as exc:
+            if raw_http_errors:
+                # The caller owns bounded reads, evidence retention, and close.
+                return exc
             body = exc.read().decode("utf-8", errors="replace")
             try:
                 payload = json.loads(body) if body else {}

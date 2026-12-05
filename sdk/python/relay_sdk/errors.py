@@ -94,6 +94,14 @@ class RelayPaginationError(RelayError):
     """Raised when a paginated read cannot prove complete, stable coverage."""
 
 
+class AccountBaselineReadError(RelayPaginationError):
+    """Keep all received current-baseline evidence; never retry as latest."""
+
+    def __init__(self, message, *, responses=(), **kwargs):
+        super().__init__(message, **kwargs)
+        self.responses = tuple(responses)
+
+
 class RelayStreamGapError(RelayError):
     """Raised when an event-stream gap requires a full ledger reconciliation."""
 
@@ -122,6 +130,8 @@ def retry_decision(error: BaseException, *, operation: str = "read") -> RetryDec
     status_code = getattr(error, "status_code", None)
     is_command = operation in {"write", "cancel"}
 
+    if isinstance(error, AccountBaselineReadError):
+        return RetryDecision(operation, False, is_command, None, "inspect retained evidence; explicitly re-read the same baseline ID, never substitute latest", code)
     if isinstance(error, RelayCommandOutcomeUnknownError) or code == "COMMAND_OUTCOME_UNKNOWN":
         return RetryDecision(operation, False, True, None, "reconcile orders and fills before any new command", code)
     if isinstance(error, RelayCancelRejectedError):
@@ -176,6 +186,8 @@ def error_from_payload(
         "status_code": status_code,
         "raw_response": payload,
     }
+    if code.startswith("ACCOUNT_BASELINE_"):
+        return AccountBaselineReadError(message, **kwargs)
     if code.startswith("POSITION_BASELINE_"):
         return RelayPaginationError(message, **kwargs)
     if code == "BROKER_NOT_READY":

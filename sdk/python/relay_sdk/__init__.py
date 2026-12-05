@@ -2,6 +2,7 @@
 
 from .client import CallbackSubscription, RelayClient, TRADING_SCHEMA_VERSION
 from .errors import (
+    AccountBaselineReadError,
     RelayBrokerNotReadyError,
     RelayCapabilityError,
     RelayCancelRejectedError,
@@ -51,10 +52,14 @@ from .position_baseline import (
     PositionBaselineRow,
     PositionBaselineSnapshot,
 )
+from .account_baseline import AccountBaselineResponse, AccountBaselineSnapshot
 
 __all__ = [
     "Account",
     "AccountReadiness",
+    "AccountBaselineReadError",
+    "AccountBaselineResponse",
+    "AccountBaselineSnapshot",
     "Asset",
     "BatchCommandReceipt",
     "BatchOrderOutcome",
