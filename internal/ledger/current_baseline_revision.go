@@ -46,6 +46,11 @@ func readCurrentBaselineRevision(ctx context.Context, q currentBaselineReader, a
 	if _, err := securitiesCommandTracking(ctx, q); err != nil {
 		return r, err
 	}
+	if installed, available, err := currentBaselineOutputTracking(ctx, q); err != nil {
+		return r, err
+	} else if installed && !available {
+		return r, ErrCurrentBaselineTracking
+	}
 	var observed int
 	err := q.QueryRowContext(ctx, `SELECT count(*) FROM unnest($1::text[]) AS names(name)
 JOIN pg_class c ON c.oid=to_regclass(names.name)

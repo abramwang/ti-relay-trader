@@ -335,6 +335,15 @@ func (s *CurrentBaselineStore) PublishCandidate(ctx context.Context, in CurrentB
 		return CurrentBaselineManifest{}, err
 	}
 	if c.SourceHealth != nil {
+		if c.SourceHealth.PhysicalOutputTrackingAvailable {
+			_, available, e := currentBaselineOutputTracking(ctx, tx)
+			if e != nil {
+				return CurrentBaselineManifest{}, e
+			}
+			if !available {
+				return CurrentBaselineManifest{}, ErrCurrentBaselineTracking
+			}
+		}
 		ok, e := currentBaselineHealthTracking(ctx, tx)
 		if e != nil {
 			return CurrentBaselineManifest{}, e

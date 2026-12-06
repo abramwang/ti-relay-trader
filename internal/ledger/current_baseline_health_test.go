@@ -138,7 +138,8 @@ VALUES($1,$2,'out','hb',$3,$4::jsonb,$4,$5)`, prefix+":hb", id, scope.AccountID,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !h.TrackingAvailable || !h.Heartbeat.ContextMatched || h.ContinuityVerified || len(h.Reasons) != 3 || !hasHealthReason(h, "durable_receipts_unavailable") {
+	if !h.TrackingAvailable || !h.Heartbeat.ContextMatched || h.ContinuityVerified || h.PhysicalOutputTrackingAvailable ||
+		len(h.Reasons) != 4 || !hasHealthReason(h, "durable_receipts_unavailable") || !hasHealthReason(h, "physical_output_tracking_unavailable") {
 		t.Fatal(h)
 	}
 	store, _ := NewCurrentBaselineStore(db)
@@ -330,5 +331,36 @@ func TestCurrentAccountBaselineHealthCandidateCopy(t *testing.T) {
 	c.SourceHealth.Reasons = []string{strings.Repeat("x", 1<<20)}
 	if _, _, err = prepareCurrentBaseline(c); !errors.Is(err, ErrCurrentBaselineLimit) {
 		t.Fatal(fmt.Sprint(err))
+	}
+}
+
+func TestCurrentAccountBaselineHealthOutputTrackingCompatibility(t *testing.T) {
+	c := currentBaselineFixture(0)
+	c.SourceHealth = &CurrentBaselineSourceHealth{ObservedAt: c.CompletedAt, TrackingAvailable: true}
+	prepared, hash, err := prepareCurrentBaseline(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "physical_output_tracking_available") {
+		t.Fatal("new false field would change legacy candidate digest")
+	}
+	canonical, err := currentBaselineJSON(raw)
+	if err != nil || baselineHash(canonical) != hash {
+		t.Fatal("legacy candidate digest changed", err)
+	}
+	var restored CurrentBaselineCandidate
+	if err = json.Unmarshal(raw, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if _, again, err := prepareCurrentBaseline(restored); err != nil || again != hash {
+		t.Fatal("legacy roundtrip changed digest", err)
+	}
+	restored.SourceHealth.PhysicalOutputTrackingAvailable = true
+	if _, tracked, err := prepareCurrentBaseline(restored); err != nil || tracked == hash {
+		t.Fatal("new coverage missing from digest", err)
 	}
 }

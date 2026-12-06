@@ -36,15 +36,16 @@ type CurrentBaselineCheckpoint struct {
 // These are observations of the local archive/worker, not a Redis source epoch,
 // a page-count proof, or a broker sampling/event inclusion watermark.
 type CurrentBaselineSourceHealth struct {
-	ObservedAt               time.Time                           `json:"observed_at"`
-	TrackingAvailable        bool                                `json:"tracking_available"`
-	ContinuityVerified       bool                                `json:"continuity_verified"`
-	Heartbeat                *CurrentBaselineHeartbeat           `json:"heartbeat"`
-	Checkpoints              []CurrentBaselineCheckpoint         `json:"checkpoints"`
-	Reasons                  []string                            `json:"reasons"`
-	ReceiptTrackingAvailable bool                                `json:"receipt_tracking_available"`
-	Receipts                 []CurrentBaselineReceiptObservation `json:"durable_receipts"`
-	OutputInventory          []CurrentBaselineOutputInventory    `json:"output_inventory,omitempty"`
+	ObservedAt                      time.Time                           `json:"observed_at"`
+	TrackingAvailable               bool                                `json:"tracking_available"`
+	ContinuityVerified              bool                                `json:"continuity_verified"`
+	Heartbeat                       *CurrentBaselineHeartbeat           `json:"heartbeat"`
+	Checkpoints                     []CurrentBaselineCheckpoint         `json:"checkpoints"`
+	Reasons                         []string                            `json:"reasons"`
+	ReceiptTrackingAvailable        bool                                `json:"receipt_tracking_available"`
+	Receipts                        []CurrentBaselineReceiptObservation `json:"durable_receipts"`
+	OutputInventory                 []CurrentBaselineOutputInventory    `json:"output_inventory,omitempty"`
+	PhysicalOutputTrackingAvailable bool                                `json:"physical_output_tracking_available,omitempty"`
 }
 
 func (h *CurrentBaselineSourceHealth) reason(s string) {
@@ -129,6 +130,13 @@ func readCurrentBaselineHealth(ctx context.Context, q currentBaselineReader, sco
 	}
 	if !h.TrackingAvailable {
 		h.reason("source_health_tracking_unavailable")
+	}
+	_, h.PhysicalOutputTrackingAvailable, err = currentBaselineOutputTracking(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	if !h.PhysicalOutputTrackingAvailable {
+		h.reason("physical_output_tracking_unavailable")
 	}
 	prefix := currentBaselineStreamPrefix(scope)
 	var r CurrentBaselineArchive
