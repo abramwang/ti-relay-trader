@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -74,17 +75,49 @@ func linkCurrentBaselineReplyReceipts(ctx context.Context, tx *sql.Tx, src *Curr
 
 func linkCurrentBaselineOutputReceipts(ctx context.Context, tx *sql.Tx, src *CurrentBaselineSources, role string, archives []*CurrentBaselineArchive, budget *int) error {
 	stream := currentBaselineStreamPrefix(src.Scope) + ":" + role
-	state := "unavailable"
-	var receiver *CurrentBaselineReceiptObservation
-	if src.SourceHealth != nil && len(src.SourceHealth.Receipts) > 0 {
-		state = "receiver_missing"
-		for i := range src.SourceHealth.Receipts {
-			r := &src.SourceHealth.Receipts[i]
-			if r.Role == role && r.Found {
-				receiver = r
-				break
+	return linkBaselineStreamReceipts(ctx, tx, src, stream, role, archives, budget)
+}
+
+func linkCurrentBaselineCommandReceipts(ctx context.Context, tx *sql.Tx, src *CurrentBaselineSources, budget *int) error {
+	for _, role := range []string{"reply", "event", "dlq"} {
+		current := currentBaselineStreamPrefix(src.Scope) + ":" + role
+		groups := map[string][]*CurrentBaselineArchive{current: nil}
+		for _, r := range src.SourceHealth.Receipts {
+			if r.OtherRoute && r.Role == role {
+				groups[r.Stream] = nil
 			}
 		}
+		for i := range src.TradeCommands.Outputs {
+			r := &src.TradeCommands.Outputs[i].Archive
+			if r.Role != role {
+				continue
+			}
+			key := r.Stream
+			if _, known := groups[key]; !known {
+				// Unregistered routes retain the existing scope_mismatch result.
+				key = current
+			}
+			groups[key] = append(groups[key], r)
+		}
+		keys := make([]string, 0, len(groups))
+		for key := range groups {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if err := linkBaselineStreamReceipts(ctx, tx, src, key, role, groups[key], budget); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func linkBaselineStreamReceipts(ctx context.Context, tx *sql.Tx, src *CurrentBaselineSources, stream, role string, archives []*CurrentBaselineArchive, budget *int) error {
+	state := "unavailable"
+	receiver := baselineReceiptForStream(src.SourceHealth, stream, role)
+	if src.SourceHealth != nil && len(src.SourceHealth.Receipts) > 0 {
+		state = "receiver_missing"
 		if receiver != nil {
 			state = "missing"
 			if !receiver.BindingMatched || receiver.Stream != stream {

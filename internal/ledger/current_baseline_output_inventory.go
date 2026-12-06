@@ -17,6 +17,7 @@ type CurrentBaselineOutputInventory struct {
 	ReceiptStatus          string `json:"receipt_status"`
 	InitialCursor          string `json:"initial_cursor"`
 	Cursor                 string `json:"cursor"`
+	OtherRoute             bool   `json:"other_registered_route,omitempty"`
 }
 
 // No archive identity is invented for an observation whose application failed
@@ -30,6 +31,27 @@ type CurrentBaselineUnarchivedOutput struct {
 }
 
 func readCurrentBaselineOutputInventory(ctx context.Context, tx *sql.Tx, src *CurrentBaselineSources, budget *int) error {
+	// The existing receipt budget is shared across routes, not multiplied by
+	// the number of historical registrations. Actual rows are checked below.
+	totals := [2]int{}
+	for _, r := range src.SourceHealth.Receipts {
+		if !src.SourceHealth.ReceiptTrackingAvailable || !r.Found || !r.BindingMatched || r.Role == "hb" {
+			continue
+		}
+		for i, count := range []*string{r.BatchCount, r.EntryCount} {
+			if count == nil {
+				return ErrCurrentBaselineCorrupt
+			}
+			n, err := strconv.Atoi(*count)
+			if err != nil || n < 0 {
+				return ErrCurrentBaselineCorrupt
+			}
+			if n > currentBaselineMaxRows-totals[i] {
+				return ErrCurrentBaselineLimit
+			}
+			totals[i] += n
+		}
+	}
 	known := map[string]int{}
 	for i, r := range src.TradeCommands.Outputs {
 		known[r.Archive.ArchiveID] = i
@@ -41,8 +63,16 @@ func readCurrentBaselineOutputInventory(ctx context.Context, tx *sql.Tx, src *Cu
 		}
 	}
 	src.TradeCommands.UnarchivedOutputs = []CurrentBaselineUnarchivedOutput{}
+	streams := []CurrentBaselineOutputInventory{}
 	for _, role := range []string{"reply", "event", "dlq"} {
-		inv := CurrentBaselineOutputInventory{Stream: currentBaselineStreamPrefix(src.Scope) + ":" + role, Role: role, ReceiptStatus: "unavailable"}
+		streams = append(streams, CurrentBaselineOutputInventory{Stream: currentBaselineStreamPrefix(src.Scope) + ":" + role, Role: role, ReceiptStatus: "unavailable"})
+	}
+	for _, r := range src.SourceHealth.Receipts {
+		if r.OtherRoute && (r.Role == "reply" || r.Role == "event" || r.Role == "dlq") {
+			streams = append(streams, CurrentBaselineOutputInventory{Stream: r.Stream, Role: r.Role, ReceiptStatus: "unavailable", OtherRoute: true})
+		}
+	}
+	for _, inv := range streams {
 		// Physical stream selection deliberately ignores account, role, origin and
 		// body indexes. Misclassification must remain visible, not disappear.
 		rows, err := tx.QueryContext(ctx, `SELECT raw_message_pk::text,stream_key,stream_id,direction,stream_role,
@@ -67,7 +97,7 @@ FROM raw_stream_messages WHERE stream_key=$1 ORDER BY raw_stream_messages.raw_me
 				return ErrCurrentBaselineLimit
 			}
 			archived[r.EntryID] = true
-			if account != src.Scope.AccountID || r.Role != role || r.Direction != "out" {
+			if account != src.Scope.AccountID || r.Role != inv.Role || r.Direction != "out" {
 				src.SourceHealth.reason("physical_output_archive_scope_mismatch")
 			}
 			item.IndexedAccountID = &account
@@ -95,14 +125,7 @@ FROM raw_stream_messages WHERE stream_key=$1 ORDER BY raw_stream_messages.raw_me
 }
 
 func readUnarchivedBaselineOutputs(ctx context.Context, tx *sql.Tx, src *CurrentBaselineSources, inv *CurrentBaselineOutputInventory, archived map[string]bool, budget *int) error {
-	var receiver *CurrentBaselineReceiptObservation
-	for i := range src.SourceHealth.Receipts {
-		r := &src.SourceHealth.Receipts[i]
-		if r.Role == inv.Role && r.Found {
-			receiver = r
-			break
-		}
-	}
+	receiver := baselineReceiptForStream(src.SourceHealth, inv.Stream, inv.Role)
 	if receiver == nil {
 		return nil
 	}

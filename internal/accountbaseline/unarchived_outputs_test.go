@@ -64,3 +64,41 @@ func TestCurrentAccountBaselineUnarchivedOutputValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestCurrentAccountBaselineOtherRouteReceiptValidation(t *testing.T) {
+	for _, fault := range []string{"valid", "unregistered", "binding", "account", "env", "gateway", "protection"} {
+		t.Run(fault, func(t *testing.T) {
+			s := fixtureSources(t, 0)
+			b := ledger.LedgerStreamBinding{Environment: "test", AccountID: s.Scope.AccountID, BrokerID: "huaxin", GatewayID: "old", Role: "dlq", SourceID: "synthetic", ServerRunID: strings.Repeat("b", 40)}
+			key, _ := b.Stream()
+			h := &ledger.CurrentBaselineSourceHealth{ReceiptTrackingAvailable: true, Receipts: []ledger.CurrentBaselineReceiptObservation{{Stream: key, Role: "dlq", Found: true, BindingMatched: true, OtherRoute: true, Binding: &b}}}
+			s.SourceHealth = h
+			switch fault {
+			case "unregistered":
+				h.Receipts = nil
+			case "binding":
+				h.Receipts[0].BindingMatched = false
+			case "account":
+				b.AccountID = "other"
+			case "env":
+				b.Environment = "production"
+			case "gateway":
+				b.GatewayID = "another"
+			case "protection":
+				h.ReceiptTrackingAvailable = false
+			}
+			r := ledger.CurrentBaselineUnarchivedOutput{Stream: key, Role: "dlq", EntryID: "100-0", Body: []byte{0xff, 0},
+				Receipt: ledger.CurrentBaselineReceiptReference{AttemptID: "attempt", BatchSequence: "1", Outcome: "read_failed", ReceivedAt: fixtureStart}}
+			r.Receipt.BodyBytes, r.Receipt.BodySHA256 = len(r.Body), digest(r.Body)
+			s.TradeCommands = &ledger.CurrentBaselineCommandSources{UnarchivedOutputs: []ledger.CurrentBaselineUnarchivedOutput{r}}
+			c, err := Assemble(s, "other", fixtureStart)
+			if fault == "valid" {
+				if err != nil || len(unarchivedObservations(t, c)) != 1 {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, ledger.ErrCurrentBaselineInput) {
+				t.Fatal("untrusted other-route scope accepted", err)
+			}
+		})
+	}
+}

@@ -159,17 +159,8 @@ ORDER BY orders.order_pk LIMIT $2`, scope.AccountID, currentBaselineMaxRows+1)
 	if err = readCurrentBaselineOutputInventory(ctx, tx, &out, &budget); err != nil {
 		return out, err
 	}
-	for _, role := range []string{"reply", "event", "dlq"} {
-		var archives []*CurrentBaselineArchive
-		for i := range out.TradeCommands.Outputs {
-			r := &out.TradeCommands.Outputs[i].Archive
-			if r.Role == role {
-				archives = append(archives, r)
-			}
-		}
-		if err = linkCurrentBaselineOutputReceipts(ctx, tx, &out, role, archives, &budget); err != nil {
-			return out, err
-		}
+	if err = linkCurrentBaselineCommandReceipts(ctx, tx, &out, &budget); err != nil {
+		return out, err
 	}
 	if err = tx.Commit(); err != nil {
 		return CurrentBaselineSources{}, fmt.Errorf("current baseline source read: %w", err)

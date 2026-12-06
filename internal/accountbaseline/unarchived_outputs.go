@@ -35,7 +35,9 @@ func appendUnarchivedOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.Cur
 		if env == "production" {
 			env = "prod"
 		}
-		if (r.Role != "reply" && r.Role != "event" && r.Role != "dlq") || r.Stream != fmt.Sprintf("relay:%s:v1:%s:%s:%s", env, c.Scope.BrokerID, c.Scope.GatewayID, r.Role) {
+		currentStream := fmt.Sprintf("relay:%s:v1:%s:%s:%s", env, c.Scope.BrokerID, c.Scope.GatewayID, r.Role)
+		if (r.Role != "reply" && r.Role != "event" && r.Role != "dlq") ||
+			(r.Stream != currentStream && !otherOutputReceiptMatches(c, r.Stream, r.Role)) {
 			return ledger.ErrCurrentBaselineInput
 		}
 		sequence, err := strconv.ParseInt(ref.BatchSequence, 10, 64)
@@ -58,6 +60,9 @@ func appendUnarchivedOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.Cur
 		}
 		seen[key] = true
 		o := UnarchivedOutputObservation{RecordID: key, Source: "durable_output_without_archive", Evidence: r, ObservationOnly: true, Flags: []string{"output_archive_missing", "output_business_effects_unverified"}}
+		if r.Stream != currentStream {
+			o.Flags = append(o.Flags, "output_other_registered_route")
+		}
 		if ref.Outcome != "applied" {
 			o.Flags = append(o.Flags, "output_application_unproven")
 		}
@@ -76,4 +81,20 @@ func appendUnarchivedOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.Cur
 	}
 	sort.Slice(c.Resources["commands"], func(i, j int) bool { return c.Resources["commands"][i].Key < c.Resources["commands"][j].Key })
 	return nil
+}
+
+func otherOutputReceiptMatches(c *ledger.CurrentBaselineCandidate, stream, role string) bool {
+	if c.SourceHealth == nil || !c.SourceHealth.ReceiptTrackingAvailable {
+		return false
+	}
+	for _, r := range c.SourceHealth.Receipts {
+		if !r.OtherRoute || !r.Found || !r.BindingMatched || r.Binding == nil || r.Stream != stream || r.Role != role {
+			continue
+		}
+		b := r.Binding
+		key, err := b.Stream()
+		return err == nil && key == stream && b.Role == role && b.Environment == c.Scope.Environment &&
+			b.AccountID == c.Scope.AccountID && b.BrokerID == c.Scope.BrokerID && b.GatewayID != c.Scope.GatewayID
+	}
+	return false
 }

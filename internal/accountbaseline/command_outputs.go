@@ -156,6 +156,14 @@ func appendCommandOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.Curren
 			IndexedAccountID: item.IndexedAccountID,
 			OriginMessageID:  w.OriginMessageID, CommandRecordIDs: []string{}, GatewayOrderID: w.GatewayOrderID,
 			Association: "unverified", ObservedFact: "unverified", ObservationOnly: true, Flags: []string{}}
+		if c.SourceHealth != nil {
+			for _, inv := range c.SourceHealth.OutputInventory {
+				if inv.OtherRoute && inv.Stream == r.Stream {
+					o.Flags = append(o.Flags, "output_other_registered_route")
+					break
+				}
+			}
+		}
 		p := QueryReport{}
 		linked, usable := reviewQueryReceipt(&p, r)
 		o.ReceiptLinked = linked
