@@ -44,6 +44,7 @@ type CurrentBaselineSourceHealth struct {
 	Reasons                  []string                            `json:"reasons"`
 	ReceiptTrackingAvailable bool                                `json:"receipt_tracking_available"`
 	Receipts                 []CurrentBaselineReceiptObservation `json:"durable_receipts"`
+	OutputInventory          []CurrentBaselineOutputInventory    `json:"output_inventory,omitempty"`
 }
 
 func (h *CurrentBaselineSourceHealth) reason(s string) {

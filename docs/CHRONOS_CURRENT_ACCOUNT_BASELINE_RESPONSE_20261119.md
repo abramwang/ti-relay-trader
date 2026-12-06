@@ -641,3 +641,21 @@ relayctl ledger-receipts -mode apply -config /private/isolated-test.yaml \
 3. 先验收可用于零订单目标冻结的完整只读合同；条件单笔、资源预留、自身切片接续按第20节独立实施/实测，不用只读测试抵扣，也不等待条件批量全部完成才交只读能力。
 
 本轮仅源码及隔离验证，保持生产服务/权限和现有TEST终端状态，不部署、不切环境、不做业务迁移或柜台查询/报撤。Chronos可继续S1b隔离实现，当前线上仍不得据本候选开放正式冻结或执行。
+
+## 22. 12月6日物理输出清单与未归档原文
+
+2026-12-06（UTC）接续CB3，补第21节按父命令索引读取会漏掉的本地原文。复用原数据库、收件和固定分页，无新迁移、OC协议、业务查询或审批。
+
+- 同一只读repeatable-read事务按当前明确路由的物理`reply/event/dlq`键读取全部保留归档，不以账户索引、父命令、归档role或正文解析成功作为筛选条件。原来的已登记命令关联（含旧路由）继续保留；四查询已经引用的相同归档不重复放进commands。
+- 无父命令、错误父索引、错误账户索引、错role、畸形原文均保留为非加总观察。物理路由不能替代正文账户核验；错误账户索引明确标`output_account_index_mismatch`，不强行修正、不据此关联成功。其他路由的无关联记录不混入当前账户。
+- 对受保护且绑定匹配的接收器，从bootstrap起逐批核对序号、原文字节/摘要、条目ordinal/数量、起止游标、实际应用结果及receiver累计数。失败批次不推进游标，同一条目多次观察仍分别保留。缺批、摘要损坏、计数或游标不符明确失败；没有保护或绑定错配时标缺证，不继续宣称已核验。空读批次也参与检查。
+- `source_health.output_inventory`逐流列出`archive_rows`、`receipt_observations`、`unarchived_observations`、`receipt_status`及本地起止位点。接收器缺失、保护不可用或绑定错误时，两个收件计数为null，不填0。`retained_enumerated`只表示本地保留收件被枚举且结构自洽，**不表示全部成功应用、没有断流、没有远端删键或柜台事实完整**；阻断及历史失败仍在原健康字段中。
+- 有持久收件却没有相同物理key/entry归档的观察，进入commands的`source=durable_output_without_archive`，以stream/attempt/ordinal标识。`evidence.original_body_base64`保存原始字节，解码后核对receipt的长度/SHA；包括非法UTF-8/NUL，不把替换字符当原文。保留原失败结果、采集时间和批次关系，不编造archive ID、父命令、订单或成功查询。
+- 应用报告即使为`applied`，没有归档也不推断业务成功；`observation_only=true`，`quantity_additive/execution_verified/closes_responsibility=false`。相同entry不同正文的观察独立保留，不能相互覆盖或加总数量。新增观察沿固定ID分页保存，旧已发布页面不改写。
+- 继续使用100000行/批次数及64MiB有界读取、组装预算；超限整次明确失败，不取最近N条冒充完整历史。此次逐批校验尚未优化为增量覆盖证书，不承诺任意历史长度下的时延或容量。
+
+新增隔离回归覆盖无本地命令的外部回报、索引缺失/错账户/错role、畸形原文、只读失败/应用失败/成功但漏归档、冲突重读、非法UTF-8往返、批次数量/游标/摘要损坏、保护停用、绑定错配及预算。使用临时PG、合成原文及既有真实收件路径，没有连接业务Redis或柜台。
+
+相关Go包测试、隔离PG/本地Redis全套基线race回归及全项目构建通过；新增游标/容量边界另作定向补验。真实历史账户只读验收为显式选择项，本轮未执行，不用离线通过替代线上事实核验。SDK和发布版本未改。
+
+下一项仍需核对**全部writer启用与物理路由异常写入的修订失效、远端和旧路由连续性、查询采样与事件的包含关系**，再按真实成交/撤余完成经济覆盖及TTL。当前新增清单不补造交接前历史，也不证明查询中已含哪些事件；不能凭枚举完本地原文设置`coverage_verified=true`。候选继续partial/unavailable、`valid_until=null`，不发布HTTP/capability或wheel，不变更生产和测试交易权限。Chronos完整只读合同与条件执行仍按第21节分步验收。

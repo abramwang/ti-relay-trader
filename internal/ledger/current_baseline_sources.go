@@ -156,6 +156,9 @@ ORDER BY orders.order_pk LIMIT $2`, scope.AccountID, currentBaselineMaxRows+1)
 	if err != nil {
 		return out, err
 	}
+	if err = readCurrentBaselineOutputInventory(ctx, tx, &out, &budget); err != nil {
+		return out, err
+	}
 	for _, role := range []string{"reply", "event", "dlq"} {
 		var archives []*CurrentBaselineArchive
 		for i := range out.TradeCommands.Outputs {

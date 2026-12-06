@@ -14,15 +14,17 @@ type CurrentBaselineCommandArchive struct {
 // Nil means not collected, not an empty or resolved command set. Archives are
 // post-publication observations, not a durable pre-send responsibility registry.
 type CurrentBaselineCommandSources struct {
-	Archives      []CurrentBaselineCommandArchive
-	Orders        []CurrentBaselineRecord
-	Registrations []SecuritiesCommandRecord
-	Outputs       []CurrentBaselineCommandOutput
+	Archives          []CurrentBaselineCommandArchive
+	Orders            []CurrentBaselineRecord
+	Registrations     []SecuritiesCommandRecord
+	Outputs           []CurrentBaselineCommandOutput
+	UnarchivedOutputs []CurrentBaselineUnarchivedOutput
 }
 
 type CurrentBaselineCommandOutput struct {
 	Archive                CurrentBaselineArchive
 	IndexedOriginMessageID string
+	IndexedAccountID       *string
 }
 
 func readCurrentBaselineCommands(ctx context.Context, tx *sql.Tx, scope CurrentBaselineScope, budget *int) (*CurrentBaselineCommandSources, error) {

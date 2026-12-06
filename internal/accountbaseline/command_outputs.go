@@ -20,6 +20,7 @@ type CommandOutputObservation struct {
 	OriginalBody           string   `json:"original_body"`
 	ArchiveParseError      string   `json:"archive_parse_error"`
 	IndexedOriginMessageID string   `json:"indexed_origin_message_id"`
+	IndexedAccountID       *string  `json:"indexed_account_id,omitempty"`
 	OriginMessageID        string   `json:"origin_message_id"`
 	CommandRecordIDs       []string `json:"command_record_ids"`
 	GatewayOrderID         string   `json:"gateway_order_id"`
@@ -152,7 +153,8 @@ func appendCommandOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.Curren
 		w, err := decode(r)
 		o := CommandOutputObservation{RecordID: "command-output:" + r.ArchiveID, Source: "command_output_archive", Evidence: evidence(r, w),
 			OriginalBody: string(querySourceBody(r)), ArchiveParseError: r.ParseError, IndexedOriginMessageID: item.IndexedOriginMessageID,
-			OriginMessageID: w.OriginMessageID, CommandRecordIDs: []string{}, GatewayOrderID: w.GatewayOrderID,
+			IndexedAccountID: item.IndexedAccountID,
+			OriginMessageID:  w.OriginMessageID, CommandRecordIDs: []string{}, GatewayOrderID: w.GatewayOrderID,
 			Association: "unverified", ObservedFact: "unverified", ObservationOnly: true, Flags: []string{}}
 		p := QueryReport{}
 		linked, usable := reviewQueryReceipt(&p, r)
@@ -174,6 +176,8 @@ func appendCommandOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.Curren
 		switch {
 		case id.conflict:
 			o.Flags = append(o.Flags, "output_identity_conflict")
+		case item.IndexedAccountID != nil && *item.IndexedAccountID != c.Scope.AccountID:
+			o.Flags = append(o.Flags, "output_account_index_mismatch")
 		case d == nil || !d.valid:
 			o.Flags = append(o.Flags, "command_identity_unproven")
 		case err != nil || !usable || !outputScopeValid(r, w, d, c) || item.IndexedOriginMessageID != w.OriginMessageID:
@@ -192,7 +196,7 @@ func appendCommandOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.Curren
 		c.Resources["commands"] = append(c.Resources["commands"], ledger.CurrentBaselineRecord{Key: o.RecordID, Document: raw})
 	}
 	sort.Slice(c.Resources["commands"], func(i, j int) bool { return c.Resources["commands"][i].Key < c.Resources["commands"][j].Key })
-	c.Limitations = append(c.Limitations, ledger.CurrentBaselineLimitation{Code: "command_output_coverage_unverified", Resource: "commands", RecordIDs: []string{}, Detail: "Origin-indexed retained outputs only; orphan/misindexed outputs, source continuity, per-child closure and query/event inclusion remain unverified. No obligation, freeze or unknown dispatch is cleared by an observation."})
+	c.Limitations = append(c.Limitations, ledger.CurrentBaselineLimitation{Code: "command_output_coverage_unverified", Resource: "commands", RecordIDs: []string{}, Detail: "Retained outputs only. Physical-route inventory does not prove pre-capture or remote continuity, old-route coverage, per-child closure or query/event inclusion. No obligation, freeze or unknown dispatch is cleared by an observation."})
 	return nil
 }
 
