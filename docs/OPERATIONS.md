@@ -162,6 +162,8 @@ Python SDK 和策略程序不承载测试/生产环境选择。SDK 只连接 rel
 
 账户停止接入但仍需保留历史账本时，必须保留该账户的完整 `accounts[]` 路由，仅设置 `enabled: false` 和 `trading_enabled: false` 后重启 API/worker。停用账户仍由 `/v1/accounts` 返回，历史订单、成交、资金、持仓和绩效继续从 PostgreSQL 读取；盘前初始化、收盘捕获、默认结算、Gateway 监控和主动刷新不再选择该账户，刷新及交易命令会被服务端拒绝。worker 仍可归档 OC 停止前已经进入 output stream 的尾部事件。不得通过删除数据库账户、历史记录或 Redis Stream 达到停用目的。完成后应确认 `/v1/status.accounts` 的 `configured` 数不变、`enabled` 减一，且 `/v1/account-routes` 中该账户为 `enabled=false/query_enabled=false/trading_enabled=false`。
 
+仅暂停交易、仍需持续持仓和盘后采集时，保留 `enabled: true`，只关闭 `trading_enabled`；这是交易只读，不是停止接入或清仓。核对公网路由的查询权限仍为true、交易权限为false，其他账户不变。没有明确恢复指令时不自动重新开启交易。重载前同时核对API与worker的实际构建版本及配置兼容性，不能只凭源码解析通过就认定旧worker也能读取新增配置；不得为了单个账户开关顺带部署未验收的开发版本或数据库迁移。
+
 测试和生产现在使用独立 PostgreSQL 数据库：测试为 `relay_trader_test`，生产为 `relay_trader`。未跟踪配置必须分别声明匹配的 `database.expected_name`，服务在连接前解析 DSN 并拒绝串库。可执行以下命令核验两套配置的实际数据库身份和 migration 版本，输出不包含 DSN：
 
 ```bash
