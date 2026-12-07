@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .FuturesOnly}}Relay Futures - TEST{{if not .FuturesTrading}} 只读{{end}}{{else}}Relay Trader - 交易终端{{end}}</title>
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261202-1">
-  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261208-1">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261208-2">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
 <body data-terminal-prefix="{{.TerminalPrefix}}" data-futures-test-trading="{{.FuturesTrading}}">
@@ -187,6 +187,7 @@
         </form>
       </section>
 
+      <div class="futures-center-column">
       <section class="trade-panel chart-panel" id="tradeChartPanel" aria-label="分钟 K 线">
         <div class="section-toolbar chart-toolbar">
           <div>
@@ -208,11 +209,6 @@
         </div>
       </section>
 
-      <section class="trade-panel futures-contract-panel" aria-label="期货合约信息">
-        <div class="section-toolbar"><h2>合约与行情</h2><span id="futuresQuoteStatus" role="status">等待行情</span></div>
-        <dl id="futuresContractFacts" class="futures-facts"></dl>
-        <div class="futures-route-status"><strong id="futuresConnection">期货账户未连接</strong><p id="futuresHeartbeatTime">心跳：--</p><p id="futuresRouteIdentity"></p><p id="futuresExecutionPermission">报单 / 撤单：未开放</p></div>
-      </section>
       <section class="trade-panel futures-ledger-panel" aria-label="期货订单与持仓">
         <div class="section-toolbar"><h2 id="futuresAccountTitle">期货账户</h2><span>TEST · 只读查询观察 · 非业务快照</span><button type="button" id="futuresAccountRefresh" title="刷新已收查询与心跳" aria-label="刷新已收查询与心跳">↻</button></div>
         <div id="futuresMonitor" class="futures-monitor" aria-label="报撤统计与连接监控">
@@ -250,6 +246,13 @@
           <div class="futures-query-pager"><span id="futuresCommandCount">--</span><button id="futuresCommandPrev" type="button" title="上一页命令" aria-label="上一页命令">‹</button><span id="futuresCommandPage">--</span><button id="futuresCommandNext" type="button" title="下一页命令" aria-label="下一页命令">›</button></div>
         </div>
         <details class="futures-command-history" open><summary>本页报撤记录</summary><div id="futuresExecutionRecords" aria-live="polite"></div></details>
+      </section>
+      </div>
+
+      <section class="trade-panel futures-contract-panel" aria-label="期货合约信息">
+        <div class="section-toolbar"><h2>合约与行情</h2><span id="futuresQuoteStatus" role="status">等待行情</span></div>
+        <dl id="futuresContractFacts" class="futures-facts"></dl>
+        <div class="futures-route-status"><strong id="futuresConnection">期货账户未连接</strong><p id="futuresHeartbeatTime">心跳：--</p><p id="futuresRouteIdentity"></p><p id="futuresExecutionPermission">报单 / 撤单：未开放</p></div>
       </section>
 
       <section class="trade-panel portfolio-panel" id="assetPanel" aria-label="资金持仓">

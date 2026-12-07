@@ -3,8 +3,23 @@
 body[data-terminal-prefix="/futures-test"] #accountTabs,
 body[data-terminal-prefix="/futures-test"] #redisStatus,
 body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
-.market-futures.view-trade .terminal-main { grid-template-rows: minmax(350px, 1fr) minmax(640px, 55%); overflow: auto; }
+.futures-center-column { display: contents; }
 .market-futures.view-trade .futures-ledger-panel { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+@media (min-width: 1101px) {
+  .market-futures.view-trade .terminal-main { grid-template-columns: 300px minmax(0, 1fr) 260px; grid-template-rows: minmax(0, 1fr); overflow: hidden; }
+  .market-futures.view-trade .market-panel { grid-row: 1 / -1; overflow: auto; }
+  .market-futures.view-trade .market-panel > * { flex-shrink: 0; }
+  .market-futures.view-trade .order-form { overflow: visible; }
+  .market-futures.view-trade .futures-center-column { display: grid; grid-column: 2; grid-row: 1 / -1; grid-template-rows: minmax(350px, 1fr) minmax(640px, 55%); min-width: 0; min-height: 0; gap: 1px; overflow: auto; }
+  .market-futures.view-trade .chart-panel { grid-column: 1; grid-row: 1; }
+  .market-futures.view-trade .futures-ledger-panel { grid-column: 1; grid-row: 2; }
+  .market-futures.view-trade .futures-contract-panel { grid-row: 1 / -1; }
+  .market-futures .futures-monitor-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .market-futures .futures-monitor-context { grid-column: 1 / -1; }
+}
+@media (max-width: 1100px) {
+  .market-futures.view-trade .futures-center-column > .trade-panel { flex-shrink: 0; }
+}
 .futures-ledger-panel .section-toolbar { flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
 .futures-ledger-panel .section-toolbar > span { color: var(--muted); font-size: 11px; }
 .futures-ledger-panel button { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
@@ -34,6 +49,7 @@ body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
 #futuresQueryTable th, #futuresQueryTable td { padding: 7px 12px; white-space: nowrap; border-bottom: 1px solid var(--line); text-align: right; }
 #futuresQueryTable th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
 #futuresQueryTable th:first-child, #futuresQueryTable td:first-child { text-align: left; }
+#futuresQueryTable td:first-child { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 #futuresQueryTable th button { border: none; font: inherit; }
 #futuresQueryTable .empty-state { text-align: center; white-space: normal; }
 .futures-query-pager { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 6px 14px; font-size: 12px; flex-shrink: 0; }

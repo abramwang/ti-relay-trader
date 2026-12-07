@@ -23,7 +23,7 @@ def main():
     errors, writes, results = [], [], []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        for width, height in [(1440, 1000), (1366, 768), (1024, 768), (390, 844)]:
+        for width, height in [(1920, 1080), (1440, 1000), (1366, 768), (1024, 768), (390, 844)]:
             page = browser.new_page(viewport={"width": width, "height": height})
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.add_init_script("window.EventSource=class extends EventTarget {close(){}}")
@@ -97,6 +97,7 @@ def main():
             assert "synthetic-live-fill" not in page.locator("#futuresQueryTable").inner_text()
             page.locator('[data-query-view="local"]').click()
             a["local_orders"] = [{**order, "gateway_order_id": f"synthetic-order-{i}"} for i in range(12)]
+            a["local_orders"][0]["gateway_order_id"] = "synthetic-order-" + "f" * 64
             a["local_fills"] = [{**a["local_fills"][0], "fill_id": f"synthetic-fill-{i}"} for i in range(12)]
             page.locator("#futuresAccountRefresh").click()
             page.wait_for_function("document.querySelectorAll('#futuresQueryTable tbody tr').length === 12")
@@ -124,10 +125,35 @@ def main():
                 page.locator("#futuresQueryPager").scroll_into_view_if_needed()
                 assert page.locator("#futuresQueryNext").is_visible()
             page.locator("#futuresQueryWrap").scroll_into_view_if_needed()
+            layout = page.evaluate("""() => {
+                const rect = selector => {
+                    const r = document.querySelector(selector).getBoundingClientRect();
+                    return {top:r.top, bottom:r.bottom, left:r.left, right:r.right, height:r.height, width:r.width};
+                };
+                return {main:rect('.terminal-main'), order:rect('#marketPanel'),
+                    chart:rect('#tradeChartPanel'), ledger:rect('.futures-ledger-panel'),
+                    contract:rect('.futures-contract-panel'),
+                    center_scroll:document.querySelector('.futures-center-column').scrollTop};
+            }""")
+            if width > 1100:
+                assert abs(layout["order"]["height"] - layout["main"]["height"]) <= 1, layout
+                assert abs(layout["order"]["top"] - layout["main"]["top"]) <= 1, layout
+                assert abs(layout["chart"]["left"] - layout["ledger"]["left"]) <= 1, layout
+                assert abs(layout["chart"]["width"] - layout["ledger"]["width"]) <= 1, layout
+                assert layout["order"]["right"] <= layout["ledger"]["left"], layout
+                assert layout["ledger"]["right"] <= layout["contract"]["left"], layout
+                assert layout["center_scroll"] > 0, layout
+                page.locator("#submitOrderButton").scroll_into_view_if_needed()
+                assert page.evaluate("""() => {
+                    const order=document.getElementById('marketPanel').getBoundingClientRect();
+                    const button=document.getElementById('submitOrderButton').getBoundingClientRect();
+                    return button.top >= order.top && button.bottom <= order.bottom &&
+                        button.left >= order.left && button.right <= order.right;
+                }"""), layout
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2")
             page.screenshot(path=str(out / f"live-events-{width}.png"), full_page=True)
             results.append({"viewport": [width, height], "terminal_reads": state["reads"],
-                            "status_gets": state["checks"], "live_fills": 12, "table_sizes": table_sizes,
+                            "status_gets": state["checks"], "live_fills": 12, "table_sizes": table_sizes, "layout": layout,
                             "automatic_order_transition": True})
             page.close()
         browser.close()
