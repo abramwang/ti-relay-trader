@@ -2,6 +2,19 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 12月7日TEST终端不可报单现场核对
+
+18:20及18:21北京时间只读复查，人工TEST授权仍为`authorization_persistent=true`、`submit_authorized=true/cancel_authorized=true`，未关闭或到期。实际不可发送是`connection_error=source_changed`及`execution.reason=relay_capture_unavailable`，不是新加审批或盘外价格限制。
+
+- 当前TEST端点仍为`47.102.49.103:18186/DB0`，实测run_id为`84d6e0d7e2af3e3827367cab0f9d8476796a8bf7`；Relay配置及持久运输绑定仍为旧`8a2a2b3e3da6a0a1715414b8f0e6f991cc154a28`。epoch仍是`feitai-test-12a8e30174034e609f08a1781939557c`，两次核验期间来源稳定。
+- 原收件器于12月4日06:17:46先报告Redis连接中断，06:17:47因`transport_binding/source_epoch_or_group_changed`停止，当前无该收件进程；不是12月7日下午生产账户权限调整造成。
+- 完整SCAN `relay:test:v1:ctp_1022:*:hb`仅发现账户600102001，最后entry仍为`1796336261850-0`，原文时间12月4日06:17:41.846、session=`ctpproc-4963dca314672e940b50ce21d3e7e3bf`、代次1、TradingDay20261203。旧心跳可解码但已陈旧约84小时，不能用其中的true授予当前报单。
+- 既有reply/event的29条PG原文、237056字节与Redis逐条相同，原owner/cursor及2条隔离记录保留。查询/交易组pending均0，但`entries-read/lag`与最后投递位点存在差异，不能当作全链路恢复完成或据此重发旧命令。未更改组、位点、绑定、权限或任何原文。
+
+**当前最小交接：** OC只读确认今日实际PID/版本、Redis端点/DB/run_id、前缀、新session和最近启动日志，定位是否被旧run_id校验挡住或连接了其他部署；不要为了反馈重启、清状态、确认结算或发单。Relay在确认实际部署与新鲜心跳后核验并显式更新运输绑定，沿原reply/event位点恢复接收，旧命令和回包归属不改。无需新协议、再次用户交易授权或重复大材料包；现阶段没有足够证据将今日OC未发布归因于某个具体启动错误。
+
+本轮仅只读诊断及文档更新，未恢复收件或宣称报单可用。证据位于`.runtime/feitai-test/terminal-inspection-20261207T102011Z.json`和`terminal-inspection-20261207T102134Z.json`，不入Git。生产仍6配置/3启用/2允许交易，涌盈交易关闭、其他生产账户及独立TEST常开许可不变，无柜台查询/报撤/结算或服务重启。
+
 ## 12月3日终端测评展示与独立收件状态
 
 接续上一轮收件修复，终端将**柜台连接**与**Relay回报收件**并列显示。收件停止、恢复中、积压、绑定变化及过期均独立提示，不把柜台登录成功当作回报已可靠收到，也不把收件/API故障虚构为SDK断连。页面每秒复核已收到状态的有效期，即使下一次GET未返回也不能一直显示收件正常；这只更新显示，不发送命令或改变权限。
