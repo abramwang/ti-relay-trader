@@ -146,6 +146,8 @@ python tests/integration/futures_bars_live_smoke.py \
 
 21:42:38仅以线上基线42d96ea叠加三份网页文件更新API，PID1805713；生产worker1568649、TEST收件1680756、后端1681267和OC未重启。6配置/3启用/2可交易、388停止交易及TEST常开授权均不变。浏览器截图和结果保留 `outputs/recovery/futures-manual-empty-20261207-*`，不入Git。上游DCE订阅日期阻断仍待Meridian处理，见[直连核对](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#12月7日有k线但无当前快照的直连核对)。
 
+后续用户反馈填价后移入报单按钮即清空。公网新加载页面按悬停、失焦和20秒自动刷新复测，桌面/手机均保价且可预检；价格赋值调用记录未发现填价后清空。用户强制刷新后确认正常，与原页面仍执行更新前脚本一致；没有新增运行代码修复、服务重启或柜台动作。既有 `futures_manual_terminal_smoke.py` 增加 `--hover-seconds`（默认12秒，1..60秒），保留实际脚本URL、快照响应及有限价格写入调用栈，失败时导出定位材料；仍禁止报撤请求，原始结果在 `outputs/recovery/futures-manual-hover-20261207-*`，不入Git。
+
 ### 证券成交标记
 
 证券分钟 K 线买卖点来自 relay 本地账本，不新增行情字段定义：

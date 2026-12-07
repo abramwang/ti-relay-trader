@@ -18,7 +18,10 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--assets-root", help="Override only the two local JS assets for pre-deployment checks")
     parser.add_argument("--expect-empty-quotes", action="store_true", help="Verify explicit empty-quote status without a fabricated price")
+    parser.add_argument("--hover-seconds", type=int, default=12, help="Observe price across hover, blur and automatic quote refreshes")
     args = parser.parse_args()
+    if not 1 <= args.hover_seconds <= 60:
+        parser.error("--hover-seconds must be between 1 and 60")
     base = args.base_url.rstrip("/")
     origin = urlparse(base)
     assert origin.scheme in ("http", "https") and origin.hostname
@@ -37,6 +40,22 @@ def main():
         for width, height in [(1440, 1000), (390, 844)]:
             page = browser.new_page(viewport={"width": width, "height": height})
             page.on("pageerror", lambda error: errors.append(str(error)))
+            quotes = []
+            page.on("response", lambda response: quotes.append(response.status) if "/v1/meridian/futures/snapshots?" in response.url else None)
+            page.add_init_script("""(() => {
+              const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+              window.priceWrites = [];
+              Object.defineProperty(HTMLInputElement.prototype, 'value', {
+                ...descriptor,
+                set(value) {
+                  if (this.id === 'priceInput') {
+                    window.priceWrites.push({value, previous: descriptor.get.call(this), stack: new Error().stack});
+                    if (window.priceWrites.length > 100) window.priceWrites.shift();
+                  }
+                  descriptor.set.call(this, value);
+                }
+              });
+            })();""")
 
             def guard(route):
                 request = route.request
@@ -69,6 +88,15 @@ def main():
             page.locator("#qtyInput").fill(str(args.qty))
             page.wait_for_timeout(1800)
             assert page.locator("#priceInput").input_value() == args.price
+            quotes_before_hover = len(quotes)
+            page.locator("#priceInput").focus()
+            page.locator("#submitOrderButton").hover()
+            page.locator("#priceInput").press("Tab")
+            for _ in range(args.hover_seconds):
+                page.wait_for_timeout(1000)
+                if page.locator("#priceInput").input_value() != args.price:
+                    (out / "price-writes.json").write_text(json.dumps(page.evaluate("window.priceWrites"), indent=2) + "\n")
+                    raise AssertionError("Hover/blur/poll cleared manual price; see price-writes.json")
             with page.expect_response(lambda response: "/v1/meridian/futures/snapshots?" in response.url, timeout=15000):
                 page.locator("#refreshFuturesMarketButton").click()
             page.wait_for_timeout(300)
@@ -90,7 +118,18 @@ def main():
             submit.scroll_into_view_if_needed()
             assert submit.is_visible() and submit.is_enabled()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2")
-            checks.append({"viewport": [width, height], "preview": page.locator("#futuresOrderPreviewResult").inner_text(), "permission": page.locator("#futuresExecutionPermission").inner_text(), "submit_text": submit.inner_text(), "submit_enabled": submit.is_enabled(), "manual_price_preserved": page.locator("#priceInput").input_value() == args.price, "depth": page.locator("#depthBook").inner_text()})
+            checks.append({
+                "viewport": [width, height],
+                "preview": page.locator("#futuresOrderPreviewResult").inner_text(),
+                "permission": page.locator("#futuresExecutionPermission").inner_text(),
+                "submit_text": submit.inner_text(), "submit_enabled": submit.is_enabled(),
+                "manual_price_preserved": page.locator("#priceInput").input_value() == args.price,
+                "hover_seconds": args.hover_seconds,
+                "quote_responses_since_hover": quotes[quotes_before_hover:],
+                "script_urls": page.locator("script[src]").evaluate_all("nodes => nodes.map(node => node.src)"),
+                "price_writes": page.evaluate("window.priceWrites"),
+                "depth": page.locator("#depthBook").inner_text(),
+            })
             page.screenshot(path=str(out / f"test-{width}.png"), full_page=True)
             page.close()
         browser.close()
