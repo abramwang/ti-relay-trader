@@ -164,7 +164,7 @@ func Assemble(src ledger.CurrentBaselineSources, collectionID string, started ti
 	if err := appendCommandObservations(&c, src.TradeCommands, &budget); err != nil {
 		return c, err
 	}
-	if err := appendCommandOutputs(&c, src.TradeCommands, &budget); err != nil {
+	if err := appendCommandOutputs(&c, src.TradeCommands, reports, &budget); err != nil {
 		return c, err
 	}
 	if err := appendUnarchivedOutputs(&c, src.TradeCommands, &budget); err != nil {
@@ -270,7 +270,7 @@ func review(src ledger.CurrentBaselineSources, started time.Time, resource strin
 			p.flag("reply_order_or_identity_invalid")
 		}
 		priorMS, priorSeq = ms, seq
-		if e != nil || r.Direction != "out" || r.Role != "reply" || r.Stream != prefix+":reply" || w.Protocol != "relay.stream.v1" || w.MessageType != "reply" || w.Action != p.Action || w.OriginMessageID != q.MessageID || w.ResultType != map[string]string{"asset": "asset_page", "positions": "position_page", "orders": "order_page", "fills": "fill_page"}[resource] || w.Routing != (redisstream.Routing{Env: wireEnv, BrokerID: src.Scope.BrokerID, GatewayID: src.Scope.GatewayID, AccountID: src.Scope.AccountID}) || w.ProducedAt.IsZero() || r.ReceivedAt.Before(started) || r.ReceivedAt.After(src.ReadAt) {
+		if e != nil || r.Direction != "out" || r.Role != "reply" || r.Stream != prefix+":reply" || w.Protocol != "relay.stream.v1" || w.MessageType != "reply" || w.Action != p.Action || w.OriginMessageID != q.MessageID || w.ResultType != map[string]string{"asset": "asset_page", "positions": "position_page", "orders": "order_page", "fills": "fill_page"}[resource] || w.Routing != (redisstream.Routing{Env: wireEnv, BrokerID: src.Scope.BrokerID, GatewayID: src.Scope.GatewayID, AccountID: src.Scope.AccountID}) || w.ProducedAt.IsZero() || w.ProducedAt.After(src.ReadAt) || r.ReceivedAt.Before(started) || r.ReceivedAt.After(src.ReadAt) {
 			valid = false
 			p.flag("reply_scope_or_archive_invalid")
 			continue

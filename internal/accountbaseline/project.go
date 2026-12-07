@@ -11,6 +11,7 @@ import (
 
 	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/redisstream"
+	"ti-relay-trader/internal/trading"
 )
 
 // decimal preserves the source decimal value without a float64 round trip.
@@ -271,50 +272,62 @@ func projectOrders(e redisstream.EntryEnvelope, items []map[string]json.RawMessa
 	}
 	var rows []ledger.CurrentBaselineRecord
 	for i, o := range decoded {
-		m := items[i]
-		date, err := sourceDate(m["trade_date"])
+		out, err := projectOrderFacts(items[i], o)
 		if err != nil {
 			return nil, err
 		}
-		qty, e1 := integer(m["order_qty"])
-		cum, e2 := integer(m["cum_filled_qty"])
-		leaves, e3 := integer(m["leaves_qty"])
-		if e1 != nil || e2 != nil || e3 != nil || qty == 0 || cum > qty || leaves > qty-cum || qty != o.OrderQty || cum != o.CumFilledQty || leaves != o.LeavesQty {
-			return nil, errors.New("missing or inferred order quantities")
+		for k, v := range sourceFields(e) {
+			out[k] = v
 		}
-		price, err := decimal(m["limit_price"])
-		if err != nil {
-			return nil, err
-		}
-		var terminal bool
-		if json.Unmarshal(m["is_terminal"], &terminal) != nil || string(m["is_terminal"]) == "null" || terminal != o.IsTerminal || text(m["status"]) != string(o.Status) {
-			return nil, errors.New("missing or inferred order state")
-		}
-		if text(m["gateway_order_id"]) == "" || text(m["trade_side"]) == "" || text(m["business_type"]) == "" {
-			return nil, errors.New("missing order intent")
-		}
-		out := sourceFields(e)
-		out["gateway_order_id"] = o.GatewayOrderID
-		out["order_stream_id"] = o.OrderStreamID
-		out["trade_date"] = date
-		out["symbol"] = o.Symbol
-		out["exchange"] = o.Exchange
-		out["trade_side"] = o.TradeSide
-		out["business_type"] = o.BusinessType
-		out["order_qty"] = qty
-		out["cum_filled_qty"] = cum
-		out["leaves_qty"] = leaves
-		out["limit_price"] = price
-		out["status"] = o.Status
-		out["is_terminal"] = terminal
-		out["origin_message_id"] = nil
-		// Envelope origin identifies this query, not the original order command.
-		if v := text(m["origin_message_id"]); v != "" {
-			out["origin_message_id"] = v
-		}
-		rows = append(rows, record(rowKey("order", o.AccountID, date, o.GatewayOrderID), out))
+		rows = append(rows, record(rowKey("order", o.AccountID, out["trade_date"].(string), o.GatewayOrderID), out))
 	}
 	return rows, nil
+}
+
+// Queries and events share explicit-field checks; normalization defaults alone
+// cannot prove that a source actually supplied a quantity, state or date.
+func projectOrderFacts(m map[string]json.RawMessage, o trading.Order) (map[string]any, error) {
+	date, err := sourceDate(m["trade_date"])
+	if err != nil {
+		return nil, err
+	}
+	qty, e1 := integer(m["order_qty"])
+	cum, e2 := integer(m["cum_filled_qty"])
+	leaves, e3 := integer(m["leaves_qty"])
+	if e1 != nil || e2 != nil || e3 != nil || qty == 0 || cum > qty || leaves > qty-cum || qty != o.OrderQty || cum != o.CumFilledQty || leaves != o.LeavesQty {
+		return nil, errors.New("missing or inferred order quantities")
+	}
+	price, err := decimal(m["limit_price"])
+	if err != nil {
+		return nil, err
+	}
+	var terminal bool
+	if json.Unmarshal(m["is_terminal"], &terminal) != nil || string(m["is_terminal"]) == "null" || terminal != o.IsTerminal || text(m["status"]) != string(o.Status) {
+		return nil, errors.New("missing or inferred order state")
+	}
+	if text(m["gateway_order_id"]) == "" || text(m["trade_side"]) == "" || text(m["business_type"]) == "" {
+		return nil, errors.New("missing order intent")
+	}
+	out := map[string]any{"account_id": o.AccountID}
+	out["gateway_order_id"] = o.GatewayOrderID
+	out["order_stream_id"] = o.OrderStreamID
+	out["trade_date"] = date
+	out["symbol"] = o.Symbol
+	out["exchange"] = o.Exchange
+	out["trade_side"] = o.TradeSide
+	out["business_type"] = o.BusinessType
+	out["order_qty"] = qty
+	out["cum_filled_qty"] = cum
+	out["leaves_qty"] = leaves
+	out["limit_price"] = price
+	out["status"] = o.Status
+	out["is_terminal"] = terminal
+	out["origin_message_id"] = nil
+	// Envelope origin identifies this query, not the original order command.
+	if v := text(m["origin_message_id"]); v != "" {
+		out["origin_message_id"] = v
+	}
+	return out, nil
 }
 
 func projectFills(e redisstream.EntryEnvelope, items []map[string]json.RawMessage) ([]ledger.CurrentBaselineRecord, error) {
@@ -327,48 +340,62 @@ func projectFills(e redisstream.EntryEnvelope, items []map[string]json.RawMessag
 	}
 	var rows []ledger.CurrentBaselineRecord
 	for i, f := range decoded {
-		m := items[i]
-		date, err := sourceDate(m["trade_date"])
+		out, err := projectFillFacts(items[i], f)
 		if err != nil {
 			return nil, err
 		}
-		qty, err := integer(m["qty"])
-		if err != nil || qty == 0 || qty != f.Qty {
-			return nil, errors.New("missing fill quantity")
+		for k, v := range sourceFields(e) {
+			out[k] = v
 		}
-		price, err := decimal(m["price"])
-		if err != nil || price == "0" || strings.HasPrefix(price, "-") {
-			return nil, errors.New("invalid ordinary fill price")
-		}
-		if text(m["fill_id"]) == "" || text(m["gateway_order_id"]) == "" || text(m["trade_side"]) == "" {
-			return nil, errors.New("missing fill identity")
-		}
-		out := sourceFields(e)
-		out["fill_id"] = f.FillID
-		out["gateway_order_id"] = f.GatewayOrderID
-		out["trade_date"] = date
-		out["symbol"] = f.Symbol
-		out["exchange"] = f.Exchange
-		out["trade_side"] = f.TradeSide
-		out["qty"] = qty
-		out["price"] = price
-		out["matched_at"] = nil
-		out["fee"] = nil
-		if v := text(m["matched_at"]); v != "" {
-			t, err := time.Parse(time.RFC3339Nano, v)
-			if err != nil {
-				return nil, err
-			}
-			out["matched_at"] = t
-		}
-		if v, ok := m["fee"]; ok && string(v) != "null" {
-			fee, err := decimal(v)
-			if err != nil {
-				return nil, err
-			}
-			out["fee"] = fee
-		}
-		rows = append(rows, record(rowKey("fill", f.AccountID, date, f.GatewayOrderID, f.FillID), out))
+		rows = append(rows, record(rowKey("fill", f.AccountID, out["trade_date"].(string), f.GatewayOrderID, f.FillID), out))
 	}
 	return rows, nil
+}
+
+func projectFillFacts(m map[string]json.RawMessage, f trading.Fill) (map[string]any, error) {
+	date, err := sourceDate(m["trade_date"])
+	if err != nil {
+		return nil, err
+	}
+	qty, err := integer(m["qty"])
+	if err != nil || qty == 0 || qty != f.Qty {
+		return nil, errors.New("missing fill quantity")
+	}
+	price, err := decimal(m["price"])
+	if err != nil || price == "0" || strings.HasPrefix(price, "-") {
+		return nil, errors.New("invalid ordinary fill price")
+	}
+	if text(m["fill_id"]) == "" || text(m["gateway_order_id"]) == "" || text(m["trade_side"]) == "" {
+		return nil, errors.New("missing fill identity")
+	}
+	out := map[string]any{"account_id": f.AccountID}
+	out["fill_id"] = f.FillID
+	out["gateway_order_id"] = f.GatewayOrderID
+	out["trade_date"] = date
+	out["symbol"] = f.Symbol
+	out["exchange"] = f.Exchange
+	out["trade_side"] = f.TradeSide
+	out["business_type"] = nil
+	if v := text(m["business_type"]); v != "" {
+		out["business_type"] = v
+	}
+	out["qty"] = qty
+	out["price"] = price
+	out["matched_at"] = nil
+	out["fee"] = nil
+	if v := text(m["matched_at"]); v != "" {
+		t, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return nil, err
+		}
+		out["matched_at"] = t
+	}
+	if v, ok := m["fee"]; ok && string(v) != "null" {
+		fee, err := decimal(v)
+		if err != nil {
+			return nil, err
+		}
+		out["fee"] = fee
+	}
+	return out, nil
 }

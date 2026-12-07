@@ -14,26 +14,27 @@ import (
 // dispatch. In particular, accepted replies and cancel attempts are not fills
 // or successful cancellations. All original observations remain non-additive.
 type CommandOutputObservation struct {
-	RecordID               string   `json:"record_id"`
-	Source                 string   `json:"source"`
-	Evidence               Evidence `json:"evidence"`
-	OriginalBody           string   `json:"original_body"`
-	ArchiveParseError      string   `json:"archive_parse_error"`
-	IndexedOriginMessageID string   `json:"indexed_origin_message_id"`
-	IndexedAccountID       *string  `json:"indexed_account_id,omitempty"`
-	OriginMessageID        string   `json:"origin_message_id"`
-	CommandRecordIDs       []string `json:"command_record_ids"`
-	GatewayOrderID         string   `json:"gateway_order_id"`
-	Association            string   `json:"association"`
-	ObservedFact           string   `json:"observed_fact"`
-	ObservedStatus         string   `json:"observed_status"`
-	ReceiptLinked          bool     `json:"receipt_linked"`
-	ObservationOnly        bool     `json:"observation_only"`
-	QuantityAdditive       bool     `json:"quantity_additive"`
-	ExecutionVerified      bool     `json:"execution_verified"`
-	ReplyCoverageProven    bool     `json:"reply_coverage_proven"`
-	ClosesResponsibility   bool     `json:"closes_responsibility"`
-	Flags                  []string `json:"flags"`
+	RecordID               string                `json:"record_id"`
+	Source                 string                `json:"source"`
+	Evidence               Evidence              `json:"evidence"`
+	OriginalBody           string                `json:"original_body"`
+	ArchiveParseError      string                `json:"archive_parse_error"`
+	IndexedOriginMessageID string                `json:"indexed_origin_message_id"`
+	IndexedAccountID       *string               `json:"indexed_account_id,omitempty"`
+	OriginMessageID        string                `json:"origin_message_id"`
+	CommandRecordIDs       []string              `json:"command_record_ids"`
+	GatewayOrderID         string                `json:"gateway_order_id"`
+	Association            string                `json:"association"`
+	ObservedFact           string                `json:"observed_fact"`
+	ObservedStatus         string                `json:"observed_status"`
+	ReceiptLinked          bool                  `json:"receipt_linked"`
+	ObservationOnly        bool                  `json:"observation_only"`
+	QuantityAdditive       bool                  `json:"quantity_additive"`
+	ExecutionVerified      bool                  `json:"execution_verified"`
+	ReplyCoverageProven    bool                  `json:"reply_coverage_proven"`
+	ClosesResponsibility   bool                  `json:"closes_responsibility"`
+	QueryComparison        *QueryEventComparison `json:"query_comparison,omitempty"`
+	Flags                  []string              `json:"flags"`
 }
 
 type commandDescriptor struct {
@@ -109,7 +110,7 @@ func commandDescriptors(c *ledger.CurrentBaselineCandidate, src *ledger.CurrentB
 	return index
 }
 
-func appendCommandOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.CurrentBaselineCommandSources, budget *int) error {
+func appendCommandOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.CurrentBaselineCommandSources, reports []QueryReport, budget *int) error {
 	if src == nil {
 		return nil
 	}
@@ -121,6 +122,10 @@ func appendCommandOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.Curren
 		return ledger.ErrCurrentBaselineLimit
 	}
 	commands := commandDescriptors(c, src)
+	queries, err := indexQueryEvents(c, reports)
+	if err != nil {
+		return err
+	}
 	type identity struct {
 		body     string
 		count    int
@@ -128,6 +133,7 @@ func appendCommandOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.Curren
 	}
 	identities := map[string]identity{}
 	seen := map[string]bool{}
+	comparisonRelations := map[string]bool{}
 	for _, item := range src.Outputs {
 		r := item.Archive
 		*budget += len(r.Body) + len(querySourceBody(r))
@@ -193,6 +199,10 @@ func appendCommandOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.Curren
 		default:
 			associateCommandOutput(&o, r, w, d)
 		}
+		o.QueryComparison = queries.compare(c, item, w, linked && usable && !id.conflict && err == nil)
+		if o.QueryComparison != nil {
+			comparisonRelations[o.QueryComparison.Relation] = true
+		}
 		raw, err := json.Marshal(o)
 		if err != nil {
 			return err
@@ -204,6 +214,11 @@ func appendCommandOutputs(c *ledger.CurrentBaselineCandidate, src *ledger.Curren
 		c.Resources["commands"] = append(c.Resources["commands"], ledger.CurrentBaselineRecord{Key: o.RecordID, Document: raw})
 	}
 	sort.Slice(c.Resources["commands"], func(i, j int) bool { return c.Resources["commands"][i].Key < c.Resources["commands"][j].Key })
+	for _, relation := range []string{"fields_conflict", "state_differs", "not_observed"} {
+		if comparisonRelations[relation] {
+			c.Limitations = append(c.Limitations, ledger.CurrentBaselineLimitation{Code: "query_event_" + relation, Resource: "account", RecordIDs: []string{}, Detail: "See per-event query comparison and original evidence. Differences do not establish state precedence or absence; no balance, position or responsibility is adjusted."})
+		}
+	}
 	c.Limitations = append(c.Limitations, ledger.CurrentBaselineLimitation{Code: "command_output_coverage_unverified", Resource: "commands", RecordIDs: []string{}, Detail: "Retained outputs only. Physical-route inventory does not prove pre-capture or remote continuity, old-route coverage, per-child closure or query/event inclusion. No obligation, freeze or unknown dispatch is cleared by an observation."})
 	return nil
 }
