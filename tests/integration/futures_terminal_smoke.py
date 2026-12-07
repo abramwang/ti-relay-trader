@@ -46,7 +46,7 @@ def live_readonly(args, output):
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         assert "l2701F" in page.locator("#futuresContractFacts").inner_text()
         assert "非实时" in page.locator("#futuresQuoteStatus").inner_text()
-        assert "尚未发布" in page.locator("#minuteChartStatus").inner_text()
+        assert "请使用默认auto" not in page.locator("#minuteChartStatus").inner_text()
         page.screenshot(path=str(output / "live-DCE-mobile.png"), full_page=True)
         browser.close()
     assert not errors and not writes, (errors, writes)
@@ -133,8 +133,8 @@ def main():
                     if security.endswith(".DCE"):
                         meta.update(stale_data=True, process_running=False, quarantined_snapshot_count=250, recovered_bootstrap_count=250, selected_quarantine_count=0)
                 else:
-                    if security.endswith(".DCE"):
-                        route.fulfill(status=400, json={"ok": False, "error": {"message": "meridian futures request failed", "detail": {"error": {"code": "invalid_argument", "message": "期货 security_id 必须形如 IF2609.CFFEX 或 AU2612.SHFE"}}}})
+                    if security.endswith(".DCE") and params.get("data_scope") == ["realtime"]:
+                        route.fulfill(status=400, json={"ok": False, "error": {"message": "meridian futures request failed", "detail": {"error": {"code": "not_implemented", "message": "DCE bars请使用默认auto读取归档或同日已闭合记录"}}}})
                         return
                     if failure["bars"]:
                         route.fulfill(status=503, json={"ok": False, "error": {"message": "meridian futures request failed", "detail": {"error": {"code": "archive_incomplete", "message": "测试归档未通过门禁"}}}})
@@ -146,6 +146,8 @@ def main():
                         close = price + (i % 20) * 0.02
                         rows.append({"security_id": security, "trade_date": 20261117, "datetime": moment.isoformat(), "open": close - 0.02, "close": close, "high": close + 0.04, "low": close - 0.04, "volume": None if i == 0 else i + 1})
                     meta = {"trade_date": "20261117", "count": len(rows), "next_cursor": "bars-page-2" if start == 0 else "", "schema_version": "futures_minute_bar.v1"}
+                    if security.endswith(".DCE"):
+                        meta["read"] = {"finality": "provisional", "provisional": True}
                 route.fulfill(json={"ok": True, "data": {"data": rows, "meta": meta}})
 
             page.route("**/*", route_api)
@@ -207,19 +209,22 @@ def main():
             page.wait_for_function("document.querySelector('#priceInput').step === '0.2'")
             assert page.locator("#futuresOffset option[value=CT]").evaluate("el => el.disabled")
             assert "沪深300" in page.locator("#quoteName").inner_text()
+            page.locator("#futuresBarsScope").select_option("realtime")
             page.locator("#marketSelector").select_option("DCE")
             for query, security, native in [("豆粕", "M2701.DCE", "m2701"), ("l2701F", "L2701F.DCE", "l2701F")]:
                 page.locator("#symbolInput").fill(query)
                 page.locator("#symbolSuggest button").filter(has_text=security).click()
                 page.locator("#priceInput").click()
-                page.wait_for_function("document.querySelector('#minuteChartStatus').textContent.includes('大商所分钟线尚未发布')")
+                page.wait_for_function("document.querySelector('#minuteChartStatus').textContent.includes('600 条') && document.querySelector('#minuteChartStatus').textContent.includes('暂定分钟')")
                 assert page.locator("#quoteSymbol").inner_text() == security
                 assert native in page.locator("#futuresContractFacts").inner_text()
                 assert "非实时" in page.locator("#futuresQuoteStatus").inner_text()
                 assert "隔离" not in page.locator("#futuresQuoteStatus").inner_text()
                 assert page.locator("#priceInput").get_attribute("step") == "1"
                 assert page.locator("#qtyInput").get_attribute("step") == "1"
-                assert "invalid_argument" in page.locator("#minuteChartStatus").get_attribute("title")
+                assert page.locator("#futuresBarsScope").input_value() == "auto"
+                assert page.locator("#futuresBarsScope option[value=realtime]").evaluate("e => e.disabled")
+                assert all(parse_qs(urlparse(url).query).get("data_scope") != ["realtime"] for url in requests if "/bars?" in url and ".DCE" in url)
                 assert page.locator("#submitOrderButton").is_disabled()
             previous_catalog_calls = len([url for url in requests if "/instruments?" in url])
             page.locator("#refreshFuturesMarketButton").click()

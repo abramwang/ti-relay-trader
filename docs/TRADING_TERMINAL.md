@@ -116,9 +116,29 @@ Go 侧只负责 `embed` 打包、`/trade` 路由和 `/assets/` 静态资源暴�
 
 `交易测试` 视图中的右侧持仓区域采用压缩版资金摘要、工具栏和表格行高，中间区域使用 ECharts `candlestick` 绘制 Meridian `bars` 1m 分钟 K 线并叠加成交量，给手动下单提供点位参考；`资金持仓` 独立工作区仍保留完整资金拆分和分页持仓表。分钟 K 线只服务手工交易测试，后续不会作为绩效分析主图。
 
-`交易测试` 的分钟 K 线使用同源 `/v1/meridian/market/bars`，默认请求 1m、`09:30:00` 到 `15:00:00`、最多 300 条。若页面输入的是当天或空日期，后端会先调用 Meridian 交易日接口取得 `previous_or_current_trading_date`：当前交易日 15:00 前使用 `data_scope=realtime`，15:00 后使用 `auto` 读取当日归档；非交易日读取最近交易日 historical bars，并把实际交易日回填到页面输入框。bars 代理对同 key 请求做短 TTL 缓存、并发合并和 stale fallback，因此交易终端图表、API Console 和绩效 benchmark 共享同一层抗压保护。
+`交易测试` 的证券分钟 K 线使用同源 `/v1/meridian/market/bars`，默认请求 1m、`09:30:00` 到 `15:00:00`、最多 300 条。若页面输入的是当天或空日期，后端会先调用 Meridian 交易日接口取得 `previous_or_current_trading_date`：当前交易日 15:00 前使用 `data_scope=realtime`，15:00 后使用 `auto` 读取当日归档；非交易日读取最近交易日 historical bars，并把实际交易日回填到页面输入框。bars 代理对同 key 请求做短 TTL 缓存、并发合并和 stale fallback，因此交易终端图表、API Console 和绩效 benchmark 共享同一层抗压保护。
 
-分钟 K 线买卖点来自 relay 本地账本，不新增行情字段定义：
+### 期货分钟线读取
+
+期货走`/v1/meridian/futures/bars`，`series_type=contract`、单页limit1000并沿游标读取；不套用证券09:30起止时间。自动模式原样传`data_scope=auto`，不能按快照TradingDay、自然日或采集进程状态改成realtime/historical。日期选择与存储选择分开，Meridian对请求的相同交易日选择已发布归档或同日已闭合记录；缺口、源隔离、归档质量失败及游标错误仍报错并清除旧图，不换日、不造零量或填充价格。
+
+DCE的HTTP realtime不支持，来源选择中该项禁用；从其他市场带入realtime时切回可见的auto。显式historical仍是严格归档读取，其他市场的显式realtime不变。`meta.read.finality=provisional/mixed`或`provisional=true`显示“暂定分钟 · 非完整归档”，archived显示“已归档”；未知质量不推断完整性。分钟图不授予报撤能力，也不改变盘外人工限价或OC心跳规则。
+
+12月7日真实复现：M2701.DCE@20261207的realtime返回`not_implemented / DCE bars请使用默认auto读取归档或同日已闭合记录`，auto已返回345根，问题为Relay客户端改写参数。20:58:12仅网页/API按线上基线42d96ea加两份静态文件更新，PID1747040；未部署近期账户基线/数据库迭代，生产worker1568649、TEST收件1680756及后端1681267未重启。6配置/3启用/2可交易及388停止交易状态不变；没有柜台查询、报撤或结算动作。
+
+72项前端回归、Go网页/API/行情包通过，合成桌面/手机覆盖自动选源、DCE分页及暂定标记、错误清图、跨市场切换。浏览器初次断言使用Playwright对option的is_disabled未反映原生属性，改为检查option.disabled后通过，未改业务逻辑以迁就断言。公网1600x1000与390x844分别验证M2701.DCE、A2701.DCE当日345根、归档标记、非空canvas、无横向溢出/JS错误，全部写请求被拦截且实际0次。截图和结果保留`outputs/recovery/dce-bars-20261207-*`，不入Git。
+
+只读复跑（显式日期，不修改当前行情或交易状态）：
+
+```bash
+python tests/integration/futures_bars_live_smoke.py \
+  --base-url http://relay-trader.quantstage.com --security A2701.DCE \
+  --trade-date 20261207 --output outputs/recovery/dce-bars-live-review
+```
+
+### 证券成交标记
+
+证券分钟 K 线买卖点来自 relay 本地账本，不新增行情字段定义：
 
 1. 成交优先，使用 `fills.price` 和 `fills.matched_at`；`match_timestamp` 只作原始审计，不作为页面成交时间回退值。
 2. 同一订单已有成交时，不重复绘制该订单的委托点。

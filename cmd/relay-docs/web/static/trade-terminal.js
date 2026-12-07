@@ -1003,8 +1003,8 @@
 
   function futuresBarsErrorMessage(err, securityID) {
     const upstream = err.payload && err.payload.error && err.payload.error.detail && err.payload.error.detail.error;
-    // Meridian's current DCE delivery covers catalogs/snapshots, not bars. Keep
-    // the original upstream error in the chart tooltip and log for diagnosis.
+    // Keep the legacy unsupported-symbol diagnostic separate from current
+    // archive/quality errors; never substitute data from another day.
     if (/\.DCE$/.test(securityID) && upstream && upstream.code === "invalid_argument" && /security_id/.test(upstream.message || "")) {
       return "大商所分钟线尚未发布";
     }
@@ -1033,11 +1033,29 @@
     }
   }
 
+  function syncFuturesBarsScope(securityID) {
+    const dce = /(^|\.)DCE$/i.test(securityID);
+    const select = els.futuresBarsScope;
+    for (const option of select.options || []) {
+      if (option.value === "realtime") option.disabled = dce;
+    }
+    if (dce && select.value === "realtime") select.value = "auto";
+    return select.value || "auto";
+  }
+
+  function futuresBarsReadLabel(meta = {}) {
+    const read = meta.read || {};
+    if (read.provisional === true || ["provisional", "mixed"].includes(read.finality)) return "暂定分钟 · 非完整归档";
+    if (read.finality === "archived") return "已归档";
+    return "";
+  }
+
   function renderFuturesContext() {
     const futures = futuresMarketSelected();
     const changed = els.shell.classList.contains("market-futures") !== futures;
     els.shell.classList.toggle("market-futures", futures);
     els.marketSelector.value = futures ? els.exchangeInput.value : "stock";
+    syncFuturesBarsScope(els.exchangeInput.value);
     els.qtyLabel.textContent = futures ? "数量（手）" : "数量（股）";
     els.qtyInput.step = futures ? "1" : "100";
     els.qtyInput.min = futures ? "1" : "100";
@@ -6220,10 +6238,7 @@
     });
     if (futures) {
       query.set("series_type", "contract");
-      const quoteDate = compactDate(state.marketSnapshot && state.marketSnapshot.trading_day);
-      const scope = els.futuresBarsScope.value;
-      const realtime = quoteDate ? tradeDate === quoteDate && (!state.marketMeta || state.marketMeta.process_running !== false) : isCurrentBusinessDate(tradeDate);
-      query.set("data_scope", scope !== "auto" ? scope : realtime ? "realtime" : "historical");
+      query.set("data_scope", syncFuturesBarsScope(securityID));
       query.set("format", "json");
       query.set("limit", "1000");
     }
@@ -6424,9 +6439,10 @@
       securityID,
       displayDate(tradeDate),
       rows.length + " 条",
+      isFuturesSecurityID(securityID) ? futuresBarsReadLabel(state.barsMeta || {}) : "",
       "买 " + markers.buy.length,
       "卖 " + markers.sell.length
-    ].join(" · ");
+    ].filter(Boolean).join(" · ");
     els.minuteChartStatus.title = els.minuteChartStatus.textContent;
     chart.setOption({
       animation: false,

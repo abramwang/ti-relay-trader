@@ -10,11 +10,11 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 | 工作目录 | `/home/ti-relay-trader` |
 | 对外服务 | `http://relay-trader.quantstage.com`，端口 `9092` |
 | 业务时区 | `Asia/Shanghai`，所有交易日、任务和业务时间按东八区解释 |
-| 当前环境 | `2026-12-07 17:45 Asia/Shanghai` 保持生产，`.runtime/active-config.yaml -> config/relay.prod.yaml`；涌盈交易关闭后重载API/worker。API原二进制不变，worker因旧版配置不兼容改用已上线API对应的提交dfe9731构建，未部署最新基线代码或迁移。API PID1568735、worker PID1568649，本机/公网接口及Redis/数据库正常 |
+| 当前环境 | `2026-12-07 20:58 Asia/Shanghai` 保持生产，`.runtime/active-config.yaml -> config/relay.prod.yaml`；网页/API仅在既有线上基线补DCE分钟线自动选源，PID1747040，未部署最新账户基线代码或迁移。生产worker仍PID1568649，TEST后端/收件器未重启，本机/公网接口及Redis/数据库正常 |
 | 安全状态 | 生产6830/5768允许交易；388仅保留查询采集（enabled=true/trading_enabled=false），确保12月8日不交易，不自动恢复；387/1389/4077继续停用。6配置/3启用/2允许交易，其他配置结构化比较一致。未改CTP/TEST授权、启停OC、下单撤单、确认结算或清仓 |
 | 当前阶段 | P0-P4 完成，P5-P8/P10 持续生产化；N13 绩效重建保留未完成项；CTP TEST已完成CLI经Redis的真实单笔报撤及回报持久收件，普通API/终端报撤与完整业务快照仍未上线 |
 | 最近确认 | `2026-12-07` 盘前、盘后采集/结算、每日绩效及权威复算任务记录均succeeded，但权威复算报告三户绩效仍blocked，不能当净值发布成功。本轮不补跑或修改这些数据；388继续参与查询采集，不当作空仓 |
-| 更新时间 | `2026-12-07 17:45 Asia/Shanghai`接续；388交易开关及公网接口已核验。期货生产上线及当前账户完整基线仍待各自验收，本轮不扩大部署范围 |
+| 更新时间 | `2026-12-07 20:58 Asia/Shanghai`接续；388交易关闭及生产6配置/3启用/2可交易未变。DCE真实分钟图已恢复，OC新心跳及期货生产上线仍待各自核验 |
 
 `2026-11-19 09:08` 运维CTP显示已修复并部署到TEST API：观察清单改为用户指定的新gateway `300052141` 和实读epoch，旧gateway仅保留历史查询入口，旧receiver/cursor及审计不迁移。兼容OC `historical_state_missing_read_only` 的只读心跳，仍拒绝携带报撤ready的矛盾报文；常驻execution按当前心跳和查询在线计数显示，历史缺失诊断不隐藏。Go futures/API及5项前端回归通过，桌面/移动浏览器检查通过；无OC重启、结算确认、业务查询、报撤或Redis写入。
 
@@ -31,6 +31,8 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 5. 需要追溯旧决策时再阅读 [README 完整历史归档](/home/ti-relay-trader/docs/README_HISTORY_20260826.md:1)。
 
 ## 当前工作
+
+- **12-07 DCE分钟线自动查询修复已发布**：终端原先把auto按快照日期/进程状态改成realtime，触发Meridian的DCE GET拒绝；现在透传auto，按同一选定日期由Meridian选择归档或已闭合暂定记录，保留显式historical。DCE禁用不支持的HTTP realtime选项，暂定记录明确标识，不冒充完整归档。仅以线上基线42d96ea叠加JS/模板重载网页/API，生产权限、worker、TEST后端/收件器及OC不变。公网桌面/手机的M2701.DCE、A2701.DCE@20261207均真实显示345根，零写请求；72项JS、相关Go及合成浏览器通过。报单不可用仍单独受OC陈旧心跳约束。见[期货分钟线读取](docs/TRADING_TERMINAL.md#期货分钟线读取)。
 
 - **12-07 20:08 TEST接续已部署，仍等待OC新心跳**：独立TEST库备份后，逐条核验29条已收回报/10条已发布命令，记录Redis实例变化证据并更新运输绑定，原位点/原文/原命令归属不变。TEST后端与持续收件器已一起更新，公网capture=running/ready、常开授权true；正常OC每日启停按已登记命令自动跨会话接收，无需人工传会话参数。最新OC心跳仍是12月4日06:17，公网明确stale，因此尚不可报单。OC旧run_id检查是疑点，实际宿主机首错待核实；不重启OC/结算/发单。生产API/worker及388关闭交易状态不动。新增迁移000065仅应用独立TEST库，Redis实例变化当前为显式核验接续，尚非无人值守自动接续。见[本轮部署与交接](docs/OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#12月7日redis接续与test后端已部署)。
 

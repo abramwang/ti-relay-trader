@@ -193,7 +193,7 @@ test("futures chart never queries stock account markers", async () => {
 });
 
 function barsContext(overrides = {}) {
-  return context(["loadBarsFor", "isFuturesSecurityID", "marketErrorMessage", "futuresBarsErrorMessage"], {
+  return context(["loadBarsFor", "syncFuturesBarsScope", "isFuturesSecurityID", "marketErrorMessage", "futuresBarsErrorMessage"], {
     state: { barsSeq: 0, marketSnapshot: {trading_day: "20261117"}, marketMeta: {process_running: true, stale_data: true} },
     els: { futuresBarsScope: {value: "auto"}, minuteChartStatus: {} },
     normalizeSecurityID: String, compactDate: String,
@@ -212,10 +212,56 @@ test("night bar query uses TradingDay, not wall date or equity hours, and follow
   }});
   await ctx.loadBarsFor({source: "trade", tradeDate: "20261117", startTime: "09:30:00", endTime: "15:00:00"});
   assert.equal(ctx.state.barsRows.length, 2);
-  assert.match(calls[0], /data_scope=realtime/);
+  assert.match(calls[0], /data_scope=auto/);
   assert.match(calls[0], /trade_date=20261117/);
   assert.doesNotMatch(calls[0], /start_time|end_time/);
   assert.match(calls[1], /cursor=p2/);
+});
+test("automatic futures bars leave source selection to Meridian for all dates and capture states", async () => {
+  for (const security of ["M2701.DCE", "L2701F.DCE", "AU2612.SHFE", "IF2612.CFFEX"]) {
+    for (const processRunning of [true, false]) {
+      for (const tradeDate of ["20261116", "20261117"]) {
+        const calls = [];
+        const ctx = barsContext({currentSecurityID: () => security, request: async url => {
+          calls.push(new URL(url, "http://localhost"));
+          return {data: [{security_id: security, close: 123}], meta: {read: {finality: "provisional"}}};
+        }});
+        ctx.state.marketMeta.process_running = processRunning;
+        await ctx.loadBarsFor({source: "trade", tradeDate});
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].searchParams.get("data_scope"), "auto");
+        assert.equal(calls[0].searchParams.get("trade_date"), tradeDate);
+        assert.equal(ctx.state.barsRows.length, 1);
+        assert.equal(ctx.state.barsMeta.read.finality, "provisional");
+      }
+    }
+  }
+});
+test("DCE disables unsupported realtime HTTP bars and restores it for other markets", async () => {
+  const select = {value: "realtime", options: [{value: "auto"}, {value: "realtime"}, {value: "historical"}]};
+  const calls = [];
+  const ctx = barsContext({
+    els: {futuresBarsScope: select, minuteChartStatus: {}}, currentSecurityID: () => "M2701.DCE",
+    request: async url => {calls.push(url); return {data: [], meta: {}};},
+  });
+  await ctx.loadBarsFor({source: "trade", tradeDate: "20261117"});
+  assert.match(calls[0], /data_scope=auto/);
+  assert.equal(select.value, "auto");
+  assert.equal(select.options[1].disabled, true);
+  select.value = "historical";
+  assert.equal(ctx.syncFuturesBarsScope("M2701.DCE"), "historical");
+  ctx.syncFuturesBarsScope("AU2612.SHFE");
+  assert.equal(select.options[1].disabled, false);
+  select.value = "realtime";
+  assert.equal(ctx.syncFuturesBarsScope("AU2612.SHFE"), "realtime");
+});
+test("provisional bars are not presented as complete archives", () => {
+  const ctx = context(["futuresBarsReadLabel"]);
+  for (const read of [{provisional: true}, {finality: "provisional"}, {finality: "mixed"}]) {
+    assert.match(ctx.futuresBarsReadLabel({read}), /暂定分钟.*非完整归档/);
+  }
+  assert.equal(ctx.futuresBarsReadLabel({read: {finality: "archived"}}), "已归档");
+  assert.equal(ctx.futuresBarsReadLabel({}), "");
 });
 test("explicit archive choice is retained and errors clear old candles", async () => {
   const calls = [];
