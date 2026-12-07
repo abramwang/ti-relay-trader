@@ -70,6 +70,27 @@ test("manual TEST price needs explicit market policy and uses counter trading da
   assert.equal(record(p).body.order.qty,2);
 });
 
+test("manual form omissions are not reported as revoked trading permission",()=>{
+  const p=fixture();
+  p.a.execution.price_source="manual_test_limit.v1";
+  p.a.execution.markets=[{exchange:"DCE",manual_test:true,max_order_qty:10,close_model:"combined",submit_enabled:true,cancel_enabled:true,valid_until:p.a.execution.valid_until}];
+  p.intent.security_id="A2701.DCE";
+  assert.equal(p.engine.sync({...p.intent,security_id:""}).label,"请选择合约");
+  for (const price of ["", "0", "0.00", "-1", "bad"]) {
+    const result=p.engine.sync({...p.intent,price});
+    assert.equal(result.enabled,false);
+    assert.equal(result.label,"请填写价格");
+    assert.match(result.reason,/人工限价/);
+  }
+  assert.equal(p.engine.sync({...p.intent,qty:0}).label,"请填写手数");
+  assert.equal(p.engine.sync({...p.intent,qty:11}).label,"手数超出上限");
+  assert.equal(p.engine.sync({...p.intent,trade_date:""}).label,"交易日待核对");
+  assert.equal(p.engine.sync(p.intent).label,"TEST 报单");
+  p.a.execution.markets[0].submit_enabled=false;
+  assert.equal(p.engine.sync({...p.intent,price:""}).label,"期货报单不可用");
+  assert.equal(p.calls.length,0);
+});
+
 test("configured markets select their own permission, quantity and close model",async()=>{
   for (const [exchange,symbol] of [["DCE","L2612F"],["CZCE","TA701"],["INE","SC2701"],["GFEX","SI2701"]]) {
     const p=fixture();

@@ -113,6 +113,49 @@ test("SSE batches select newest observation and cannot regress after HTTP races"
   assert.equal(ctx.latestFuturesSnapshot([], old.security_id, newest), newest);
   assert.equal(ctx.latestFuturesSnapshot([other], old.security_id), null);
 });
+
+test("empty futures responses are distinct from a pending quote or missing depth", () => {
+  const state = {marketSnapshot:null,marketMeta:{count:0,process_running:true},marketError:""};
+  const els = {depthBook:{innerHTML:""}};
+  let security = "A2701.DCE";
+  const ctx=context(["futuresQuoteQuality","renderDepthBook"], {
+    state,els,futuresMarketSelected:()=>true,currentSecurityID:()=>security,escapeHTML:String,
+    window:{RelayFuturesExecution:{manualTradeDate:()=>"20261207"}},
+  });
+  assert.equal(ctx.futuresQuoteQuality(null,{}).text,"等待行情");
+  assert.match(ctx.futuresQuoteQuality(null,{count:0}).text,/未提供/);
+  ctx.renderDepthBook();
+  assert.match(els.depthBook.innerHTML,/A2701.DCE.*未提供.*人工限价/);
+  state.marketSnapshot={security_id:security,last:5100};
+  ctx.renderDepthBook();
+  assert.match(els.depthBook.innerHTML,/无有效盘口/);
+  state.marketSnapshot=null;state.marketError="行情流断开";
+  ctx.renderDepthBook();
+  assert.match(els.depthBook.innerHTML,/行情流断开/);
+  security="";ctx.renderDepthBook();
+  assert.match(els.depthBook.innerHTML,/请选择期货合约/);
+});
+
+test("same-contract empty quote refresh preserves an entered manual limit", async () => {
+  const state={quoteSeq:0,quoteSecurityID:"A2701.DCE",marketSnapshot:null,marketMeta:{count:0},marketError:"",priceEdited:true};
+  const els={priceInput:{value:"5179.000"}};
+  const ctx=context(["loadQuoteForInput","applyQuotePrice"],{
+    state,els,normalizeSecurityID:String,currentSecurityID:()=>"A2701.DCE",isFuturesSecurityID:()=>true,
+    splitSecurityID:()=>({exchange:"DCE"}),renderQuote(){},renderDepthBook(){},updateRisk(){},connectQuoteStream(){},
+    loadFuturesInstruments:async()=>[],request:async()=>({data:[],meta:{count:0,process_running:true}}),
+    latestFuturesSnapshot:()=>null,adoptFuturesChartDate(){},pushLog(){},marketErrorMessage:e=>e.message,
+    quoteOrderPrice:()=>NaN,syncFuturesOrderPreview(){},
+  });
+  await ctx.loadQuoteForInput();
+  await ctx.loadQuoteForInput();
+  assert.equal(els.priceInput.value,"5179.000");
+  assert.equal(state.priceEdited,true);
+  assert.equal(state.marketSnapshot,null);
+  state.quoteSecurityID="M2701.DCE";
+  await ctx.loadQuoteForInput();
+  assert.equal(els.priceInput.value,"");
+  assert.equal(state.priceEdited,false);
+});
 test("catalog uses authoritative instruments and follows pagination", async () => {
   const calls = [];
   const ctx = context(["loadFuturesInstruments", "isFuturesSecurityID"], {

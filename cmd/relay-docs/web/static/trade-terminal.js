@@ -45,6 +45,7 @@
     symbolSuggestionTimer: 0,
     quoteInputTimer: 0,
     quoteSeq: 0,
+    quoteSecurityID: "",
     quoteEventSource: null,
     quoteEventSourceKey: "",
     quoteStreamErrorAt: 0,
@@ -982,7 +983,10 @@
 
   function futuresQuoteQuality(snapshot, meta = {}, error = "", now = Date.now()) {
     if (Object.prototype.hasOwnProperty.call(meta, "selected_quarantine_count") && meta.selected_quarantine_count !== 0) return {text: "当前合约行情隔离", warning: true};
-    if (!snapshot || !snapshot.security_id) return {text: error || "等待行情", warning: Boolean(error)};
+    if (!snapshot || !snapshot.security_id) {
+      const empty = Object.prototype.hasOwnProperty.call(meta, "count");
+      return {text: error || (empty ? "Meridian 未提供当前合约快照" : "等待行情"), warning: Boolean(error) || empty};
+    }
     const event = Date.parse(snapshot.exchange_timestamp || "");
     const received = Date.parse(snapshot.received_at || "");
     if (meta.stale_data === true || meta.process_running === false || ["stale", "stopped", "session_idle"].includes(meta.cache_status) ||
@@ -1095,6 +1099,8 @@
 
   function clearSelectedMarketData() {
     state.quoteSeq += 1;
+    state.quoteSecurityID = currentSecurityID();
+    state.priceEdited = false;
     state.barsSeq += 1;
     closeQuoteStream();
     state.marketSnapshot = null;
@@ -2529,7 +2535,8 @@
     }
     const seq = ++state.quoteSeq;
     const futures = isFuturesSecurityID(securityID);
-    if (!state.marketSnapshot || state.marketSnapshot.security_id !== securityID) {
+    if (state.quoteSecurityID !== securityID) {
+      state.quoteSecurityID = securityID;
       state.marketSnapshot = null;
       state.marketMeta = null;
       state.marketError = "";
@@ -6892,7 +6899,14 @@
     const asks = Array.isArray(snapshot.asks) ? snapshot.asks.slice(0, 5).filter((row) => row.available !== false).reverse() : [];
     const bids = Array.isArray(snapshot.bids) ? snapshot.bids.slice(0, 5).filter((row) => row.available !== false) : [];
     if (asks.length === 0 && bids.length === 0) {
-      els.depthBook.innerHTML = '<div class="empty-state">' + escapeHTML(state.marketError || "等待 Meridian 快照...") + '</div>';
+      let message = state.marketError || "等待 Meridian 快照...";
+      if (futuresMarketSelected()) {
+        const securityID = currentSecurityID();
+        const quality = futuresQuoteQuality(state.marketSnapshot, state.marketMeta || {}, state.marketError);
+        message = !securityID ? "请选择期货合约" : state.marketError || (snapshot.security_id ? "当前快照无有效盘口" : quality.text === "等待行情" ? "正在读取 Meridian 快照" : `${securityID} · ${quality.text}`);
+        if (securityID && window.RelayFuturesExecution?.manualTradeDate?.(securityID)) message += " · TEST 人工限价模式";
+      }
+      els.depthBook.innerHTML = '<div class="empty-state">' + escapeHTML(message) + '</div>';
       return;
     }
     els.depthBook.innerHTML = asks.map((row, idx) => depthRow(row, "sell", idx === asks.length - 1 ? "best-ask" : "")).join("") +
@@ -7508,7 +7522,7 @@
     if (futuresMarketSelected()) {
       const eligibility = window.RelayFuturesExecution?.sync(futuresPreviewIntent());
       els.submitOrderButton.disabled = !eligibility?.enabled;
-      els.submitOrderButton.textContent = eligibility?.enabled ? "TEST 报单" : "期货报单不可用";
+      els.submitOrderButton.textContent = eligibility?.label || (eligibility?.enabled ? "TEST 报单" : "期货报单不可用");
       els.submitOrderButton.title = eligibility?.reason || "期货交易未开放";
       els.riskAlert.textContent = eligibility?.reason || "只读行情 · 期货报撤单未开放";
       return;

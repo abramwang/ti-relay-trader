@@ -71,6 +71,29 @@ OC command group candidate: oc-ctp-1022-600102001
 
 ### 当前核对
 
+#### 12月7日有K线但无当前快照的直连核对
+
+21:41北京时间的状态及原文对照确认：不是Relay请求了错误快照接口或过滤了DCE。相同查询 `security_ids=A2701.DCE,M2701.DCE,RB2701.SHFE&allow_stale=true&limit=5`，直接请求Meridian `/v1/futures/snapshots` 和Relay TEST的 `/futures-test/v1/meridian/futures/snapshots` 均仅返回RB2701.SHFE，两个DCE标的均为空。`allow_stale`仅为诊断，未据此开启正常定价交易。
+
+Meridian `/v1/futures/status` 的 `runtime_subscription_plan` 原值：
+
+```json
+{
+  "target_trade_date": 20261208,
+  "session": "night_pre_midnight",
+  "dce_instrument_count": 0,
+  "dce_status": "blocked",
+  "dce_reason": "DCE parameter reference date differs from target trading day",
+  "live_subscription_verified": false
+}
+```
+
+同一状态的实时缓存进程在运行，TradingDay/expected_trading_day均为20261208，共238份快照，但不能将全源运行解释为DCE已订阅。A2701.DCE选择20261207、`frequency=1m&data_scope=auto`时真实返回345根已归档分钟线，最后一根15:00；归档数据与当前采集会话不同，因此有K线不证明有当前快照。计划与日期为上游真实状态，不为满足页面改写日期或将旧价格标成实时。
+
+**Meridian下一项：** 核对DCE参数参考日、目标交易日和受管订阅刷新顺序，解释并解除真实日期不一致；随后验证A2701/M2701实际订阅、首条tick及HTTP/SSE一致性。不能只把全源ready作为完成依据，也不要修改Relay或OC的柜台TradingDay。此处诊断现有采集状态，不增加策略夜盘范围。
+
+Relay已修复无快照刷新清除人工价格及误报权限的页面问题，并明确展示空结果；未更改Meridian配置或增加OC行情职责。原文保留 `outputs/recovery/futures-manual-empty-20261207-evidence/`，不入Git。页面部署/浏览器结果见[终端记录](TRADING_TERMINAL.md#无快照的人工test委托)。下方11月材料为历史交付，不覆盖本次观测。
+
 **11-23交付更新：** 用户更正后的依据是[Meridian大商所行情与合约数据交付](https://meridian-data.quantstage.com/docs?path=docs/20261123Relay大商所行情与合约数据交付.md)，不是Chronos账户基线评审。Meridian服务0.1.213、SDK0.1.67；Relay读取同机交付原文，并运行其`--verify`只读校验：250份目录/快照/逐合约质量、26品种，成员摘要、大小和JSON/Parquet往返通过。ZIP SHA256为`75f7ad6b5cd70d1fa183098189cfd3c509cf802139527e84bfdfa1466a069205`，包ID为`72c6a03fbf9ed9929b2abc7b0a72277b6e4ca8427ed0decce9f29295105f2eda`。原包留在Meridian的`data/processed/futures/dce_relay_handoff/20261123/`，不改原文或把它投到业务流。
 
 - 当前目录可用于标准/原生代码映射；`M2701.DCE -> m2701`、`I2701.DCE -> i2701`、`L2701F.DCE -> l2701F`均核对，F后缀不得删除。目录与采集时的发布身份分别保留，不假称原子快照。

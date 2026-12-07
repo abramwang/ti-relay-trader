@@ -16,6 +16,8 @@ def main():
     parser.add_argument("--price", required=True)
     parser.add_argument("--qty", type=int, default=2)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--assets-root", help="Override only the two local JS assets for pre-deployment checks")
+    parser.add_argument("--expect-empty-quotes", action="store_true", help="Verify explicit empty-quote status without a fabricated price")
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
     origin = urlparse(base)
@@ -26,6 +28,10 @@ def main():
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=False)
     errors, blocked, previews, checks = [], [], [], []
+    assets = {}
+    if args.assets_root:
+        for name in ("trade-terminal.js", "futures-execution.js"):
+            assets[name] = (Path(args.assets_root) / name).read_bytes()
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         for width, height in [(1440, 1000), (390, 844)]:
@@ -40,6 +46,9 @@ def main():
                     blocked.append(request.method + " " + url.path)
                     route.abort()
                     return
+                if request.method == "GET" and url.path.startswith("/futures-test/assets/") and Path(url.path).name in assets:
+                    route.fulfill(content_type="application/javascript", body=assets[Path(url.path).name])
+                    return
                 if preview:
                     intention = request.post_data_json
                     assert intention["account_id"] == args.account
@@ -53,10 +62,25 @@ def main():
             assert page.locator("body").get_attribute("data-futures-test-trading") == "true"
             page.locator(f"#futuresAccount option[value='{args.account}']").wait_for(state="attached")
             page.locator("#marketSelector").select_option(exchange)
-            page.locator("#symbolInput").fill(symbol)
-            page.wait_for_timeout(1500)
+            page.locator("#symbolInput").fill(args.security if width > 600 else symbol)
+            # Input before the 320ms quote debounce, then refresh the same
+            # contract. Neither an empty reply nor refresh may erase it.
             page.locator("#priceInput").fill(args.price)
             page.locator("#qtyInput").fill(str(args.qty))
+            page.wait_for_timeout(1800)
+            assert page.locator("#priceInput").input_value() == args.price
+            with page.expect_response(lambda response: "/v1/meridian/futures/snapshots?" in response.url, timeout=15000):
+                page.locator("#refreshFuturesMarketButton").click()
+            page.wait_for_timeout(300)
+            assert page.locator("#priceInput").input_value() == args.price
+            if args.expect_empty_quotes:
+                assert "未提供" in page.locator("#depthBook").inner_text()
+                assert "人工限价" in page.locator("#depthBook").inner_text()
+                assert page.locator("#quoteLast").inner_text() == "--"
+                page.locator("#priceInput").fill("")
+                page.wait_for_function("document.getElementById('submitOrderButton').textContent==='请填写价格'")
+                assert page.locator("#submitOrderButton").is_disabled()
+                page.locator("#priceInput").fill(args.price)
             page.wait_for_function("!document.getElementById('futuresOrderPreviewButton').disabled")
             page.locator("#futuresOrderPreviewButton").click()
             page.wait_for_function("document.getElementById('futuresOrderPreviewResult').textContent.includes('\u4eba\u5de5\u9650\u4ef7')")
@@ -66,7 +90,7 @@ def main():
             submit.scroll_into_view_if_needed()
             assert submit.is_visible() and submit.is_enabled()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2")
-            checks.append({"viewport": [width, height], "preview": page.locator("#futuresOrderPreviewResult").inner_text(), "permission": page.locator("#futuresExecutionPermission").inner_text(), "submit_text": submit.inner_text(), "submit_enabled": submit.is_enabled()})
+            checks.append({"viewport": [width, height], "preview": page.locator("#futuresOrderPreviewResult").inner_text(), "permission": page.locator("#futuresExecutionPermission").inner_text(), "submit_text": submit.inner_text(), "submit_enabled": submit.is_enabled(), "manual_price_preserved": page.locator("#priceInput").input_value() == args.price, "depth": page.locator("#depthBook").inner_text()})
             page.screenshot(path=str(out / f"test-{width}.png"), full_page=True)
             page.close()
         browser.close()

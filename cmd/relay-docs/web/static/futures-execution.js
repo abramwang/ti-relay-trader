@@ -67,8 +67,24 @@
     const exchange = intent?.security_id?.split(".")[1];
     const valid = intent && intent.account_id === selected && /^\d{8}$/.test(intent.trade_date) && intent.trade_date === a?.execution?.trade_date && /^[A-Z][A-Z0-9]{0,79}\.[A-Z][A-Z0-9]{0,7}$/.test(intent.security_id) && allowedIntent(a,intent,exchange) && /^\d+(?:\.\d+)?$/.test(intent.price) && /[1-9]/.test(intent.price);
     const enabled = !busy && records.length < 100 && permission(a,"submit",exchange) && valid && !unresolved(a);
-    const reason = storageError || (unresolved(a) ? "上一笔报单待核对" : !permission(a,"submit",exchange) ? unavailableReason(a,exchange) : !valid ? "请填写有效的合约、价格、手数和开平" : busy ? "请求处理中" : records.length >= 100 ? "请求记录已满 · 待核对" : a.execution.price_source === "manual_test_limit.v1" ? "TEST · 人工限价 · 柜台受理" : "TEST · Meridian 定价");
-    return {enabled,reason};
+    let label = enabled ? "TEST 报单" : "期货报单不可用";
+    let reason = storageError || (unresolved(a) ? "上一笔报单待核对" : !permission(a,"submit",exchange) ? unavailableReason(a,exchange) : !valid ? "请填写有效的合约、价格、手数和开平" : busy ? "请求处理中" : records.length >= 100 ? "请求记录已满 · 待核对" : a.execution.price_source === "manual_test_limit.v1" ? "TEST · 人工限价 · 柜台受理" : "TEST · Meridian 定价");
+    if (!enabled && !storageError && !unavailable && a && !a.connection_error && !a.ledger_error && !a.local_order_error) {
+      if (unresolved(a)) label = "上一笔待核对";
+      else if (!exchange) { label = "请选择合约"; reason = "尚未选择期货合约"; }
+      else if (permission(a,"submit",exchange) && !valid) {
+        if (!/^\d{8}$/.test(intent.trade_date) || intent.trade_date !== a.execution.trade_date) {
+          label = "交易日待核对"; reason = "委托交易日缺失或与柜台不一致";
+        } else if (!Number.isSafeInteger(intent.qty) || intent.qty <= 0) {
+          label = "请填写手数"; reason = "委托手数须为正整数";
+        } else if (intent.qty > marketPermission(a,exchange)?.max_order_qty) {
+          label = "手数超出上限"; reason = `当前TEST每单最多 ${marketPermission(a,exchange).max_order_qty} 手`;
+        } else if (!/^\d+(?:\.\d+)?$/.test(intent.price) || !/[1-9]/.test(intent.price)) {
+          label = "请填写价格"; reason = a.execution.price_source === "manual_test_limit.v1" ? "TEST 人工限价 · 委托价格尚未填写或无效" : "委托价格尚未填写或无效";
+        } else { label = "委托参数待核对"; }
+      } else if (busy) label = "请求处理中";
+    }
+    return {enabled,reason,label};
   }
   function canCancel(row) {
     const a=account();

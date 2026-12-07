@@ -1,6 +1,6 @@
 # relay 交易终端
 
-更新时间：`2026-09-24`
+更新时间：`2026-12-07`
 
 ## 目标
 
@@ -22,7 +22,7 @@
 http://relay-trader.quantstage.com/trade
 ```
 
-该页面在文档门户模式下直接同源调用 `/v1/*` API。当前 9092 使用未跟踪 `config/relay.prod.yaml` 连接生产 PostgreSQL/Redis，六个账户均为只读且 `trading_enabled=false`；测试/生产选择完全由服务端配置和启动护栏控制，浏览器与 SDK 不携带环境凭据。
+该页面在文档门户模式下直接同源调用 `/v1/*` API。9092 使用未跟踪 `config/relay.prod.yaml` 连接生产 PostgreSQL/Redis；当前账户启停及交易权限以服务端配置和 README 恢复卡片为准。独立 `/futures-test/` 通过受限同源代理连接 TEST 后端，不切换生产主服务。测试/生产选择由服务端配置和启动护栏控制，浏览器与 SDK 不携带环境凭据。
 
 ## 实现结构
 
@@ -135,6 +135,16 @@ python tests/integration/futures_bars_live_smoke.py \
   --base-url http://relay-trader.quantstage.com --security A2701.DCE \
   --trade-date 20261207 --output outputs/recovery/dce-bars-live-review
 ```
+
+### 无快照的人工TEST委托
+
+12月7日修复同合约空快照刷新会清空手填价格的问题。选中合约与是否取得快照分开记录；320毫秒行情防抖期间输入的价格，以及后续相同合约刷新，均保留人工输入。真正切换合约仍清除旧报价/委托价，旧 HTTP/SSE 响应不能覆盖新选择。
+
+表单缺价格、缺手数、数量超限、交易日不一致分别显示具体原因，不再统一显示“期货报单不可用”；真实权限、心跳、收件、未决委托和幂等检查不变。快照查询已返回空集合时显示“Meridian 未提供当前合约快照”，与加载中、无有效盘口、隔离及错误区分。仅显式飞泰人工 TEST 策略可以不依赖快照填写限价，生产及正常 Meridian 定价不放宽，不用归档 K 线伪造当前快照。
+
+80项前端回归及相关Go网页/API测试通过；合成浏览器覆盖报撤及未知请求不重发，公网桌面/手机使用真实API验证A2701.DCE手填5179/2手、无快照刷新保价、价格为空提示和预检/报单按钮。公网仅执行无柜台副作用的preview，报撤写请求被拦截且实际0次；没有新订单或结算动作。首次本地静态覆盖测试误匹配资源路径，失败证据保留，修正为实际 `/futures-test/assets/` 后及部署后均通过。
+
+21:42:38仅以线上基线42d96ea叠加三份网页文件更新API，PID1805713；生产worker1568649、TEST收件1680756、后端1681267和OC未重启。6配置/3启用/2可交易、388停止交易及TEST常开授权均不变。浏览器截图和结果保留 `outputs/recovery/futures-manual-empty-20261207-*`，不入Git。上游DCE订阅日期阻断仍待Meridian处理，见[直连核对](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md#12月7日有k线但无当前快照的直连核对)。
 
 ### 证券成交标记
 
