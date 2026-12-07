@@ -3,7 +3,7 @@
 body[data-terminal-prefix="/futures-test"] #accountTabs,
 body[data-terminal-prefix="/futures-test"] #redisStatus,
 body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
-.market-futures.view-trade .terminal-main { grid-template-rows: minmax(350px, 1fr) minmax(270px, 38%); }
+.market-futures.view-trade .terminal-main { grid-template-rows: minmax(350px, 1fr) minmax(640px, 55%); overflow: auto; }
 .market-futures.view-trade .futures-ledger-panel { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
 .futures-ledger-panel .section-toolbar { flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
 .futures-ledger-panel .section-toolbar > span { color: var(--muted); font-size: 11px; }
@@ -29,8 +29,7 @@ body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
 .futures-fact-source { text-align: left; }
 .futures-fact-source summary { cursor: pointer; }
 .futures-fact-source pre { width: 280px; max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; margin: 6px 0; }
-.futures-query-table-wrap { overflow: auto; min-height: 80px; flex: 1 0 110px; }
-.has-query-facts .futures-ledger-panel .futures-query-table-wrap { flex-basis: 180px; }
+.futures-query-table-wrap { overflow: auto; min-height: 300px; flex: 1 0 300px; }
 #futuresQueryTable { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
 #futuresQueryTable th, #futuresQueryTable td { padding: 7px 12px; white-space: nowrap; border-bottom: 1px solid var(--line); text-align: right; }
 #futuresQueryTable th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
@@ -85,9 +84,6 @@ body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
 #futuresCommandTable pre { width: 280px; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
 #futuresCommandTable summary { cursor: pointer; }
 #futuresCommandTable .empty-state { text-align: center; white-space: normal; }
-@media (min-width: 901px) {
-  .market-futures.view-trade.has-query-facts .terminal-main { grid-template-rows: minmax(300px, 1fr) minmax(460px, 50%); }
-}
 @media (max-width: 900px) {
   .market-futures.view-trade .terminal-main { grid-template-rows: auto; }
   .market-futures.view-trade .futures-ledger-panel { max-height: none; min-height: 310px; }

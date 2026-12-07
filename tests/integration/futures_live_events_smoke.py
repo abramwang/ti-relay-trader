@@ -23,7 +23,7 @@ def main():
     errors, writes, results = [], [], []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        for width, height in [(1440, 1000), (390, 844)]:
+        for width, height in [(1440, 1000), (1366, 768), (1024, 768), (390, 844)]:
             page = browser.new_page(viewport={"width": width, "height": height})
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.add_init_script("window.EventSource=class extends EventTarget {close(){}}")
@@ -96,11 +96,39 @@ def main():
             assert "成交类型未知" in page.locator("#futuresQueryTable").inner_text()
             assert "synthetic-live-fill" not in page.locator("#futuresQueryTable").inner_text()
             page.locator('[data-query-view="local"]').click()
-            page.locator("#futuresQueryStatus").scroll_into_view_if_needed()
+            a["local_orders"] = [{**order, "gateway_order_id": f"synthetic-order-{i}"} for i in range(12)]
+            a["local_fills"] = [{**a["local_fills"][0], "fill_id": f"synthetic-fill-{i}"} for i in range(12)]
+            page.locator("#futuresAccountRefresh").click()
+            page.wait_for_function("document.querySelectorAll('#futuresQueryTable tbody tr').length === 12")
+            table_sizes = {}
+            for action in ("order.list.query", "fill.list.query"):
+                page.locator(f'[data-futures-query="{action}"]').click()
+                page.locator("#futuresQueryWrap").scroll_into_view_if_needed()
+                table_sizes[action] = page.evaluate("""() => {
+                    const wrap = document.getElementById('futuresQueryWrap');
+                    wrap.scrollTop = 0;
+                    const box = wrap.getBoundingClientRect();
+                    const panel = document.querySelector('.futures-ledger-panel').getBoundingClientRect();
+                    const head = document.querySelector('#futuresQueryTable thead').getBoundingClientRect();
+                    const top = Math.max(box.top, panel.top, head.bottom, 0);
+                    const bottom = Math.min(box.bottom, panel.bottom, innerHeight);
+                    const rows = [...document.querySelectorAll('#futuresQueryTable tbody tr')];
+                    return {height: box.height, visible_rows: rows.filter(row => {
+                        const r = row.getBoundingClientRect();
+                        return r.top >= top - 1 && r.bottom <= bottom + 1;
+                    }).length, scrollable: wrap.scrollHeight > wrap.clientHeight};
+                }""")
+                assert table_sizes[action]["height"] >= 300, table_sizes
+                assert table_sizes[action]["visible_rows"] >= 6, table_sizes
+                assert table_sizes[action]["scrollable"], table_sizes
+                page.locator("#futuresQueryPager").scroll_into_view_if_needed()
+                assert page.locator("#futuresQueryNext").is_visible()
+            page.locator("#futuresQueryWrap").scroll_into_view_if_needed()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2")
             page.screenshot(path=str(out / f"live-events-{width}.png"), full_page=True)
             results.append({"viewport": [width, height], "terminal_reads": state["reads"],
-                            "status_gets": state["checks"], "live_fills": 1, "automatic_order_transition": True})
+                            "status_gets": state["checks"], "live_fills": 12, "table_sizes": table_sizes,
+                            "automatic_order_transition": True})
             page.close()
         browser.close()
     assert not errors and not writes, (errors, writes)
