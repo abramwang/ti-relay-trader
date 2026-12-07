@@ -36,8 +36,7 @@ func captureBinding(scope CommandScope, t TestQueryTarget) []byte {
 	return raw
 }
 
-// Transport ownership survives sessions; execution readiness does not. The
-// projector must be aligned before a newly logged-in session can accept orders.
+// Single-session capture cannot claim that it projects another session.
 func captureExecutionBinding(scope CommandScope, t TestQueryTarget) []byte {
 	raw, _ := json.Marshal(struct {
 		captureHealthBinding
@@ -48,6 +47,16 @@ func captureExecutionBinding(scope CommandScope, t TestQueryTarget) []byte {
 	return raw
 }
 
+// Only a managed receiver with both registered-command projectors uses this
+// policy. It proves capture capability, not broker or trading readiness.
+func captureRegisteredBinding(scope CommandScope, t TestQueryTarget) []byte {
+	raw, _ := json.Marshal(struct {
+		captureHealthBinding
+		ProjectionPolicy string `json:"projection_policy"`
+	}{captureHealthBinding{scope, t.SourceID, t.ServerRunID, t.Epoch, t.Group}, "registered_commands.v1"})
+	return raw
+}
+
 type captureHealthWriter struct {
 	conn       *sql.Conn
 	key, owner string
@@ -55,6 +64,10 @@ type captureHealthWriter struct {
 }
 
 func startCaptureHealth(ctx context.Context, db *sql.DB, source *TestStreamSource, target TestQueryTarget) (*captureHealthWriter, error) {
+	return startCaptureHealthMode(ctx, db, source, target, false)
+}
+
+func startCaptureHealthMode(ctx context.Context, db *sql.DB, source *TestStreamSource, target TestQueryTarget, followSessions bool) (*captureHealthWriter, error) {
 	if source == nil || source.scope.Route.Env != "test" || target.Validate() != nil || source.String() != target.SourceID {
 		return nil, ErrStreamIdentity
 	}
@@ -81,7 +94,11 @@ func startCaptureHealth(ctx context.Context, db *sql.DB, source *TestStreamSourc
 	for _, role := range []string{"reply", "event"} {
 		w.streams[role], _ = source.StreamConfig(role).stream()
 	}
-	_, err = conn.ExecContext(ctx, `INSERT INTO futures_capture_health(route_key,owner_id,binding_json,state) VALUES($1,$2,$3,'starting') ON CONFLICT(route_key) DO UPDATE SET owner_id=excluded.owner_id,binding_json=excluded.binding_json,state='starting',reply_checked_at=NULL,event_checked_at=NULL,reply_owner='',event_owner='',reply_backpressured=false,event_backpressured=false,updated_at=clock_timestamp()`, key, w.owner, captureExecutionBinding(source.scope, target))
+	binding := captureExecutionBinding(source.scope, target)
+	if followSessions {
+		binding = captureRegisteredBinding(source.scope, target)
+	}
+	_, err = conn.ExecContext(ctx, `INSERT INTO futures_capture_health(route_key,owner_id,binding_json,state) VALUES($1,$2,$3,'starting') ON CONFLICT(route_key) DO UPDATE SET owner_id=excluded.owner_id,binding_json=excluded.binding_json,state='starting',reply_checked_at=NULL,event_checked_at=NULL,reply_owner='',event_owner='',reply_backpressured=false,event_backpressured=false,updated_at=clock_timestamp()`, key, w.owner, binding)
 	if err != nil {
 		w.close()
 		return nil, err
@@ -167,7 +184,7 @@ func readCaptureHealth(ctx context.Context, db interface {
 	var until sql.NullTime
 	prefix := queryReplyStream(scope.Route)
 	event := prefix[:len(prefix)-len("reply")] + "event"
-	err := db.QueryRowContext(ctx, `SELECT h.owner_id,h.state,h.binding_json=$2::jsonb,LEAST(h.reply_checked_at,h.event_checked_at)+interval '15 seconds',COALESCE(h.reply_checked_at<=clock_timestamp() AND h.event_checked_at<=clock_timestamp() AND h.reply_checked_at>clock_timestamp()-interval '15 seconds' AND h.event_checked_at>clock_timestamp()-interval '15 seconds',false),COALESCE((SELECT owner_id FROM futures_stream_receivers WHERE stream_key=$3),'')=h.reply_owner AND COALESCE((SELECT owner_id FROM futures_stream_receivers WHERE stream_key=$4),'')=h.event_owner FROM futures_capture_health h WHERE route_key=$1`, string(commandRouteBytes(scope.Route)), captureExecutionBinding(scope, target), prefix, event).Scan(&owner, &state, &same, &until, &fresh, &owners)
+	err := db.QueryRowContext(ctx, `SELECT h.owner_id,h.state,(h.binding_json=$2::jsonb OR h.binding_json=$5::jsonb),LEAST(h.reply_checked_at,h.event_checked_at)+interval '15 seconds',COALESCE(h.reply_checked_at<=clock_timestamp() AND h.event_checked_at<=clock_timestamp() AND h.reply_checked_at>clock_timestamp()-interval '15 seconds' AND h.event_checked_at>clock_timestamp()-interval '15 seconds',false),COALESCE((SELECT owner_id FROM futures_stream_receivers WHERE stream_key=$3),'')=h.reply_owner AND COALESCE((SELECT owner_id FROM futures_stream_receivers WHERE stream_key=$4),'')=h.event_owner FROM futures_capture_health h WHERE route_key=$1`, string(commandRouteBytes(scope.Route)), captureExecutionBinding(scope, target), prefix, event, captureRegisteredBinding(scope, target)).Scan(&owner, &state, &same, &until, &fresh, &owners)
 	if err != nil {
 		return v, "", ErrCaptureUnavailable
 	}

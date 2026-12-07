@@ -54,7 +54,11 @@ func (c CaptureServiceConfig) Validate() error {
 // lease as the operator CLI. Only the process deadline and per-run record
 // budget differ. Storage capacity and all source/identity checks remain.
 // Backlog pressure pauses reads while existing projections continue. Other
-// failures stop both lanes; this entry does not reconnect or publish commands.
+// failures stop both lanes; only Redis read-network failures reconnect. This
+// entry never restarts OC or publishes commands.
+// With both projectors enabled, capture follows registered publications across
+// OC sessions/days on the same transport. Target session fields are a bootstrap
+// context, not a daily permit; new sends still require the live heartbeat.
 func RunTestCaptureService(ctx context.Context, source *TestStreamSource, store *StreamStore, verifier *TestQueryPublisher, config CaptureServiceConfig, emit func(ResidentCaptureProgress) error) error {
 	if config.Validate() != nil || ctx.Done() == nil || source == nil || verifier == nil ||
 		source.scope != config.Scope || verifier.target != config.Target {

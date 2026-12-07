@@ -74,7 +74,8 @@ func followTestPairMode(ctx context.Context, source *TestStreamSource, store *St
 			return ErrStreamCursor
 		}
 	}
-	health, err := startCaptureHealth(checkCtx, store.db, source, verifier.target)
+	followSessions := service != nil && service.ProjectLocalEvents && service.ProjectReplies
+	health, err := startCaptureHealthMode(checkCtx, store.db, source, verifier.target, followSessions)
 	if err != nil {
 		return err
 	}
@@ -103,6 +104,7 @@ func followTestPairMode(ctx context.Context, source *TestStreamSource, store *St
 		if err != nil {
 			return err
 		}
+		replies.followSessions = followSessions
 	}
 	if project {
 		projector, err = NewLocalEventProjector(checkCtx, store, source.scope, verifier.target)
@@ -110,6 +112,7 @@ func followTestPairMode(ctx context.Context, source *TestStreamSource, store *St
 			_ = health.stop()
 			return err
 		}
+		projector.followSessions = followSessions
 	}
 	var output sync.Mutex
 	var heartbeat sync.Mutex

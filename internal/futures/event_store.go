@@ -40,16 +40,27 @@ func (s *EventStore) RegisterScope(ctx context.Context, scope TradeScope, native
 	if !validID(eventStream) || len(eventStream) > 512 || eventStream != expectedStream {
 		return "", fmt.Errorf("configured event stream required")
 	}
-	raw, _ := json.Marshal(scope)
-	if len(raw) > 65536 {
-		return "", ErrAuditCapacity
-	}
-	key := tradeScopeKey(scope)
 	tx, err := beginFuturesTransaction(ctx, s.db)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
+	key, err := registerEventScopeTx(ctx, tx, scope, nativeUserID, eventStream)
+	if err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+func registerEventScopeTx(ctx context.Context, tx *sql.Tx, scope TradeScope, nativeUserID, eventStream string) (string, error) {
+	raw, _ := json.Marshal(scope)
+	if len(raw) > 65536 {
+		return "", ErrAuditCapacity
+	}
+	key := tradeScopeKey(scope)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO futures_event_scopes(scope_key,context_json,event_stream,native_user_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, key, raw, eventStream, nativeUserID); err != nil {
 		return "", err
 	}
@@ -61,9 +72,6 @@ func (s *EventStore) RegisterScope(ctx context.Context, scope TradeScope, native
 		return "", fmt.Errorf("immutable event scope conflict")
 	}
 	if _, err := observeTradesTx(ctx, tx, scope, nil); err != nil {
-		return "", err
-	}
-	if err := tx.Commit(); err != nil {
 		return "", err
 	}
 	return key, nil

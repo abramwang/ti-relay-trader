@@ -38,6 +38,12 @@ func (t TestQueryTarget) sameCaptureSession(other TestQueryTarget) bool {
 	return t == other
 }
 
+func (t TestQueryTarget) sameCaptureTransport(other TestQueryTarget) bool {
+	return t.Validate() == nil && other.Validate() == nil &&
+		t.SourceID == other.SourceID && t.ServerRunID == other.ServerRunID &&
+		t.Epoch == other.Epoch && t.Group == other.Group
+}
+
 func DecodeTestQueryTarget(raw []byte) (TestQueryTarget, error) {
 	var target TestQueryTarget
 	if len(raw) > 4096 {

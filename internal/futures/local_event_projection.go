@@ -11,15 +11,16 @@ import (
 
 var ErrLocalProjectionConflict = errors.New("local futures event conflict requires reconciliation")
 
-// LocalEventProjector only consumes retained events for a caller-selected TEST
-// session and confirmed local publications. It never learns authority from the
-// input, repairs an unknown publication, or claims a full account snapshot.
+// LocalEventProjector consumes retained events from confirmed local publications.
+// Managed capture can follow their registered sessions; standalone capture is
+// session-pinned. Neither mode learns authority from incoming events.
 type LocalEventProjector struct {
-	store  *StreamStore
-	scope  CommandScope
-	target TestQueryTarget
-	key    string
-	after  int64
+	followSessions bool
+	store          *StreamStore
+	scope          CommandScope
+	target         TestQueryTarget
+	key            string
+	after          int64
 }
 
 type LocalProjectionPage struct {
@@ -56,23 +57,8 @@ func (p *LocalEventProjector) Step(ctx context.Context, h StreamHandle, limit in
 	if h.config.Role != "event" || h.config.Scope != p.scope || h.config.SourceID != p.target.SourceID {
 		return out, ErrStreamIdentity
 	}
-	var conflict, dirty bool
-	var report, digest []byte
-	err := p.store.db.QueryRowContext(ctx, `SELECT CASE WHEN projection_version=2 THEN summary ELSE report END,
-        CASE WHEN projection_version=2 THEN summary_sha256 ELSE report_sha256 END,projection_dirty,
-        EXISTS(SELECT 1 FROM futures_stream_inbox s JOIN futures_event_inbox e USING(event_id) WHERE s.stream_key=$1 AND s.state='delivered' AND e.scope_key=$2 AND e.state='conflict') FROM futures_trade_scopes WHERE scope_key=$2`, h.stream, p.key).Scan(&report, &digest, &dirty, &conflict)
-	if err != nil {
+	if err := p.checkProjections(ctx, h.stream); err != nil {
 		return out, err
-	}
-	if dirty {
-		return out, ErrTradeCheckpoint
-	}
-	ledgerConflict, err := localReportConflict(report, digest)
-	if err != nil {
-		return out, err
-	}
-	if conflict || ledgerConflict {
-		return out, ErrLocalProjectionConflict
 	}
 	rows, err := p.store.Pending(ctx, h, p.after, limit)
 	if err != nil {
@@ -103,6 +89,46 @@ func (p *LocalEventProjector) Step(ctx context.Context, h StreamHandle, limit in
 	return out, nil
 }
 
+// A day/session change must not hide a previously persisted conflict. Read only
+// the per-day summaries, not the full event history, including after restart.
+func (p *LocalEventProjector) checkProjections(ctx context.Context, stream string) error {
+	rows, err := p.store.db.QueryContext(ctx, `SELECT CASE WHEN t.projection_version=2 THEN t.summary ELSE t.report END,
+        CASE WHEN t.projection_version=2 THEN t.summary_sha256 ELSE t.report_sha256 END,t.projection_dirty,
+        EXISTS(SELECT 1 FROM futures_stream_inbox i JOIN futures_event_inbox e USING(event_id) WHERE i.stream_key=$1 AND i.state='delivered' AND e.scope_key=t.scope_key AND e.state='conflict')
+        FROM futures_trade_scopes t JOIN futures_event_scopes s USING(scope_key)
+        WHERE t.scope_key=$2 OR ($3 AND s.event_stream=$1)`, stream, p.key, p.followSessions)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		found = true
+		var report, digest []byte
+		var dirty, conflict bool
+		if err := rows.Scan(&report, &digest, &dirty, &conflict); err != nil {
+			return err
+		}
+		if dirty {
+			return ErrTradeCheckpoint
+		}
+		ledgerConflict, err := localReportConflict(report, digest)
+		if err != nil {
+			return err
+		}
+		if conflict || ledgerConflict {
+			return ErrLocalProjectionConflict
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !found {
+		return ErrTradeCheckpoint
+	}
+	return nil
+}
+
 func (p *LocalEventProjector) apply(ctx context.Context, h StreamHandle, id int64) (string, string, error) {
 	tx, err := beginFuturesTransaction(ctx, p.store.db)
 	if err != nil {
@@ -127,6 +153,19 @@ func (p *LocalEventProjector) apply(ctx context.Context, h StreamHandle, id int6
 	}
 	if row.State != "pending" {
 		return "", "already_handled", nil
+	}
+	if p.followSessions {
+		target, reason, err := p.registeredEventTarget(ctx, tx, row.Raw)
+		if err != nil || reason != "" {
+			return "", reason, err
+		}
+		key, err := registerEventScopeTx(ctx, tx, TradeScope{p.scope.Route, p.scope.NativeBrokerID, p.scope.InvestorID, target.TradeDate}, p.scope.UserID, h.stream)
+		if err != nil {
+			return "", "", err
+		}
+		bound := *p
+		bound.target, bound.key, bound.followSessions = target, key, false
+		p = &bound
 	}
 	registered, err := lockEventScope(ctx, tx, p.key)
 	if err != nil {
@@ -167,6 +206,57 @@ func (p *LocalEventProjector) apply(ctx context.Context, h StreamHandle, id int6
 		return "conflict", "", nil
 	}
 	return receipt.State, "", nil
+}
+
+// Resolve the session/day from our immutable command publication, never from
+// the event's claimed session. Strict authorize() still verifies the full event.
+func (p *LocalEventProjector) registeredEventTarget(ctx context.Context, tx *sql.Tx, raw []byte) (TestQueryTarget, string, error) {
+	var target TestQueryTarget
+	o, err := parseReply(raw)
+	if err != nil || !validID(textField(o, "origin_message_id")) {
+		return target, "unregistered_local_order", nil
+	}
+	origin := textField(o, "origin_message_id")
+	route := string(commandRouteBytes(p.scope.Route))
+	var id int64
+	err = tx.QueryRowContext(ctx, `SELECT command_id FROM futures_command_messages WHERE route_key=$1 AND message_id=$2`, route, origin).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return target, "unregistered_local_order", nil
+	}
+	if err != nil {
+		return target, "", err
+	}
+	c, err := readRegisteredCommand(ctx, tx, route, id)
+	if err != nil {
+		return target, "", err
+	}
+	action := "order.submit"
+	if isCancelRejectionEvent(raw) {
+		action = "order.cancel"
+	}
+	if c.Scope != p.scope || c.Original.MessageID != origin || c.Original.Action != action {
+		return target, "original_command_mismatch", nil
+	}
+	var state, publishedAction string
+	var binding []byte
+	err = tx.QueryRowContext(ctx, `SELECT state,action,target_json->'target' FROM futures_test_trade_publications WHERE command_id=$1`, id).Scan(&state, &publishedAction, &binding)
+	if errors.Is(err, sql.ErrNoRows) {
+		return target, "publication_not_confirmed", nil
+	}
+	if err != nil {
+		return target, "", err
+	}
+	if state != "published" || publishedAction != action {
+		return target, "publication_not_confirmed", nil
+	}
+	target, err = DecodeTestQueryTarget(binding)
+	if err != nil {
+		return target, "", err
+	}
+	if !target.sameCaptureTransport(p.target) {
+		return target, "foreign_publication_target", nil
+	}
+	return target, "", nil
 }
 
 func localReportConflict(raw, digest []byte) (bool, error) {

@@ -13,11 +13,12 @@ import (
 // an unsolicited response. It records OC facts, not independently reviewed SDK
 // evidence or external order/fill economic entries.
 type ReplyProjector struct {
-	store     *StreamStore
-	scope     CommandScope
-	target    TestQueryTarget
-	after     int64
-	workAfter int64
+	followSessions bool
+	store          *StreamStore
+	scope          CommandScope
+	target         TestQueryTarget
+	after          int64
+	workAfter      int64
 }
 
 type ReplyProjectionPage struct {
@@ -140,7 +141,7 @@ func (p *ReplyProjector) apply(ctx context.Context, h StreamHandle, id int64) (s
 	if err != nil {
 		return "", "", err
 	}
-	if !target.sameCaptureSession(p.target) {
+	if !target.sameCaptureSession(p.target) && !(p.followSessions && target.sameCaptureTransport(p.target)) {
 		return "", "foreign_publication_target", nil
 	}
 	// All response writes for this physical stream share the receiver lock.
