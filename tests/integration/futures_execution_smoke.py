@@ -108,6 +108,13 @@ def main():
             assert len(state["writes"]) == 1
             assert state["writes"][0][1]["order"]["price"] == "3000.000"
             page.locator('[data-futures-query="order.list.query"]').click()
+            page.evaluate("window.stableRow=document.querySelector('#futuresQueryTable tbody tr');window.stableRecord=document.querySelector('#futuresExecutionRecords').firstChild")
+            for _ in range(3):
+                with page.expect_response(lambda response: "/v1/futures/terminal" in response.url):
+                    page.locator("#futuresAccountRefresh").click()
+                page.wait_for_timeout(250)
+                assert page.evaluate("window.stableRow===document.querySelector('#futuresQueryTable tbody tr') && window.stableRecord===document.querySelector('#futuresExecutionRecords').firstChild")
+            assert not state["gets"], "Confirmed publication must not be polled repeatedly"
             page.locator("[data-futures-cancel]").click()
             page.wait_for_function("document.querySelector('#futuresExecutionRecords').textContent.includes('已撤单')")
             assert len(state["writes"]) == 2

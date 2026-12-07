@@ -13,10 +13,15 @@ class Element {
 }
 function fixture(overrides={}) {
   const panel=new Element(), calls=[], storage=new Map(), intervals=[];
+  let now=Date.now();
+  class Clock extends Date {
+    constructor(...args){super(...(args.length?args:[now]));}
+    static now(){return now;}
+  }
   const window={crypto:webcrypto,confirm:()=>true,dispatchEvent(){},setInterval(fn){intervals.push(fn);}};
   const ctx={document:{getElementById:()=>panel,createElement:()=>new Element()},window,
     sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
-    CustomEvent:class {},URLSearchParams,AbortSignal,Uint8Array,
+    CustomEvent:class {},URLSearchParams,AbortSignal,Uint8Array,Date:Clock,
     fetch:async(url,opts)=>{calls.push([url,opts]);return response(url,opts);},...overrides};
   vm.runInNewContext(source,ctx);
   const a={account_id:"300052141",alias:"TEST",route:{env:"test",broker_id:"ctp_4900",gateway_id:"test"},
@@ -25,7 +30,7 @@ function fixture(overrides={}) {
   const intent={account_id:a.account_id,security_id:"RB2701.SHFE",trade_date:"20261119",trade_side:"B",offset_type:"O",hedge_type:"speculation",qty:1,price:"3000.000"};
   const engine=ctx.window.RelayFuturesExecution;
   engine.update([a],a.account_id,false);
-  return {engine,a,intent,calls,panel,storage,ctx,intervals};
+  return {engine,a,intent,calls,panel,storage,ctx,intervals,advance:ms=>{now+=ms;}};
 }
 function response(url,opts) {
   const body=JSON.parse(opts.body);
@@ -160,6 +165,7 @@ test("background status checks never resend and show a durable preflight refusal
     reads.push([url,opts]);
     return {ok:true,headers:{get:()=>"application/json"},json:async()=>({ok:true,data:{...original.result,publication:{command_id:1,state:"not_published",command_published:false,reason:"prepublication_gate_closed"}}})};
   };
+  p.advance(3000);
   p.intervals[1]();
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(reads.length,1);assert.equal(reads[0][1].method,undefined);
@@ -169,6 +175,36 @@ test("background status checks never resend and show a durable preflight refusal
   assert.equal(p.engine.sync(p.intent).enabled,true);
   p.intervals[1]();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(reads.length,1);
+});
+test("confirmed publication stops automatic lookups even before the broker event",async()=>{
+  const p=fixture();await p.engine.submit(p.intent);
+  const node=p.panel.childNodes[0];
+  for(let i=0;i<6;i++){
+    p.advance(30000);p.intervals[1]();
+    p.engine.update([structuredClone(p.a)],p.a.account_id,false);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(p.panel.childNodes[0],node);
+  }
+  assert.equal(p.calls.length,1);
+  assert.equal(p.engine.sync(p.intent).enabled,false);
+  p.a.local_orders=[row(p)];p.engine.update([p.a],p.a.account_id,false);
+  assert.notEqual(p.panel.childNodes[0],node);
+  assert.match(p.panel.childNodes[0].childNodes[0].textContent,/柜台已报/);
+});
+test("unknown publication GETs back off without retries or a false terminal state",async()=>{
+  const p=fixture({fetch:async()=>{throw new Error("timeout");}});
+  await p.engine.submit(p.intent);
+  let reads=0;
+  p.ctx.fetch=async(url,opts)=>{assert.equal(opts.method,undefined);reads++;throw new Error("offline");};
+  const poll=async(ms)=>{p.advance(ms);p.intervals[1]();await new Promise(resolve=>setImmediate(resolve));};
+  await poll(2999);assert.equal(reads,0);
+  await poll(1);assert.equal(reads,1);
+  await poll(9999);assert.equal(reads,1);
+  await poll(1);assert.equal(reads,2);
+  await poll(29999);assert.equal(reads,2);
+  await poll(1);assert.equal(reads,3);
+  assert.equal(record(p).state,"unknown");assert.equal(p.engine.sync(p.intent).enabled,false);
+  await p.panel.childNodes[0].childNodes[1].events.click();assert.equal(reads,4);
 });
 test("cancel is independent of submit and no market request or second cancel is made",async()=>{
   const p=fixture();p.a.execution.submit_enabled=false;p.a.local_orders=[row(p)];

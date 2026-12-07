@@ -6,6 +6,8 @@
   let accounts = [], selected = "", unavailable = true, storageError = "", records = [], busy = false;
   let checking = false;
   const checkedAt = new Map();
+  const checkAttempts = new Map();
+  let renderedSignature = "";
   const publicationReasons = {prepublication_gate_closed:"发送前就绪校验未通过，未发送柜台",atomic_gate_changed:"发送时状态已变化，未发送柜台",operator_verified_no_publish_attempt:"已核对未发出，未发送柜台"};
   const states = {sending:"发送中", unknown:"结果未知 · 待核对", registered:"已登记 · 尚未确认发送", attempted:"发送结果未知", published:"命令已发出", not_published:"未发出", rejected:"请求被拒绝"};
   const orderStates = {accepted:"柜台已受理",working:"柜台已报",partially_filled:"部分成交",filled:"全部成交",cancelled:"已撤单",rejected:"柜台拒单"};
@@ -141,22 +143,31 @@
   }
   async function check(r) {
     if (busy || checking || !activeRecords(account()).includes(r)) return;
-    checking=true; checkedAt.set(r.body.idempotency_key,Date.now()); render();
+    checking=true;
+    const key=r.body.idempotency_key;
+    checkAttempts.set(key,(checkAttempts.get(key)||0)+1);
+    checkedAt.set(key,Date.now()); render();
     try { accept(r, await api(`/v1/futures/${r.kind === "submit" ? "order" : "cancel"}-command?` + new URLSearchParams({account_id:r.account,idempotency_key:r.body.idempotency_key}))); }
     catch (err) { r.error=err.message + " · 不重发"; }
-    finally { checking=false; save(); render(); notify(); }
+    finally { checkedAt.set(key,Date.now());checking=false; save(); render(); notify(); }
   }
   function render() {
     const a=account();
+    const rows=activeRecords(a).slice().reverse().map(r=>{
+      const o=observed(r,a);
+      const actual=o ? (r.kind === "cancel" && o.gateway_status !== "cancelled" ? "原单：" : "") + (orderStates[o.gateway_status] || o.gateway_status) : ["registered","not_published"].includes(r.state)?"未取得柜台受理":"暂无柜台回报";
+      const intent=r.kind === "submit" ? r.body.order : r.body;
+      return {r,text:`${r.kind === "submit" ? "报单" : "撤单"} · ${intent.security_id || intent.gateway_order_id} · ${states[r.state] || "待核对"} · ${actual}${r.error ? " · "+r.error : ""}`};
+    });
+    const signature=JSON.stringify([selected,a?.route,storageError,busy,checking,rows.map(({r,text})=>[r.body.idempotency_key,text])]);
+    if(signature===renderedSignature)return;
+    renderedSignature=signature;
     panel.replaceChildren();
     if (storageError) { const p=document.createElement("p");p.textContent=storageError;panel.append(p); }
-    for (const r of activeRecords(a).slice().reverse()) {
+    for (const {r,text} of rows) {
       const line=document.createElement("div"); line.className="futures-command-record";
       const label=document.createElement("span");
-      const o=observed(r,a);
-      const actual = o ? (r.kind === "cancel" && o.gateway_status !== "cancelled" ? "原单：" : "") + (orderStates[o.gateway_status] || o.gateway_status) : ["registered","not_published"].includes(r.state)?"未取得柜台受理":"暂无柜台回报";
-      const intent=r.kind === "submit" ? r.body.order : r.body;
-      label.textContent=`${r.kind === "submit" ? "报单" : "撤单"} · ${intent.security_id || intent.gateway_order_id} · ${states[r.state] || "待核对"} · ${actual}${r.error ? " · "+r.error : ""}`;
+      label.textContent=text;
       const key=document.createElement("small"); key.textContent=r.body.idempotency_key;
       const button=document.createElement("button");button.type="button";button.textContent="核对状态";button.disabled=busy||checking;button.addEventListener("click",()=>check(r));
       line.append(label,button,key);panel.append(line);
@@ -180,7 +191,13 @@
   window.setInterval(()=>{
     if(document.hidden || unavailable || busy || checking)return;
     const a=account();
-    const r=activeRecords(a).find(r=>["unknown","registered","attempted","published"].includes(r.state) && !observed(r,a) && Date.now()-(checkedAt.get(r.body.idempotency_key)||0)>3000);
+    // Published commands await broker events, not another publication lookup.
+    const r=activeRecords(a).find(r=>{
+      const key=r.body.idempotency_key, attempts=checkAttempts.get(key)||0;
+      const delay=attempts===0?3000:attempts===1?10000:30000;
+      const last=checkedAt.get(key) ?? Date.parse(r.at);
+      return ["unknown","registered","attempted"].includes(r.state) && (!Number.isFinite(last) || Date.now()-last>=delay);
+    });
     if(r)check(r);
   },1000);
   render();

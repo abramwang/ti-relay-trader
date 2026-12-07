@@ -7599,15 +7599,17 @@
       const validUntil = Date.parse(result.quote?.preparation?.valid_until || "");
       if (!Number.isFinite(validUntil) || validUntil <= Date.now()) throw new Error("行情证据已过期");
       const reasons = {publication_not_connected:"网页期货发送未启用",relay_account_read_only:"Relay账户只读",broker_not_ready:"OC未就绪或心跳过期",price_off_tick:"价格不符合最小价位",outside_account_market_policy:"超出账户市场配置或开平能力"};
-      els.futuresOrderPreviewResult.textContent = [
+      const manual = result.quote.preparation.market.price_source === "manual_test_limit.v1";
+      const summary = [
         `${intent.security_id} · ${intent.price} × ${intent.qty}手`,
         `${result.quote.preparation.market.price_source === "manual_test_limit.v1" ? "人工限价" : "Meridian"} · 最小价位 ${result.quote.preparation.market.price_tick} · ${result.price_valid ? "价格档位通过" : "价格档位未通过"}`,
-        `Relay权限：${result.account_permission_enabled ? "已配置" : "未开放"} · OC接单：${result.broker_accepting_submit ? "就绪" : "未就绪"}`,
+        `核对时Relay权限：${result.account_permission_enabled ? "已配置" : "未开放"} · OC接单：${result.broker_accepting_submit ? "就绪" : "未就绪"}`,
         result.blockers.map(code => reasons[code] || code).join("；"),
         "未发送订单"
       ].join("\n");
+      els.futuresOrderPreviewResult.textContent = summary;
       state.futuresPreviewTimer = window.setTimeout(() => {
-        if (current()) els.futuresOrderPreviewResult.textContent = "行情证据已过期 · 未发送订单";
+        if (current()) els.futuresOrderPreviewResult.textContent = manual ? summary + "\n核对时状态已过期 · 发送时重新校验" : "行情证据已过期 · 未发送订单";
       }, validUntil - Date.now());
     } catch (err) {
       if (current()) els.futuresOrderPreviewResult.textContent = "核对失败：" + err.message + " · 未发送订单";
@@ -8325,11 +8327,11 @@
       loadStatus().catch((err) => pushLog("warn", "状态轮询失败", err.message));
     }, 10000);
     window.setInterval(() => {
-      if (state.activeView !== "trade" || state.performanceDetailsLoading) {
+      if (state.activeView !== "trade" || state.performanceDetailsLoading || document.hidden) {
         return;
       }
       loadQuoteForInput().catch((err) => pushLog("warn", "行情轮询失败", err.message));
-    }, 5000);
+    }, futuresOnly ? 15000 : 5000);
     window.addEventListener("beforeunload", closeTerminalStreams);
   }
 

@@ -16,7 +16,7 @@ def main():
     parser.add_argument("--price", required=True)
     parser.add_argument("--qty", type=int, default=2)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--assets-root", help="Override only the two local JS assets for pre-deployment checks")
+    parser.add_argument("--assets-root", help="Override only terminal JS assets for pre-deployment checks")
     parser.add_argument("--expect-empty-quotes", action="store_true", help="Verify explicit empty-quote status without a fabricated price")
     parser.add_argument("--hover-seconds", type=int, default=12, help="Observe price across hover, blur and automatic quote refreshes")
     args = parser.parse_args()
@@ -33,7 +33,7 @@ def main():
     errors, blocked, previews, checks = [], [], [], []
     assets = {}
     if args.assets_root:
-        for name in ("trade-terminal.js", "futures-execution.js"):
+        for name in ("trade-terminal.js", "futures-execution.js", "futures-account.js"):
             assets[name] = (Path(args.assets_root) / name).read_bytes()
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -112,6 +112,9 @@ def main():
             page.wait_for_function("!document.getElementById('futuresOrderPreviewButton').disabled")
             page.locator("#futuresOrderPreviewButton").click()
             page.wait_for_function("document.getElementById('futuresOrderPreviewResult').textContent.includes('\u4eba\u5de5\u9650\u4ef7')")
+            page.wait_for_function("document.getElementById('futuresOrderPreviewResult').textContent.includes('发送时重新校验')", timeout=15000)
+            assert args.security in page.locator("#futuresOrderPreviewResult").inner_text()
+            assert args.price in page.locator("#futuresOrderPreviewResult").inner_text()
             # Observe eligibility, never click the submit or cancel control.
             page.wait_for_function("!document.getElementById('submitOrderButton').disabled")
             submit = page.locator("#submitOrderButton")

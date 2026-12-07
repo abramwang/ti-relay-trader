@@ -64,6 +64,22 @@ test("editing an in-flight preview discards its late response", async () => {
   finish(); await pending;
   assert.equal(p.els.futuresOrderPreviewResult.textContent,"委托已变更 · 待核对");
 });
+test("expired manual preview retains reference parameters without automatically checking again",async()=>{
+  let requests=0;
+  const p=previewContext(async(_,options)=>{
+    requests++;
+    const result=previewResponse(options.body);
+    result.quote.preparation.market.price_source="manual_test_limit.v1";
+    return result;
+  });
+  await p.ctx.previewFuturesOrder();p.expire();
+  assert.match(p.els.futuresOrderPreviewResult.textContent,/3000\.000000001/);
+  assert.match(p.els.futuresOrderPreviewResult.textContent,/核对时状态已过期.*发送时重新校验/);
+  for(let i=0;i<20;i++)p.ctx.syncFuturesOrderPreview();
+  assert.equal(requests,1);
+  p.els.priceInput.value="3001";p.ctx.syncFuturesOrderPreview();
+  assert.equal(p.els.futuresOrderPreviewResult.textContent,"委托已变更 · 待核对");
+});
 test("missing TradingDay never falls back to wall date and failures do not retry", async () => {
   let count=0;
   const p=previewContext(async ()=>{count++;throw new Error("market unavailable");});
