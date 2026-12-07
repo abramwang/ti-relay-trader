@@ -39,6 +39,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, output,
 	execute := flags.Bool("run", false, "capture retained OC output to TEST PostgreSQL until SIGTERM; no commands")
 	check := flags.Bool("check-config", false, "offline validation only (also the default)")
 	storage := flags.Bool("storage-check", false, "read-only TEST storage inspection; no capture, ownership changes or commands")
+	reconcile := flags.Bool("reconcile-redis-restart", false, "verify retained TEST originals and commands, update stopped receiver run binding in PG; no Redis writes")
 	var storagePaths []string
 	flags.Func("storage-path", "explicit local mount to inspect, repeatable; only with --storage-check", func(path string) error {
 		storagePaths = append(storagePaths, path)
@@ -51,6 +52,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, output,
 		return errors.New("invalid worker arguments")
 	}
 	if *path == "" || flags.NArg() != 0 || (*execute && *check) || (*storage && (*execute || *check)) ||
+		(*reconcile && (*execute || *check || *storage)) ||
 		(len(storagePaths) > 0 && !*storage) || futures.ValidateStoragePaths(storagePaths) != nil {
 		return errors.New("explicit capture config required; run, config check and storage check are exclusive; storage paths must be distinct absolute local paths")
 	}
@@ -68,7 +70,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, output,
 		return errors.New("invalid TEST capture config")
 	}
 	encoder := json.NewEncoder(output)
-	if !*execute && !*storage {
+	if !*execute && !*storage && !*reconcile {
 		return encoder.Encode(map[string]any{"mode": "check_only_no_connections", "service_id": c.ServiceID,
 			"route": c.Scope.Route, "database": c.Database, "business_authorized": false})
 	}
@@ -105,6 +107,15 @@ func run(ctx context.Context, args []string, getenv func(string) string, output,
 	store, err := futures.NewStreamStore(db)
 	if err != nil {
 		return safeError(err)
+	}
+	if *reconcile {
+		reviewCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		next, review, err := futures.ReconcileTestCaptureRestart(reviewCtx, store, source, c)
+		if err != nil {
+			return safeError(err)
+		}
+		return encoder.Encode(map[string]any{"mode": "test_redis_restart_reconciled", "config": next, "review": review, "redis_writes": 0, "business_authorized": false})
 	}
 	err = futures.RunTestCaptureService(ctx, source, store, verifier, c, func(p futures.ResidentCaptureProgress) error { return encoder.Encode(p) })
 	if ctx.Err() == context.Canceled && cancellationOnly(err) {

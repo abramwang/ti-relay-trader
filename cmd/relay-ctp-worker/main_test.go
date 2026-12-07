@@ -63,6 +63,7 @@ func TestWorkerSecretsAndShutdown(t *testing.T) {
 
 func TestWorkerStorageInspectionFlags(t *testing.T) {
 	for _, extra := range [][]string{
+		{"--reconcile-redis-restart", "--run"}, {"--reconcile-redis-restart", "--check-config"}, {"--reconcile-redis-restart", "--storage-check"},
 		{"--storage-check", "--run"}, {"--storage-check", "--check-config"},
 		{"--storage-path", "/tmp"}, {"--storage-check", "--storage-path", "relative"},
 		{"--storage-check", "--storage-path", "/tmp", "--storage-path", "/tmp"},

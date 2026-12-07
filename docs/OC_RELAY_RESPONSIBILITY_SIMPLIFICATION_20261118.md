@@ -2,6 +2,29 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 12月7日Redis接续与TEST后端已部署
+
+20:08北京时间，Relay完成自身恢复，不等待用户手抄新的run_id/session。下节的“源码未部署”是前一轮历史状态。本轮不切生产、不更改OC协议或账户交易授权，也不启动/重启OC、查询柜台、报撤或确认结算。
+
+### 本轮实际结果
+
+- 固定TEST端点及epoch不变，独立PG的29条reply/event原文共237056字节、10条已发布查询/交易命令均与Redis原entry/body/SHA一致；另1条未发布登记不补发。迁移000065仅应用`relay_ctp_feitai_r29_20261201_test`，记录旧run_id `8a2a2b3e3da6a0a1715414b8f0e6f991cc154a28`到实测`84d6e0d7e2af3e3827367cab0f9d8476796a8bf7`的核验结果，不改旧命令的会话或运输目标。
+- 新TEST收件器PID1680756、后端PID1681267已运行。收件仍从reply `1796219414119-0`、event `1796219414586-0`续读，维护操作本身不改owner/cursor，worker启动按原事务接管新owner。29条原文、2条隔离记录保留，未重新投影成新成交。
+- 公网`/futures-test/v1/futures/terminal`实读`capture.ready=true/state=running`、持续授权及报撤授权true，`source_changed`已解除。当前`connection_state=stale`，最新OC心跳仍为12月4日06:17:41.846、4963d会话，不能据旧ready放行。
+- 生产API PID1568735、worker PID1568649未重启，仍production/6配置/3启用/2可交易；涌盈388仅查询采集、不交易的配置保持。
+
+### 复用的最小维护入口
+
+`relay-ctp-worker --config /absolute/test-capture.json --reconcile-redis-restart`默认不运行其他动作；与`--run/--storage-check/--check-config`互斥。使用既有专用TEST数据库/Redis环境变量，不读取生产active-config。需先备份独立库并确保托管收件已停止及新命令发布已暂停。
+
+检查固定来源指纹、账户、epoch和两命令组，持有原服务/receiver锁及发布表锁，逐条核对当前保留的全部收件与已发布命令。未知发布、原文缺失/改写、owner不符、活动收件或提交失败均拒绝，不部分更新。成功时在同一PG事务登记证据、更新运输绑定；stdout给出新配置和核验计数，须保存并与TEST后端清单一起生效。原始配置留档，不重复运行旧配置，不删除证据回滚。**该入口不写Redis、不清组/PEL、不补发命令，也不证明从未收到的消息不存在缺口或OC本地责任已闭合。** 已有组的lag/entries-read差异保留，不据此重放。
+
+已登记的旧命令回包，只能沿同账户/来源/epoch/组的已持久核验run转换链处理，仍归原session/TradingDay，不变成新请求结果。无证据的来源变化继续拒绝。此为显式维护操作，尚未实现Redis实例重启的无人值守接续；普通OC每日启停已由上一轮跨会话接收实现并在本轮部署，不需要此维护步骤。
+
+验证：`go test ./...`通过；隔离PG/Unix Redis的定向race回归21.078秒通过，覆盖8种接续场景、旧回包、跨会话及现有投影保护。测试用合成旧绑定和真实隔离Redis原文，不冒称物理断电/AOF重启验收。首次在线备份因连接参数传递失败中止，未改库；改为解析DSN后以独立环境字段调用pg_dump，备份成功才执行维护。私有备份、配置、核验摘要和失败空文件均保留在`.runtime/feitai-test/manual-terminal-20261202/`；部署后原文复核见`terminal-inspection-20261207T120840Z.json`，均不入Git。
+
+**直接下一步：** OC已独立确认相同run_id/epoch及旧心跳，旧绑定可能导致`OC_SOURCE_CHANGED`，但尚未取得今日实际PID/加载配置/首条错误，不能确定根因。请只读取宿主机现有进程和启动日志，确认具体原因；不为取证重复登录/清状态/确认结算。Relay已在原位点等待，收到真实新鲜登录/执行心跳后沿常开策略重新计算能力，不再要求转交session或重新授权。没有当前心跳时继续显示不可报单，而不是伪造在线。
+
 ## 12月7日每日OC启停自动接续
 
 用户明确每日由计划任务启动/停止OC，不能要求每天人工转交session、连接代次、TradingDay或run_id。本节取代历史说明中“每次换session都需人工对齐收件器”的操作要求；不是新的交易授权或OC协议。

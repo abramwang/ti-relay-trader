@@ -253,7 +253,11 @@ func (p *LocalEventProjector) registeredEventTarget(ctx context.Context, tx *sql
 	if err != nil {
 		return target, "", err
 	}
-	if !target.sameCaptureTransport(p.target) {
+	matched, err := registeredCaptureTransport(ctx, tx, p.scope, target, p.target)
+	if err != nil {
+		return target, "", err
+	}
+	if !matched {
 		return target, "foreign_publication_target", nil
 	}
 	return target, "", nil
