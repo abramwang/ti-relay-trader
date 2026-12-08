@@ -306,6 +306,7 @@ func NewWithDependencies(cfg config.Config, logger *slog.Logger, deps Dependenci
 	mux.HandleFunc("/v1/futures/orders/preview", server.handleFuturesOrderPreview)
 	mux.HandleFunc("/v1/futures/orders", server.handleFuturesOrderSubmit)
 	mux.HandleFunc("/v1/futures/order-command", server.handleFuturesOrderCommand)
+	mux.HandleFunc("/v1/futures/order-command/reconcile", server.handleFuturesOrderReconcile)
 	mux.HandleFunc("/v1/futures/cancels", server.handleFuturesCancel)
 	mux.HandleFunc("/v1/futures/cancel-command", server.handleFuturesCancelCommand)
 	mux.HandleFunc("/v1/accounts/", server.handleAccountPath)

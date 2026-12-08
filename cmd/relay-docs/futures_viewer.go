@@ -85,7 +85,7 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			http.NotFound(w, r)
 			return
 		}
-		writePath := r.URL.Path == futuresViewerPrefix+"/v1/futures/orders" || r.URL.Path == futuresViewerPrefix+"/v1/futures/cancels" || r.URL.Path == futuresViewerPrefix+"/v1/futures/orders/preview"
+		writePath := r.URL.Path == futuresViewerPrefix+"/v1/futures/orders" || r.URL.Path == futuresViewerPrefix+"/v1/futures/cancels" || r.URL.Path == futuresViewerPrefix+"/v1/futures/orders/preview" || r.URL.Path == futuresViewerPrefix+"/v1/futures/order-command/reconcile"
 		write := execution && writePath && r.Method == http.MethodPost
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !write {
 			w.Header().Set("Allow", "GET, HEAD")

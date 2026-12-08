@@ -44,6 +44,10 @@ func (s *Server) handleFuturesOrderSubmit(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	result, err := s.futuresOrders.Submit(ctx, request)
+	if err == nil && result.RequestClosed {
+		httpx.WriteOK(w, r, http.StatusOK, result)
+		return
+	}
 	if result.Publication.CommandID > 0 {
 		// HTTP 202 acknowledges durable registration only. In particular an
 		// unknown publication is returned with its identity, not hidden by 500.
@@ -57,6 +61,41 @@ func validFuturesWriteRequest(r *http.Request) bool {
 	typ, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	origin, originErr := url.Parse(r.Header.Get("Origin"))
 	return mediaErr == nil && typ == "application/json" && r.URL.RawQuery == "" && (r.Header.Get("Origin") == "" || (originErr == nil && origin.Host == r.Host && (origin.Scheme == "http" || origin.Scheme == "https")))
+}
+
+func (s *Server) handleFuturesOrderReconcile(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		httpx.WriteMethodNotAllowed(w, r, http.MethodPost)
+		return
+	}
+	if !s.futuresExecutionAvailable(w, r, false) {
+		return
+	}
+	service, ok := s.futuresOrders.(interface {
+		ReconcileOrder(context.Context, futures.OrderExecutionRequest) (futures.OrderExecutionResult, error)
+	})
+	if !ok {
+		s.writeFuturesExecutionError(w, r, futures.ErrOrderExecutionOff)
+		return
+	}
+	if !validFuturesWriteRequest(r) {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "same-origin JSON order intention required", nil)
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+	request, decodeErr := futures.DecodeOrderExecutionRequest(raw)
+	if err != nil || decodeErr != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid futures order intention", nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	result, err := service.ReconcileOrder(ctx, request)
+	if err != nil {
+		s.writeFuturesExecutionError(w, r, err)
+		return
+	}
+	httpx.WriteOK(w, r, http.StatusOK, result)
 }
 
 func (s *Server) handleFuturesOrderCommand(w http.ResponseWriter, r *http.Request) {

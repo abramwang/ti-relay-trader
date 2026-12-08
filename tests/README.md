@@ -15,6 +15,19 @@ node --test tests/unit/futures*.test.cjs
 
 浏览器脚本使用临时TEST页面及已有事实夹具，拦截全部API、禁止任何写请求；验证桌面/手机自动委托终态及成交展示、查询事实分开、原命令GET核对、不重发。12笔合成委托/成交还覆盖1920、1440、1366、1024及390像素宽度下至少300像素表格、6行完整可见、内部滚动及分页可达；桌面另检查下单区全高、中间图表/表格同宽、三列无重叠和提交按钮可达。结果和截图标记synthetic，不作为柜台验收证据。输出须为新目录。历史事实回归现在显式点击“查询事实”，因为默认优先实时回报。
 
+## 未登记报单请求核对
+
+`order_request_reconcile_test.go`用隔离PG验证同登记路由锁内关闭未登记原键、迟到Submit不得发送、已登记发布/未知原样返回、重开仍防重、意图或摘要冲突拒绝、关闭记录存在时down迁移拒绝。原请求不生成柜台命令/订单。API及代理测试覆盖同源、TEST隔离及原body转发。
+
+```bash
+scripts/test-futures-postgres.sh -run 'TestOrderRequestReconcile|TestOrderService' -timeout 4m
+.venv/bin/python tests/integration/futures_request_reconcile_smoke.py \
+  --base-url http://127.0.0.1:9092 \
+  --output outputs/recovery/order-request-reconcile-new-check
+```
+
+浏览器拦截所有API，只模拟原键GET404及无柜台副作用的reconcile，禁止报撤写请求。覆盖1440/390像素：2手原请求显示、确认关闭后表单恢复、刷新不重新核对或补单、3手最新采集委托在前；无真实Redis/柜台调用。输出必须为新目录。
+
 ## 重复平仓提示
 
 `terminal_close_repetition_test.go`以隔离PG覆盖100笔同条件平仓、十进制价格等价、不同账户/来源/交易日/方向/手数/价格/合约/开平、发布未知、原文损坏及重新读取；不依赖页面最多100条委托。`close_input_coverage_test.go`验证已明确核对的历史TEST收件起点不误作未决业务，同时保持普通pending、冲突、当前日和本地责任阻断。

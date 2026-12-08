@@ -8,7 +8,7 @@
   const checkedAt = new Map();
   const checkAttempts = new Map();
   let renderedSignature = "";
-  const publicationReasons = {prepublication_gate_closed:"发送前就绪校验未通过，未发送柜台",atomic_gate_changed:"发送时状态已变化，未发送柜台",operator_verified_no_publish_attempt:"已核对未发出，未发送柜台"};
+  const publicationReasons = {prepublication_gate_closed:"发送前就绪校验未通过，未发送柜台",atomic_gate_changed:"发送时状态已变化，未发送柜台",operator_verified_no_publish_attempt:"已核对未发出，未发送柜台",unregistered_request_closed:"已核对未登记并关闭原请求 · 未发送柜台"};
   const states = {sending:"发送中", unknown:"结果未知 · 待核对", registered:"已登记 · 尚未确认发送", attempted:"发送结果未知", published:"命令已发出", not_published:"未发出", rejected:"请求被拒绝"};
   const orderStates = {accepted:"柜台已受理",working:"柜台已报",partially_filled:"部分成交",filled:"全部成交",cancelled:"已撤单",rejected:"柜台拒单"};
   const routeKey = a => JSON.stringify(a.route);
@@ -100,11 +100,20 @@
     if (!response.ok || !body.ok) {
       const error = new Error(body.error?.message || `HTTP ${response.status}`);
       error.definitive = response.status === 400;
+      error.requestMissing = response.status === 404 && body.error?.code === "NOT_FOUND" && body.error?.message === "futures order request not found";
       throw error;
     }
     return body.data;
   }
   function accept(r, data) {
+    if (data?.request_closed === true) {
+      const p=data.publication, original=r.body.order;
+      if(r.kind!=="submit" || r.result && !r.result.request_closed || data.idempotency_key!==r.body.idempotency_key ||
+        data.message_id!=="" || data.gateway_order_id!=="" || data.client_order_id!=="" || data.broker_state_known!==false || data.retry_safe!==false ||
+        p?.command_id!==0 || p.state!=="not_published" || p.command_published!==false || p.broker_accepted!==false || p.stream_id || p.observed_stream_id || p.reason!=="unregistered_request_closed" ||
+        !data.order || !Object.keys(original).every(k=>data.order[k]===original[k]))throw new Error("未登记请求核对结果不匹配 · 待核对");
+      r.result=data;r.state="not_published";r.error=publicationReasons[p.reason];return;
+    }
     if (!data || data.idempotency_key !== r.body.idempotency_key || !data.message_id || data.broker_state_known !== false || data.retry_safe !== false || !Number.isSafeInteger(data.publication?.command_id) || data.publication.command_id <= 0 || !["registered","attempted","published","not_published"].includes(data.publication.state)) throw new Error("命令响应不匹配 · 待核对");
     const published = {registered:null,attempted:null,published:true,not_published:false}[data.publication.state];
     if (data.publication.command_published !== published || data.publication.broker_accepted === true) throw new Error("发布状态冲突 · 待核对");
@@ -149,7 +158,14 @@
     checkAttempts.set(key,(checkAttempts.get(key)||0)+1);
     checkedAt.set(key,Date.now()); render();
     try { accept(r, await api(`/v1/futures/${r.kind === "submit" ? "order" : "cancel"}-command?` + new URLSearchParams({account_id:r.account,idempotency_key:r.body.idempotency_key}))); }
-    catch (err) { r.error=err.message + " · 不重发"; }
+    catch (err) {
+      // A plain 404 cannot prove non-execution. Close the original absent key
+      // under the server's registration lock; this endpoint cannot send orders.
+      if(err.requestMissing && r.kind==="submit" && !r.result && ["unknown","registered","attempted"].includes(r.state)) {
+        try { accept(r,await api("/v1/futures/order-command/reconcile",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(r.body)})); }
+        catch (failure) { r.error=failure.message+" · 不重发"; }
+      } else r.error=err.message + " · 不重发";
+    }
     finally { checkedAt.set(key,Date.now());checking=false; save(); render(); notify(); }
   }
   function render() {
@@ -158,7 +174,9 @@
       const o=observed(r,a);
       const actual=o ? (r.kind === "cancel" && o.gateway_status !== "cancelled" ? "原单：" : "") + (orderStates[o.gateway_status] || o.gateway_status) : ["registered","not_published"].includes(r.state)?"未取得柜台受理":"暂无柜台回报";
       const intent=r.kind === "submit" ? r.body.order : r.body;
-      return {r,text:`${r.kind === "submit" ? "报单" : "撤单"} · ${intent.security_id || intent.gateway_order_id} · ${states[r.state] || "待核对"} · ${actual}${r.error ? " · "+r.error : ""}`};
+      const details=r.kind==="submit" ? ` · ${intent.trade_side==="B"?"买入":"卖出"}${{O:"开仓",C:"平仓",CT:"平今",CY:"平昨"}[intent.offset_type]||intent.offset_type} · ${intent.qty} 手 × ${intent.price}` : "";
+      const at=Number.isFinite(Date.parse(r.at))?new Date(r.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}):"时间未知";
+      return {r,text:`${at} · ${r.kind === "submit" ? "报单请求" : "撤单请求"} · ${intent.security_id || intent.gateway_order_id}${details} · ${states[r.state] || "待核对"} · ${actual}${r.error ? " · "+r.error : ""}`};
     });
     const signature=JSON.stringify([selected,a?.route,storageError,busy,checking,rows.map(({r,text})=>[r.body.idempotency_key,text])]);
     if(signature===renderedSignature)return;

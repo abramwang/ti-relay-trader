@@ -101,6 +101,11 @@ func (s *TestOrderService) registerOrder(ctx context.Context, scope CommandScope
 		}
 	}
 	return s.store.registerAtomic(ctx, scope, "cmd.trade", raw, evidence, func(tx *sql.Tx) (*CommandRegistration, error) {
+		if closed, err := readClosedOrderRequest(ctx, tx, scope, r.IdempotencyKey, &r.Order); err != nil {
+			return nil, err
+		} else if closed != nil {
+			return nil, ErrOrderRequestConflict
+		}
 		return serviceOrderRegistration(ctx, tx, scope, r.IdempotencyKey, &r.Order)
 	}, reserve)
 }

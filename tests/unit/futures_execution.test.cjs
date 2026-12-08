@@ -193,6 +193,38 @@ test("background status checks never resend and show a durable preflight refusal
   p.intervals[1]();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(reads.length,1);
 });
+
+test("an absent old request is fenced by reconciliation, never resubmitted or invented as an order",async()=>{
+  const p=fixture({fetch:async()=>{throw new Error("HTTP 503");}});
+  await p.engine.submit(p.intent);
+  const original=record(p),calls=[];
+  p.ctx.fetch=async(url,opts)=>{
+    calls.push([url,opts]);
+    if(!opts.method)return {ok:false,status:404,headers:{get:()=>"application/json"},json:async()=>({ok:false,error:{code:"NOT_FOUND",message:"futures order request not found"}})};
+    assert.equal(url,"/v1/futures/order-command/reconcile");assert.deepEqual(JSON.parse(opts.body),original.body);
+    return {ok:true,status:200,headers:{get:()=>"application/json"},json:async()=>({ok:true,data:{...original.body,request_closed:true,message_id:"",gateway_order_id:"",client_order_id:"",broker_state_known:false,retry_safe:false,publication:{command_id:0,state:"not_published",command_published:false,broker_accepted:false,reason:"unregistered_request_closed"}}})};
+  };
+  await p.panel.childNodes[0].childNodes[1].events.click();
+  assert.equal(calls.length,2);assert.equal(record(p).state,"not_published");assert.equal(p.engine.sync(p.intent).enabled,true);
+  assert.match(p.panel.childNodes[0].childNodes[0].textContent,/1 手 × 3000.000.*未发出.*未发送柜台/);
+  const fresh=fixture({sessionStorage:p.ctx.sessionStorage});assert.equal(fresh.engine.sync(fresh.intent).enabled,true);
+});
+test("failed or contradictory absent-request reconciliation keeps execution unknown",async()=>{
+  for(const mode of ["offline","foreign","published","entry"]){
+    const p=fixture({fetch:async()=>{throw new Error("timeout");}});await p.engine.submit(p.intent);
+    const original=record(p);
+    p.ctx.fetch=async(url,opts)=>{
+      if(!opts.method)return {ok:false,status:404,headers:{get:()=>"application/json"},json:async()=>({ok:false,error:{code:"NOT_FOUND",message:"futures order request not found"}})};
+      if(mode==="offline")throw new Error("offline");
+      const data={...original.body,request_closed:true,message_id:"",gateway_order_id:"",client_order_id:"",broker_state_known:false,retry_safe:false,publication:{command_id:0,state:"not_published",command_published:false,broker_accepted:false,reason:"unregistered_request_closed"}};
+      if(mode==="foreign")data.order={...data.order,qty:2};
+      else if(mode==="entry")data.publication.stream_id="123-0";
+      else data.publication.command_published=true;
+      return {ok:true,status:200,headers:{get:()=>"application/json"},json:async()=>({ok:true,data})};
+    };
+    await p.panel.childNodes[0].childNodes[1].events.click();assert.equal(record(p).state,"unknown");assert.equal(p.engine.sync(p.intent).enabled,false);
+  }
+});
 test("confirmed publication stops automatic lookups even before the broker event",async()=>{
   const p=fixture();await p.engine.submit(p.intent);
   const node=p.panel.childNodes[0];

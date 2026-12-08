@@ -45,6 +45,7 @@ func DecodeOrderExecutionRequest(raw []byte) (OrderExecutionRequest, error) {
 // This is a command publication observation, never an order acknowledgement.
 // The order/event ledger remains authoritative for actual broker state.
 type OrderExecutionResult struct {
+	RequestClosed    bool                `json:"request_closed,omitempty"`
 	IdempotencyKey   string              `json:"idempotency_key"`
 	Order            OrderPreviewRequest `json:"order"`
 	MessageID        string              `json:"message_id"`
@@ -329,6 +330,12 @@ func (s *TestOrderService) lookup(ctx context.Context, scope CommandScope, key s
 		return OrderExecutionResult{}, err
 	}
 	if reg == nil {
+		if closed, err := readClosedOrderRequest(ctx, tx, scope, key, expected); closed != nil || err != nil {
+			if closed != nil {
+				return *closed, err
+			}
+			return OrderExecutionResult{}, err
+		}
 		return OrderExecutionResult{}, ErrOrderRequestMissing
 	}
 	result := serviceOrderResult(*reg, key)

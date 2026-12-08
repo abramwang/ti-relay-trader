@@ -229,6 +229,7 @@
           <div id="futuresSDKCounts" class="futures-monitor-sdk">SDK本进程调用：报单 -- · 撤单 --</div>
           <details class="futures-monitor-history"><summary>连接记录</summary><ol id="futuresConnectionHistory"></ol></details>
         </div>
+        <details class="futures-command-history" open><summary>本页报撤请求</summary><div id="futuresExecutionRecords" aria-live="polite"></div></details>
         <div id="futuresQueryTabs" class="futures-query-tabs" role="tablist" aria-label="期货查询类型">
           <button type="button" data-futures-query="account.asset.query" role="tab">资金</button>
           <button type="button" data-futures-query="account.positions.query" role="tab" aria-selected="true">持仓</button>
@@ -252,7 +253,6 @@
           <div class="futures-query-table-wrap" tabindex="0" aria-label="持久报撤命令"><table id="futuresCommandTable"><thead><tr><th>登记时间（东八区）</th><th>命令</th><th>合约 / 目标委托</th><th>买卖 / 开平</th><th>价格</th><th>数量（手）</th><th>发布状态</th><th>OC 回执</th><th>关联委托状态</th><th>命令身份</th></tr></thead><tbody></tbody></table></div>
           <div class="futures-query-pager"><span id="futuresCommandCount">--</span><button id="futuresCommandPrev" type="button" title="上一页命令" aria-label="上一页命令">‹</button><span id="futuresCommandPage">--</span><button id="futuresCommandNext" type="button" title="下一页命令" aria-label="下一页命令">›</button></div>
         </div>
-        <details class="futures-command-history" open><summary>本页报撤记录</summary><div id="futuresExecutionRecords" aria-live="polite"></div></details>
       </section>
       </div>
 
@@ -1015,10 +1015,10 @@
   </script>
   <script defer src="{{.TerminalPrefix}}/assets/echarts.min.js"></script>
   <script defer src="{{.TerminalPrefix}}/assets/research-costs.js?v=20261202-1"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261208-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261208-2"></script>
   <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261208-1"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261202-1"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-monitor.js?v=20261208-1"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261207-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261208-1"></script>
 </body>
 </html>

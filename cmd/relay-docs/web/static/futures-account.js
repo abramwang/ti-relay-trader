@@ -77,6 +77,14 @@
   function localViewAvailable(a) {
     return localRows(a).length>0;
   }
+  function sortRows(rows, column, asc) {
+    rows.sort((a,b)=>{
+      if(column===-1) return (Date.parse(b.observedAt)||0)-(Date.parse(a.observedAt)||0) || text(a[0]?.raw).localeCompare(text(b[0]?.raw));
+      const x=a[column]?.raw,y=b[column]?.raw,numeric=/^-?\d+(\.\d+)?$/;
+      const delta=numeric.test(text(x)) && numeric.test(text(y))?Number(x)-Number(y):text(x).localeCompare(text(y),"zh-CN",{numeric:true});
+      return asc?delta:-delta;
+    });
+  }
   function render() {
     const a=accounts.find(a=>a.account_id===selected);
     window.RelayFuturesMonitor?.update(a,loadError);
@@ -130,7 +138,11 @@
       data.columns.push("操作");
       data.rows.forEach((row,i)=>{row.cancelTarget=observation.orders[i];row.push(cell(""));});
     }
-    data.rows.sort((a,b)=>{const x=a[sort]?.raw,y=b[sort]?.raw; const numeric=/^-?\d+(\.\d+)?$/;const delta=numeric.test(text(x)) && numeric.test(text(y))?Number(x)-Number(y):text(x).localeCompare(text(y),"zh-CN",{numeric:true});return ascending?delta:-delta;});
+    if(!factMode && ["order.list.query","fill.list.query"].includes(action)) {
+      const originals=action==="order.list.query"?observation?.orders:observation?.fills;
+      data.rows.forEach((row,i)=>{row.observedAt=originals?.[i]?.captured_at;});
+    }
+    sortRows(data.rows,sort,ascending);
     const pages=Math.max(1,Math.ceil(data.rows.length/size));page=Math.min(page,pages-1);
     const empty=loadError || a?.ledger_error?"查询读取失败，不代表空仓":factMode?(factFilter==="unresolved"?"本次查询无待核验记录":"完整查询事实：0 条记录"):displayable(q)?"完整查询：0 条记录":q && q.state==="failed"?"持仓或查询读取失败，不代表空仓":q && q.state==="collecting"?"查询尚未完整，不代表空仓":"尚无完整可展示的查询快照，不代表空仓";
     const visible=data.rows.slice(page*size,(page+1)*size);
@@ -166,7 +178,7 @@
   }
   el("futuresAccountEntry").addEventListener("click",()=>window.dispatchEvent(new CustomEvent("relay-futures-account-open")));
   picker.addEventListener("change",()=>{selected=picker.value;page=sort=0;ascending=true;queryView="local";factFilter="all";render();});
-  el("futuresQueryTabs").addEventListener("click",e=>{const b=e.target.closest("button[data-futures-query]");if(!b)return;action=b.dataset.futuresQuery;page=sort=0;ascending=true;queryView="local";factFilter="all";render();});
+  el("futuresQueryTabs").addEventListener("click",e=>{const b=e.target.closest("button[data-futures-query]");if(!b)return;action=b.dataset.futuresQuery;page=0;sort=["order.list.query","fill.list.query"].includes(action)?-1:0;ascending=true;queryView="local";factFilter="all";render();});
   el("futuresQueryView").addEventListener("click",e=>{const b=e.target.closest("button[data-query-view]");if(!b)return;queryView=b.dataset.queryView;page=sort=0;ascending=true;render();});
   el("futuresFactsFilter").addEventListener("change",()=>{factFilter=el("futuresFactsFilter").value;page=0;render();});
   el("futuresQueryTable").addEventListener("click",e=>{const b=e.target.closest("button[data-sort]");if(!b)return;const next=Number(b.dataset.sort);ascending=sort===next?!ascending:true;sort=next;render();});

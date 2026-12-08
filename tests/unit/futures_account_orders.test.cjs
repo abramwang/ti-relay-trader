@@ -6,10 +6,17 @@ const source = fs.readFileSync("cmd/relay-docs/web/static/futures-account.js", "
 const start = source.indexOf("  function orderObservation(");
 const end = source.indexOf("  function render()", start);
 function context(action) {
-  const c = vm.createContext({action, Map});
+  const c = vm.createContext({action, Map, text:v=>v==null?"--":String(v)});
   vm.runInContext(source.slice(start,end),c);
   return c;
 }
+test("new order and fill observations appear first without changing native broker times",()=>{
+  const c=context("order.list.query");
+  const old=[{raw:"aaaa"},{raw:2}], latest=[{raw:"zzzz"},{raw:3}];
+  old.observedAt="2026-12-07T10:00:00+08:00";latest.observedAt="2026-12-08T10:00:00+08:00";
+  const rows=[old,latest];c.sortRows(rows,-1,true);assert.equal(rows[0],latest);
+  c.sortRows(rows,1,true);assert.equal(rows[0],old);
+});
 test("local events display despite failed full query, without rewriting its evidence",()=>{
   const c=context("order.list.query");
   const q={state:"failed",reviewed:false,message:"order_association_pending"};

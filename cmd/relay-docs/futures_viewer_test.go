@@ -55,6 +55,7 @@ func TestFuturesViewerRoutesOnlyExplicitReadPaths(t *testing.T) {
 	}{
 		{"POST", "/futures-test/v1/futures/orders", 405},
 		{"POST", "/futures-test/v1/futures/cancels", 405},
+		{"POST", "/futures-test/v1/futures/order-command/reconcile", 405},
 		{"POST", "/futures-test/v1/accounts/fixture/asset/refresh", 405},
 		{"DELETE", "/futures-test/v1/futures/terminal", 405},
 		{"GET", "/futures-test/v1/accounts", 404},
@@ -188,6 +189,7 @@ func TestFuturesViewerWriteRejectsCrossOriginAndNonFutures(t *testing.T) {
 		{"/v1/futures/orders", "http://relay.test", "text/plain", "", 400},
 		{"/v1/futures/orders?override=true", "http://relay.test", "application/json", "", 400},
 		{"/v1/futures/cancels", "", "application/json", "cross-site", 400},
+		{"/v1/futures/order-command/reconcile", "http://evil.test", "application/json", "", 400},
 		{"/v1/orders", "http://relay.test", "application/json", "", 405},
 		{"/v1/accounts/600102001/asset/refresh", "http://relay.test", "application/json", "", 405},
 	} {
@@ -200,5 +202,34 @@ func TestFuturesViewerWriteRejectsCrossOriginAndNonFutures(t *testing.T) {
 		if w.Code != tc.status {
 			t.Fatal(tc, w.Code)
 		}
+	}
+}
+
+func TestFuturesViewerForwardsOnlyReconciliationToTestBackend(t *testing.T) {
+	var reconciles atomic.Int32
+	s, _ := viewerFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(futuresViewerHeader, futuresExecutionMode)
+		if r.Method == "GET" && r.URL.Path == "/v1/status" {
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if r.Method != "POST" || r.URL.Path != "/v1/futures/order-command/reconcile" || string(raw) != `{"idempotency_key":"original"}` {
+			t.Error("reconciliation changed into another request")
+		}
+		reconciles.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	s.cfg.Service.FuturesTestTradingEnabled = true
+	h, err := s.futuresViewerHandler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "http://relay.test/futures-test/v1/futures/order-command/reconcile", strings.NewReader(`{"idempotency_key":"original"}`))
+	r.Header.Set("Origin", "http://relay.test")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK || reconciles.Load() != 1 {
+		t.Fatal(w.Code, reconciles.Load())
 	}
 }
