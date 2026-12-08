@@ -153,7 +153,7 @@ func TestFuturesViewerPageAndProductionLinkRemainSeparate(t *testing.T) {
 	}
 }
 
-func TestFuturesViewerTitleDoesNotRenameProductionTerminal(t *testing.T) {
+func TestFuturesViewerTitleAndBrandDoNotRenameProductionTerminal(t *testing.T) {
 	s, _ := viewerFixture(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("page rendering must not contact backend")
 	}))
@@ -168,11 +168,17 @@ func TestFuturesViewerTitleDoesNotRenameProductionTerminal(t *testing.T) {
 		if w.Code != 200 || !strings.Contains(w.Body.String(), "<title>relay期货量化交易系统</title>") {
 			t.Fatalf("trading=%v: incorrect TEST terminal title", trading)
 		}
+		if !strings.Contains(w.Body.String(), "<strong>relay期货量化交易系统</strong>") || !strings.Contains(w.Body.String(), `aria-label="relay期货量化交易系统 总览"`) {
+			t.Fatalf("trading=%v: incorrect TEST terminal brand", trading)
+		}
 	}
 	w := httptest.NewRecorder()
 	s.handleTradeTerminal(w, httptest.NewRequest("GET", "/trade", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "<title>Relay Trader - 交易终端</title>") {
 		t.Fatal("production terminal title changed")
+	}
+	if !strings.Contains(w.Body.String(), "<strong>Relay Trader</strong>") || !strings.Contains(w.Body.String(), `aria-label="Relay Trader 总览"`) {
+		t.Fatal("production terminal brand changed")
 	}
 }
 
