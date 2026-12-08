@@ -193,7 +193,10 @@ func closeOrderProgress(intent SubmitIntent, report TradeReport) (int64, bool, e
 		return invalid()
 	}
 	if terminal(o.GatewayStatus) {
-		if o.LeavesQty != 0 || filled > int64(o.CumFilledQty) || (o.GatewayStatus == "filled" && o.CumFilledQty != o.OrderQty) || (o.GatewayStatus == "rejected" && o.CumFilledQty != 0) {
+		// CTP rejection may retain VolumeTotal=original quantity. It is not
+		// an executable remainder; only a matched zero-fill rejection releases it.
+		validLeaves := o.LeavesQty == 0 || o.GatewayStatus == "rejected" && o.LeavesQty == o.OrderQty
+		if !validLeaves || filled > int64(o.CumFilledQty) || (o.GatewayStatus == "filled" && o.CumFilledQty != o.OrderQty) || (o.GatewayStatus == "rejected" && o.CumFilledQty != 0) {
 			return invalid()
 		}
 		return int64(o.CumFilledQty), true, nil

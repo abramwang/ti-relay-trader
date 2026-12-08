@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"strings"
 	"time"
 
 	"ti-relay-trader/internal/timeutil"
@@ -19,8 +20,9 @@ var (
 )
 
 type OrderExecutionRequest struct {
-	IdempotencyKey string              `json:"idempotency_key"`
-	Order          OrderPreviewRequest `json:"order"`
+	IdempotencyKey           string              `json:"idempotency_key"`
+	Order                    OrderPreviewRequest `json:"order"`
+	TestInsufficientPosition bool                `json:"test_insufficient_position,omitempty"`
 }
 
 func DecodeOrderExecutionRequest(raw []byte) (OrderExecutionRequest, error) {
@@ -31,12 +33,21 @@ func DecodeOrderExecutionRequest(raw []byte) (OrderExecutionRequest, error) {
 	if _, err := parseReply(raw); err != nil {
 		return r, err
 	}
-	fields, err := shape(raw, []string{"idempotency_key", "order"}, nil)
+	fields, err := shape(raw, []string{"idempotency_key", "order"}, []string{"test_insufficient_position"})
 	if err != nil || json.Unmarshal(fields["idempotency_key"], &r.IdempotencyKey) != nil || !orderRequestKey.MatchString(r.IdempotencyKey) {
 		return r, ErrStreamIdentity
 	}
 	r.Order, err = DecodeOrderPreview(fields["order"])
 	if err != nil || !ValidFuturesSecurityID(r.Order.SecurityID) {
+		return r, ErrStreamIdentity
+	}
+	if value, ok := fields["test_insufficient_position"]; ok {
+		if string(value) != "true" && string(value) != "false" {
+			return r, ErrStreamIdentity
+		}
+		r.TestInsufficientPosition = string(value) == "true"
+	}
+	if r.TestInsufficientPosition && (r.Order.AccountID != "600102001" || !strings.HasSuffix(r.Order.SecurityID, ".DCE") || r.Order.OffsetType != "C" || r.Order.Qty < 2 || r.Order.Qty > 10) {
 		return r, ErrStreamIdentity
 	}
 	return r, nil
@@ -161,6 +172,9 @@ func (s *TestOrderService) Submit(ctx context.Context, request OrderExecutionReq
 		return OrderExecutionResult{}, err
 	}
 	if !a.SubmitEnabled || !a.authorizationActive(time.Now()) {
+		return OrderExecutionResult{}, ErrOrderExecutionOff
+	}
+	if r.TestInsufficientPosition && !s.ManualOrderPrice(r.Order.AccountID, r.Order.SecurityID) {
 		return OrderExecutionResult{}, ErrOrderExecutionOff
 	}
 	target, err := s.target(ctx, a.Source.Scope)

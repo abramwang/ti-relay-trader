@@ -95,7 +95,7 @@
     if(!row)return;
     el("futuresBrokerRejectionTitle").textContent=`最近柜台拒单 · ${error?.codeLabel||"柜台错误码 "+text(row.reject_code)}`;
     el("futuresBrokerRejectionOrder").textContent=`账户 ${row.account_id} · ${row.symbol}.${row.exchange} · ${{B:"买入",S:"卖出"}[row.trade_side]||text(row.trade_side)}${{O:"开仓",C:"平仓",CT:"平今",CY:"平昨"}[row.offset_type]||text(row.offset_type)} · ${row.order_qty} 手 × ${text(row.limit_price)} · 已拒绝`;
-    el("futuresBrokerRejectionMessage").textContent=error?.message || row.reject_message || "柜台未提供错误原文";
+    el("futuresBrokerRejectionMessage").textContent=(error?.message || row.reject_message || "柜台未提供错误原文")+(error?.nativeMessage && error.nativeMessage!==error.message ? " · "+error.nativeMessage : "");
     el("futuresBrokerRejectionSource").textContent=error?.source || "标准拒单字段";
     el("futuresBrokerRejectionIdentity").textContent=`交易日 ${text(row.trade_date)} · 回报 ${date(row.captured_at)}（东八区） · OrderRef ${text(row.native_ids?.order_ref)} · SysID ${text(row.native_ids?.order_sys_id)} · ${row.gateway_order_id}`;
   }
@@ -150,7 +150,7 @@
     const observation=orderObservation(a,q);
     const data=loadError || a && a.ledger_error?{columns:[],rows:[]}:factMode?factTableData(q,factFilter):tableData(observation);
     if(action==="order.list.query" && !factMode && data.columns.length){
-      data.columns.push("原始 StatusMsg");
+      data.columns.push("原始 StatusMsg / ErrorMsg");
       data.rows.forEach((row,i)=>{row.push({...cell(window.RelayFuturesNotices?.brokerError?.(observation.orders[i],a)?.nativeMessage),issue:true});});
       data.columns.push("操作");
       data.rows.forEach((row,i)=>{row.cancelTarget=observation.orders[i];row.push(cell(""));});

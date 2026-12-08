@@ -20,6 +20,14 @@ function fixture() {
   return {nodes,clear,...window.RelayFuturesNotices};
 }
 
+test("native ErrorID and GB18030 ErrorMsg show together without replacing standard fields",()=>{
+  const f=fixture(),o={account_id:"test",gateway_order_id:"order",counter_session_id:"s",trade_date:"20261208",reject_code:"30",reject_message:"CTP ErrorID=30"};
+  const d={...o,source:"adapter_context.native_error.ErrorMsg_hex",native_error_code:"30",encoding:"GB18030",message:"CTP:平仓量超过持仓量"};
+  const result=f.brokerError(o,{local_order_diagnostics:[d]});
+  assert.equal(result.codeLabel,"柜台错误码 30");assert.match(result.text,/CTP ErrorID=30.*ErrorMsg：CTP:平仓量超过持仓量/);
+  assert.match(result.source,/原始 ErrorMsg/);assert.equal(o.reject_message,"CTP ErrorID=30");
+});
+
 test("StatusMsg embedded code is labelled separately and cannot invent an ErrorID",()=>{
   const f=fixture(),order={account_id:"test",gateway_order_id:"order",counter_session_id:"s",trade_date:"20261208"};
   const d={...order,source:"adapter_context.ctp_raw.StatusMsg",embedded_code:"50077",encoding:"GB18030",message:"50077:已撤单报单被拒绝DCE:资金不够"};

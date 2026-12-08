@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"time"
 )
 
 var ErrCloseReservation = errors.New("futures close reservation unavailable")
@@ -15,13 +16,14 @@ var ErrCloseReservation = errors.New("futures close reservation unavailable")
 // quantity or permission to publish. Terminal facts are applied on the next
 // calculation; the original reservation/evidence is never erased or rewritten.
 type CloseReservation struct {
-	CommandID         int64           `json:"command_id"`
-	PositionCommandID int64           `json:"position_command_id"`
-	Scope             CommandScope    `json:"scope"`
-	Target            TestQueryTarget `json:"target"`
-	BaselineSHA256    string          `json:"baseline_sha256"`
-	Quantity          int64           `json:"quantity"`
-	Before            CloseCapacity   `json:"before"`
+	CommandID                int64           `json:"command_id"`
+	PositionCommandID        int64           `json:"position_command_id"`
+	Scope                    CommandScope    `json:"scope"`
+	Target                   TestQueryTarget `json:"target"`
+	BaselineSHA256           string          `json:"baseline_sha256"`
+	Quantity                 int64           `json:"quantity"`
+	Before                   CloseCapacity   `json:"before"`
+	TestInsufficientPosition bool            `json:"test_insufficient_position,omitempty"`
 }
 
 type CloseRegistration struct {
@@ -80,6 +82,10 @@ func (s *CommandStore) RegisterCFFEXClose(ctx context.Context, scope CommandScop
 }
 
 func reserveCombinedClose(ctx context.Context, tx *sql.Tx, reg CommandRegistration, target TestQueryTarget, positionID int64) (*CloseReservation, error) {
+	return reserveCombinedCloseForTest(ctx, tx, reg, target, positionID, false)
+}
+
+func reserveCombinedCloseForTest(ctx context.Context, tx *sql.Tx, reg CommandRegistration, target TestQueryTarget, positionID int64, test bool) (*CloseReservation, error) {
 	scope, o := reg.Scope, reg.Original.Orders[0]
 	if !validExchange(o.Exchange) || o.OffsetType != "C" || o.HedgeType != "speculation" {
 		return nil, ErrCloseReservation
@@ -138,10 +144,14 @@ func reserveCombinedClose(ctx context.Context, tx *sql.Tx, reg CommandRegistrati
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCloseReservation, err)
 	}
-	if _, err := calculateCombinedCloseCapacity(scope, target, reply, o.Exchange, o.Symbol, o.TradeSide, append(commands, reg), report, version.Absorbed); err != nil {
+	if test {
+		if !insufficientPositionTest(scope, o, before) || !freshPositionTestBaseline(reply.ProducedAt) {
+			return nil, ErrCloseReservation
+		}
+	} else if _, err := calculateCombinedCloseCapacity(scope, target, reply, o.Exchange, o.Symbol, o.TradeSide, append(commands, reg), report, version.Absorbed); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCloseReservation, err)
 	}
-	out := &CloseReservation{reg.CommandID, positionID, scope, target, digest, int64(o.OrderQty), before}
+	out := &CloseReservation{reg.CommandID, positionID, scope, target, digest, int64(o.OrderQty), before, test}
 	raw, _ := json.Marshal(out)
 	_, err = tx.ExecContext(ctx, `INSERT INTO futures_close_reservations(command_id,bucket_key,evidence,evidence_sha256) VALUES($1,$2,$3,$4)`, reg.CommandID, key, raw, commandDigest(raw))
 	return out, err
@@ -164,7 +174,11 @@ func readCloseReservation(ctx context.Context, tx *sql.Tx, reg CommandRegistrati
 		return nil, ErrCloseReservation
 	}
 	o := reg.Original.Orders[0]
-	if key != closeBucketKey(reg.Scope, o) || out.CommandID != reg.CommandID || out.Scope != reg.Scope || out.Target.Validate() != nil || out.Target.TradeDate != o.TradeDate || out.Quantity != int64(o.OrderQty) || out.Quantity <= 0 || out.Before.Available < out.Quantity {
+	capacityValid := out.Before.Available >= out.Quantity
+	if out.TestInsufficientPosition {
+		capacityValid = insufficientPositionTest(reg.Scope, o, out.Before)
+	}
+	if key != closeBucketKey(reg.Scope, o) || out.CommandID != reg.CommandID || out.Scope != reg.Scope || out.Target.Validate() != nil || out.Target.TradeDate != o.TradeDate || out.Quantity != int64(o.OrderQty) || out.Quantity <= 0 || !capacityValid {
 		return nil, ErrCloseReservation
 	}
 	version, err := readCloseBaseline(ctx, tx, key, out.PositionCommandID)
@@ -172,6 +186,21 @@ func readCloseReservation(ctx context.Context, tx *sql.Tx, reg CommandRegistrati
 		return nil, ErrCloseReservation
 	}
 	return &out, nil
+}
+
+// This negative test retains real capacity. Unknown execution still blocks
+// further closes; it never becomes an artificial position or fill.
+func insufficientPositionTest(scope CommandScope, o SubmitIntent, before CloseCapacity) bool {
+	return manualTestRoute(scope.Route) && scope.NativeBrokerID == "1022" && scope.UserID == "600102001" && scope.InvestorID == "600102001" &&
+		o.Exchange == "DCE" && o.OffsetType == "C" && o.HedgeType == "speculation" && oneOf(o.TradeSide, "B", "S") &&
+		o.OrderQty >= 2 && o.OrderQty <= 10 && before.Position > 0 && before.Available > 0 && before.Available < int64(o.OrderQty) &&
+		before.BrokerFrozen == 0 && before.LocalReserved == 0 && before.ClosedSinceQuery == 0 && before.Available == before.Position
+}
+
+func freshPositionTestBaseline(produced string) bool {
+	t, err := time.Parse(time.RFC3339Nano, produced)
+	age := time.Since(t)
+	return err == nil && age >= 0 && age < 2*time.Minute
 }
 
 func loadCloseBaseline(ctx context.Context, tx *sql.Tx, scope CommandScope, target TestQueryTarget, id int64) (ReplyResult, error) {
@@ -288,11 +317,28 @@ func closeResponsibilities(ctx context.Context, tx *sql.Tx, current CommandRegis
 			if c.Scope != current.Scope || c.Original.Action != "order.submit" || len(c.Original.Orders) != 1 || other.OffsetType != "C" {
 				return nil, fmt.Errorf("%w: unmanaged close intention", ErrCloseReservation)
 			}
-			if _, err := readCloseReservation(ctx, tx, c); err != nil {
+			reservation, err := readCloseReservation(ctx, tx, c)
+			if err != nil {
 				return nil, err
 			}
 			if closeBucketKey(c.Scope, other) != key {
 				return nil, ErrCloseReservation
+			}
+			if reservation.TestInsufficientPosition {
+				// A rejected atomic append is proof of no publication, not a
+				// broker terminal state. Keep the record, release only its test
+				// quantity. Any contradictory order/fill fails coverage below.
+				var unsent bool
+				targetRaw, _ := json.Marshal(reservation.Target)
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM futures_test_trade_publications
+					WHERE command_id=$1 AND action='order.submit' AND state='not_published' AND entry_id IS NULL
+					AND reason='atomic_gate_changed' AND finished_at IS NOT NULL AND target_json->'target'=$2::jsonb
+					AND target_json->'approval'->>'command_sha256'=$3)`, c.CommandID, targetRaw, commandDigest(c.Original.Raw)).Scan(&unsent); err != nil {
+					return nil, err
+				}
+				if unsent {
+					continue
+				}
 			}
 			out = append(out, c)
 		}

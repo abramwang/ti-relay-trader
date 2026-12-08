@@ -131,3 +131,6 @@ body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
 .futures-broker-rejection small { display: block; color: var(--muted); overflow-wrap: anywhere; }
 #futuresCommandTable .futures-broker-error { min-width: 180px; max-width: 360px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .futures-price-rejection { display: block; margin-top: 10px; border-top: 1px solid #60333a; padding-top: 8px; }
+.order-form .futures-position-test { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.order-form .futures-position-test[hidden] { display: none; }
+.order-form .futures-position-test input { width: 16px; height: 16px; flex: 0 0 16px; }

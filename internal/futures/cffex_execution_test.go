@@ -183,10 +183,14 @@ func seedCFFEXServicePosition(t *testing.T, s *TestOrderService, ctx context.Con
 }
 
 func seedMarketServicePosition(t *testing.T, s *TestOrderService, ctx context.Context, exchange, symbol string) *replyFixture {
+	return seedMarketServicePositionForAccount(t, s, ctx, exchange, symbol, "300052141", "2026-11-17T09:29:01+08:00", nil)
+}
+
+func seedMarketServicePositionForAccount(t *testing.T, s *TestOrderService, ctx context.Context, exchange, symbol, account, produced string, position *Position) *replyFixture {
 	t.Helper()
 	store, db := s.store, s.store.db
 	migrateFuturesTest(t, db, ctx, "000051_futures_close_reservations", "up")
-	scope := s.accounts["300052141"].Source.Scope
+	scope := s.accounts[account].Source.Scope
 	target, _ := s.target(ctx, scope)
 	original, _, raw := resultQueryFixture(t, "positions")
 	command := editBody(t, original.Original.Raw, func(m map[string]any) { m["payload"].(map[string]any)["account_id"] = scope.Route.AccountID })
@@ -197,9 +201,12 @@ func seedMarketServicePosition(t *testing.T, s *TestOrderService, ctx context.Co
 	seedPublishedReview(t, db, ctx, c, target)
 	p := newCloseCapacityFixture(t).reply.Snapshot.Positions[0]
 	p.Exchange, p.Symbol = exchange, symbol
-	p.AccountID, p.CapturedAt = scope.Route.AccountID, "2026-11-17T09:29:00+08:00"
+	p.AccountID, p.CapturedAt = scope.Route.AccountID, produced
+	if position != nil {
+		p.Futures = *position
+	}
 	raw = editBody(t, boundReply(t, raw, c), func(m map[string]any) {
-		m["routing"], m["produced_at"] = scope.Route, "2026-11-17T09:29:01+08:00"
+		m["routing"], m["produced_at"] = scope.Route, produced
 		v := m["payload"].(map[string]any)
 		v["trade_date"], v["items"] = target.TradeDate, []PositionRow{p}
 		evidence(m)["counter_session_id"], evidence(m)["connection_generation"] = target.CounterSessionID, target.ConnectionGeneration

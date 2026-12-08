@@ -8,6 +8,14 @@
   const checkedAt = new Map();
   const checkAttempts = new Map();
   let renderedSignature = "";
+  const positionTestControl=document.getElementById("futuresPositionTestControl");
+  const positionTest=document.getElementById("futuresPositionTest");
+  let positionTestKey="";
+  function positionTestAllowed(a,intent) {
+    return a?.route?.env==="test" && a.route.broker_id==="ctp_1022" && a.route.account_id==="600102001" && a.route.gateway_id==="600102001" &&
+      intent?.account_id==="600102001" && intent.security_id?.endsWith(".DCE") && intent.offset_type==="C" &&
+      a.execution?.price_source==="manual_test_limit.v1" && marketPermission(a,"DCE")?.manual_test===true;
+  }
   const publicationReasons = {prepublication_gate_closed:"发送前就绪校验未通过，未发送柜台",atomic_gate_changed:"发送时状态已变化，未发送柜台",operator_verified_no_publish_attempt:"已核对未发出，未发送柜台",unregistered_request_closed:"已核对未登记并关闭原请求 · 未发送柜台"};
   const states = {sending:"发送中", unknown:"结果未知 · 待核对", registered:"已登记 · 尚未确认发送", attempted:"发送结果未知", published:"命令已发出", not_published:"未发出", rejected:"请求被拒绝"};
   const orderStates = {accepted:"柜台已受理",working:"柜台已报",partially_filled:"部分成交",filled:"全部成交",cancelled:"已撤单",rejected:"柜台拒单"};
@@ -66,6 +74,11 @@
   }
   function sync(intent) {
     const a = account();
+    const testAllowed=positionTestAllowed(a,intent);
+    const testKey=testAllowed ? [intent.account_id,intent.security_id,intent.trade_side,intent.trade_date].join("/") : "";
+    if(positionTest && testKey!==positionTestKey)positionTest.checked=false;
+    positionTestKey=testKey;
+    if(positionTestControl)positionTestControl.hidden=!testAllowed;
     const exchange = intent?.security_id?.split(".")[1];
     const valid = intent && intent.account_id === selected && /^\d{8}$/.test(intent.trade_date) && intent.trade_date === a?.execution?.trade_date && /^[A-Z][A-Z0-9]{0,79}\.[A-Z][A-Z0-9]{0,7}$/.test(intent.security_id) && allowedIntent(a,intent,exchange) && /^\d+(?:\.\d+)?$/.test(intent.price) && /[1-9]/.test(intent.price);
     const enabled = !busy && records.length < 100 && permission(a,"submit",exchange) && valid && !unresolved(a);
@@ -154,9 +167,13 @@
     if (!sync(intent).enabled) return;
     const a=account();
     const warning=window.RelayFuturesMonitor?.closeWarning(a,intent)||"";
-    if (!window.confirm(`TEST ${a.alias || a.account_id} (${a.account_id})\n${intent.security_id} ${intent.trade_side === "B" ? "买入" : "卖出"}${intent.offset_type === "O" ? "开仓" : "平仓"} · 投机\n${intent.price} × ${intent.qty} 手\n${warning ? warning+"\n" : ""}确认发送？`)) return;
+    const test=positionTestAllowed(a,intent) && positionTest?.checked===true;
+    if (!window.confirm(`TEST ${a.alias || a.account_id} (${a.account_id})\n${intent.security_id} ${intent.trade_side === "B" ? "买入" : "卖出"}${intent.offset_type === "O" ? "开仓" : "平仓"} · 投机\n${intent.price} × ${intent.qty} 手\n${test?"持仓不足测评：超量平仓送柜台校验；若实际成交将改变测试持仓。\n":""}${warning ? warning+"\n" : ""}确认发送？`)) return;
     if (!sync(intent).enabled || a !== account()) return;
-    await send("submit", {order:{...intent}}, a);
+    const body={order:{...intent}};
+    if(test)body.test_insufficient_position=true;
+    await send("submit", body, a);
+    if(positionTest)positionTest.checked=false;
   }
   async function cancel(row) {
     if(repeatedCancel(row)) {

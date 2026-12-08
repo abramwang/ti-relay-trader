@@ -292,6 +292,14 @@ func recheckClosePublication(ctx context.Context, tx *sql.Tx, c CommandRegistrat
 	if report.Orders[o.GatewayOrderID] != nil {
 		return fmt.Errorf("%w: execution already observed before first publication", ErrCloseReservation)
 	}
+	if r.TestInsufficientPosition {
+		// Recheck actual capacity immediately before this one publication.
+		before, err := calculateCombinedCloseCapacity(c.Scope, target, reply, o.Exchange, o.Symbol, o.TradeSide, commands[:len(commands)-1], report, head.Absorbed)
+		if err != nil || before != r.Before || !insufficientPositionTest(c.Scope, o, before) || !freshPositionTestBaseline(reply.ProducedAt) {
+			return ErrCloseReservation
+		}
+		return nil
+	}
 	_, err = calculateCombinedCloseCapacity(c.Scope, target, reply, o.Exchange, o.Symbol, o.TradeSide, commands, report, head.Absorbed)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrCloseReservation, err)

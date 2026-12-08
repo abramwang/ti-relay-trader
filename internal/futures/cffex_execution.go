@@ -96,7 +96,7 @@ func (s *TestOrderService) registerOrder(ctx context.Context, scope CommandScope
 			if err != nil {
 				return ErrCloseReservation
 			}
-			_, err = reserveCombinedClose(ctx, tx, c, target, positionID)
+			_, err = reserveCombinedCloseForTest(ctx, tx, c, target, positionID, r.TestInsufficientPosition)
 			return err
 		}
 	}

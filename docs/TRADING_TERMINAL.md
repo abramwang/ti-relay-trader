@@ -219,6 +219,35 @@ python tests/integration/futures_bars_live_smoke.py \
 
 生产仅在既有线上基线更新四份网页资源，API PID2235895；独立TEST后端PID2235809，生产worker1568649/TEST收件1680756不变。无迁移、环境切换或权限变更；已打开页面需刷新加载新资源，不清原请求记录。
 
+### 柜台持仓不足回报
+
+2026-12-08完成真实飞泰TEST测试。先通过已登记持仓查询确认M2701.DCE无仓，再买开1手；成交后完整查询确认多头1手、冻结0，最后卖平4手。两笔柜台报单均经既有终端登记/发送/持续收件链路，不使用临时直连或伪造回报。
+
+本轮接线：
+
+- 下单区新增逐笔勾选的“持仓不足测评 · 飞泰 TEST”，仅固定TEST账户600102001、DCE普通平仓和已启用人工限价策略可用。HTTP请求可选`test_insufficient_position=true`；不进入OC wire。默认关闭，切换合约/方向/开平后取消，发送一次后取消，确认框明确测试及实际成交风险。
+- 仍要求本会话完整持仓、两分钟内采样、有仓且可平量小于测试手数、无相关冻结/本地占量，手数2..10。数据库保存真实可平量及测评标记，不把1手补成4手；发送前复核，未知执行仍占量，不自动重报。未勾选及其他路由保持原校验。
+- 仅测评记录在原子发送明确`not_published/atomic_gate_changed`、无entry、目标及命令摘要一致时不继续占量；原记录保留，有矛盾订单/成交仍拒绝。未发布、accepted、rejected三种状态不混淆。
+- 展示层新增`adapter_context.native_error.ErrorMsg_hex`解码：保留81字节原文/摘要来源、ErrorID及GB18030文本，检查NUL尾部、编码往返和代码一致性。标准`reject_message`不改写，与中文原文分列。真实零成交拒单可保留原始`leaves_qty=order_qty`，不当作仍有工作单或伪造为0；矛盾成交仍阻断。
+
+真实结果（Asia/Shanghai）：
+
+| 项目 | 结果 |
+| --- | --- |
+| 开仓 | 命令43，14:43:04，M2701买开1手3161，OrderRef000000010051 / SysID23611，filled / 1手 |
+| 持仓证据 | 命令44及46完整成功，14:43:24及14:45:39均为多头1手、冻结0 |
+| 首次平仓意图 | 命令45，发送瞬间心跳变化，原子拒绝，not_published、entry=null；没有柜台调用，不计拒单验收 |
+| 实际超量平仓 | 核对未发布并显式衔接新持仓基线后，命令47，14:45:59，卖平4手3158，OrderRef000000010052 / SDK29，rejected / 成交0 |
+| 柜台错误 | 独立ErrorID=30；标准文本`CTP ErrorID=30`；原始ErrorMsg=`CTP:平仓量超过持仓量`，不是StatusMsg内嵌码 |
+| 原文核对 | 两笔实际报单及全部关联输出Redis/PG字节与SHA一致；47的cmd entry1796712359034-0、reply1796712359368-0、event1796712359728-0均保留 |
+
+本轮真实新增1手M2701多头保留，无自动平仓、撤单、结算确认、OC重启或生产权限变动。3笔新持仓查询、2笔实际报单和1笔未发布意图分别计数，不将用户同时操作算成本轮动作。首次浏览器合约选择同时匹配M/JM，发送前失败，记录保留，未重复开仓。
+
+未跟踪证据目录：`outputs/recovery/insufficient-position-20261208-live/`。`live-open/`、`live-close/`保留真实请求、回报及发送前图；`transport-43/`、`transport-47/`保留原body及核对结果；`close-45-not-published/`保留未发事实。
+可提交截图：`final-screenshots/01-terminal-insufficient-position.png`（下单区、拒单提示、委托同屏）、`02-broker-error-30.png`、`03-orders.png`、`04-close-form.png`。最终截图过程全部只读，未再次报单；证据未自动上传券商平台。
+
+101项期货JS、相关Go/vet、隔离PG/race平仓/终端回归通过；`tests/integration/futures_broker_rejection_smoke.py --position-error`以全API拦截验证五尺寸、原始中文、注入转义和折叠清除。真实公网也验证五尺寸、刷新保留及清除，零截图写请求。只更新既有生产网页基线和独立TEST后端，无迁移；生产worker、TEST收件器、OC会话与权限保持。该测评选项不代表生产可跳过可平量风控。
+
 ### 柜台资金不足回报
 
 2026-12-08新增真实柜台拒单显示：委托表分列标准`reject_code`、`reject_message`和原始`StatusMsg`；本页请求、持久报撤命令及可折叠拒单提示同步显示。提示清除只改变本页展示，记录仍在，刷新可重读；不会自动重发委托。

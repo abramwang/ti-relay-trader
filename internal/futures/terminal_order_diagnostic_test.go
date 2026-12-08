@@ -59,3 +59,40 @@ func TestTerminalStatusMessageInvalidBytesRemainUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminalNativePositionErrorPreservesOriginal(t *testing.T) {
+	const prefix = "4354503ac6bdb2d6c1bfb3acb9fdb3d6b2d6c1bf"
+	raw := prefix + strings.Repeat("00", 81-len(prefix)/2)
+	e := diagnosticEvent(t, "unused")
+	code, message := "30", "CTP ErrorID=30"
+	e.Order.RejectCode, e.Order.RejectMessage = &code, &message
+	makeRaw := func(id any, field string) []byte {
+		b, _ := json.Marshal(map[string]any{"adapter_context": map[string]any{"native_error": map[string]any{"ErrorID": id, "ErrorMsg_hex": field}}})
+		return b
+	}
+	e.Raw = makeRaw(30, raw)
+	d := terminalOrderDiagnostic(e, "123-0")
+	if d == nil || d.Message == nil || *d.Message != "CTP:平仓量超过持仓量" || d.NativeErrorCode == nil || *d.NativeErrorCode != "30" || d.RawHex != raw || d.Source != "adapter_context.native_error.ErrorMsg_hex" || d.EmbeddedCode != nil {
+		t.Fatal(d)
+	}
+	if *e.Order.RejectMessage != "CTP ErrorID=30" {
+		t.Fatal("standard field rewritten")
+	}
+	for _, bad := range []string{prefix, raw[:len(raw)-2], strings.Repeat("31", 81), raw[:len(raw)-2] + "31", "nothex"} {
+		e.Raw = makeRaw(30, bad)
+		d = terminalOrderDiagnostic(e, "123-0")
+		if d == nil || d.Message != nil || d.DecodeError == "" || d.RawHex != bad {
+			t.Fatal(d)
+		}
+	}
+	e.Raw = makeRaw(31, raw)
+	d = terminalOrderDiagnostic(e, "123-0")
+	if d.Message != nil || d.DecodeError != "native_error_code_mismatch" {
+		t.Fatal(d)
+	}
+	e.Raw = makeRaw(nil, raw)
+	d = terminalOrderDiagnostic(e, "123-0")
+	if d.Message == nil || d.NativeErrorCode != nil {
+		t.Fatal("unknown ID invented", d)
+	}
+}

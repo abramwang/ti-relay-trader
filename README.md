@@ -10,11 +10,11 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 | 工作目录 | `/home/ti-relay-trader` |
 | 对外服务 | `http://relay-trader.quantstage.com`，端口 `9092` |
 | 业务时区 | `Asia/Shanghai`，所有交易日、任务和业务时间按东八区解释 |
-| 当前环境 | `2026-12-08 14:31 Asia/Shanghai` 保持生产，`.runtime/active-config.yaml -> config/relay.prod.yaml`；网页/API仅在既有线上基线补期货显示，PID2266345，未部署最新账户基线代码或生产迁移。生产worker仍PID1568649；独立TEST后端已更新为PID2266286，收件器仍PID1680756，无迁移 |
-| 安全状态 | 生产6830/5768允许交易；388仅查询采集（enabled=true/trading_enabled=false），12月8日不交易；387/1389/4077继续停用。6配置/3启用/2允许交易不变。本轮仅一笔飞泰TEST买开10手5192，被柜台拒绝/成交0；无补报、平仓、权限变化、OC重启或结算确认 |
+| 当前环境 | `2026-12-08 14:53 Asia/Shanghai` 保持生产，`.runtime/active-config.yaml -> config/relay.prod.yaml`；网页/API仅在既有线上基线补期货显示，PID2287836，未部署最新账户基线代码或生产迁移。生产worker仍PID1568649；独立TEST后端PID2287779，收件器仍PID1680756，无迁移 |
+| 安全状态 | 生产6830/5768允许交易；388仅查询采集（enabled=true/trading_enabled=false），12月8日不交易；387/1389/4077继续停用。6配置/3启用/2允许交易不变。本轮M2701 TEST买开1手成交、卖平4手被柜台ErrorID30拒绝，新增多头1手保留；另一次平仓意图明确未发布。无自动补单/平仓、OC重启或结算确认 |
 | 当前阶段 | P0-P4 完成，P5-P8/P10 持续生产化；N13 绩效重建保留未完成项；CTP TEST临时终端已完成真实报撤及回报持久收件，期货生产交易与完整业务快照仍未上线 |
 | 最近确认 | `2026-12-07` 盘前、盘后采集/结算、每日绩效及权威复算任务记录均succeeded，但权威复算报告三户绩效仍blocked，不能当净值发布成功。本轮不补跑或修改这些数据；388继续参与查询采集，不当作空仓 |
-| 更新时间 | `2026-12-08 14:31 Asia/Shanghai`接续；柜台资金不足原始StatusMsg已展示，内嵌码50077与独立ErrorID区分，标准错误字段不补造。支持折叠/清除、刷新保留，真实桌面/手机截图已保存；TEST收件running/ready、DCE报撤仍开放 |
+| 更新时间 | `2026-12-08 14:53 Asia/Shanghai`接续；持仓不足测评已实测，独立ErrorID30与原始ErrorMsg“CTP:平仓量超过持仓量”同时展示，不改标准字段。逐笔TEST测评勾选默认关闭，普通/生产可平量保护不变。五尺寸截图已保存；TEST收件running/ready、DCE报撤仍开放 |
 
 `2026-11-19 09:08` 运维CTP显示已修复并部署到TEST API：观察清单改为用户指定的新gateway `300052141` 和实读epoch，旧gateway仅保留历史查询入口，旧receiver/cursor及审计不迁移。兼容OC `historical_state_missing_read_only` 的只读心跳，仍拒绝携带报撤ready的矛盾报文；常驻execution按当前心跳和查询在线计数显示，历史缺失诊断不隐藏。Go futures/API及5项前端回归通过，桌面/移动浏览器检查通过；无OC重启、结算确认、业务查询、报撤或Redis写入。
 
@@ -31,6 +31,8 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 5. 需要追溯旧决策时再阅读 [README 完整历史归档](/home/ti-relay-trader/docs/README_HISTORY_20260826.md:1)。
 
 ## 当前工作
+
+- **12-08 14:53 持仓不足柜台测评完成**：M2701买开1手实际成交，查得1手后卖平4手，柜台返回ErrorID30和原始中文“CTP:平仓量超过持仓量”，成交0。新增逐笔Feitai TEST测评勾选及ErrorMsg原字节解码展示；生产校验/权限不变，新增1手保留。101项期货JS、Go/vet、隔离PG/race及合成/真实五尺寸通过。见[规则、原始证据和截图](docs/TRADING_TERMINAL.md#柜台持仓不足回报)。
 
 - **12-08 14:31 柜台资金不足提示已上线并实测**：命令37/A2701买开10手5192真实拒单、成交0；展示`50077:已撤单报单被拒绝DCE:资金不够`，保留标准错误字段null，50077明确为StatusMsg内嵌码。命令及两条回报Redis-PG原文一致，104项JS、相关Go/vet、隔离PG/race及五尺寸/公网桌面手机通过。只更新网页及TEST后端，无迁移或OC变化；见[字段口径、截图与验证](docs/TRADING_TERMINAL.md#柜台资金不足回报)。
 

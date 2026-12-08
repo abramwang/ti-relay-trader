@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .FuturesOnly}}Relay Futures - TEST{{if not .FuturesTrading}} 只读{{end}}{{else}}Relay Trader - 交易终端{{end}}</title>
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261202-1">
-  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261208-7">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261208-8">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
 <body data-terminal-prefix="{{.TerminalPrefix}}" data-futures-test-trading="{{.FuturesTrading}}">
@@ -153,6 +153,7 @@
             </select>
           </label>
           <label class="futures-only"><span>开平</span><select id="futuresOffset"><option value="O">开仓</option><option value="C">平仓</option><option value="CT">平今</option><option value="CY">平昨</option></select></label>
+          <label id="futuresPositionTestControl" class="futures-position-test" hidden><input type="checkbox" id="futuresPositionTest"><span>持仓不足测评 · 飞泰 TEST</span></label>
           <label>
             <span>报价类型</span>
             <select id="priceTypeInput">
@@ -1035,11 +1036,11 @@
   </script>
   <script defer src="{{.TerminalPrefix}}/assets/echarts.min.js"></script>
   <script defer src="{{.TerminalPrefix}}/assets/research-costs.js?v=20261202-1"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-notices.js?v=20261208-2"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261208-6"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-notices.js?v=20261208-3"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261208-7"></script>
   <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261208-3"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261208-2"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-monitor.js?v=20261208-3"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261208-4"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261208-5"></script>
 </body>
 </html>

@@ -13,7 +13,7 @@ import (
 )
 
 func orderServiceRequest() OrderExecutionRequest {
-	return OrderExecutionRequest{"test-request-1", OrderPreviewRequest{"300052141", "RB2701.SHFE", "20261117", "B", "O", "speculation", 1, "3000.000"}}
+	return OrderExecutionRequest{IdempotencyKey: "test-request-1", Order: OrderPreviewRequest{"300052141", "RB2701.SHFE", "20261117", "B", "O", "speculation", 1, "3000.000"}}
 }
 
 func TestOrderExecutionRequestBoundary(t *testing.T) {

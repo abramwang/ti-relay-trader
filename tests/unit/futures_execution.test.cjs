@@ -12,14 +12,14 @@ class Element {
   addEventListener(k,f) { this.events[k]=f; }
 }
 function fixture(overrides={}) {
-  const panel=new Element(), calls=[], storage=new Map(), intervals=[];
+  const panel=new Element(), calls=[], storage=new Map(), intervals=[], positionTest=new Element(), positionTestControl=new Element();
   let now=Date.now();
   class Clock extends Date {
     constructor(...args){super(...(args.length?args:[now]));}
     static now(){return now;}
   }
   const window={crypto:webcrypto,confirm:()=>true,dispatchEvent(){},setInterval(fn){intervals.push(fn);}};
-  const ctx={document:{getElementById:()=>panel,createElement:()=>new Element()},window,
+  const ctx={document:{getElementById:id=>id==="futuresPositionTest"?positionTest:id==="futuresPositionTestControl"?positionTestControl:panel,createElement:()=>new Element()},window,
     sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
     CustomEvent:class {},URLSearchParams,AbortSignal,Uint8Array,Date:Clock,
     fetch:async(url,opts)=>{calls.push([url,opts]);return response(url,opts);},...overrides};
@@ -30,8 +30,26 @@ function fixture(overrides={}) {
   const intent={account_id:a.account_id,security_id:"RB2701.SHFE",trade_date:"20261119",trade_side:"B",offset_type:"O",hedge_type:"speculation",qty:1,price:"3000.000"};
   const engine=ctx.window.RelayFuturesExecution;
   engine.update([a],a.account_id,false);
-  return {engine,a,intent,calls,panel,storage,ctx,intervals,advance:ms=>{now+=ms;}};
+  return {engine,a,intent,calls,panel,storage,ctx,intervals,positionTest,positionTestControl,advance:ms=>{now+=ms;}};
 }
+
+test("insufficient-position test is explicit per close and confined to Feitai TEST",async()=>{
+  const p=fixture();
+  Object.assign(p.a,{account_id:"600102001",route:{env:"test",broker_id:"ctp_1022",account_id:"600102001",gateway_id:"600102001"}});
+  Object.assign(p.a.execution,{price_source:"manual_test_limit.v1",markets:[{exchange:"DCE",manual_test:true,max_order_qty:10,close_model:"combined",submit_enabled:true,valid_until:p.a.execution.valid_until}]});
+  Object.assign(p.intent,{account_id:p.a.account_id,security_id:"M2701.DCE",offset_type:"C",trade_side:"S",qty:4});
+  p.engine.update([p.a],p.a.account_id,false);p.engine.sync(p.intent);
+  assert.equal(p.positionTestControl.hidden,false);assert.notEqual(p.positionTest.checked,true);
+  p.positionTest.checked=true;p.engine.sync(p.intent);assert.equal(p.positionTest.checked,true);
+  let confirmation="";p.ctx.window.confirm=text=>{confirmation=text;return true;};
+  await p.engine.submit(p.intent);
+  assert.match(confirmation,/持仓不足测评.*超量平仓/);
+  assert.equal(record(p).body.test_insufficient_position,true);assert.equal(record(p).body.order.qty,4);
+  assert.equal(p.positionTest.checked,false);assert.equal(p.calls.length,1);
+  p.positionTest.checked=true;p.engine.sync({...p.intent,offset_type:"O"});
+  assert.equal(p.positionTestControl.hidden,true);assert.equal(p.positionTest.checked,false);
+  p.a.route.env="prod";p.engine.sync(p.intent);assert.equal(p.positionTestControl.hidden,true);
+});
 function response(url,opts) {
   const body=JSON.parse(opts.body);
   return {ok:true,status:202,headers:{get:()=>"application/json"},json:async()=>({ok:true,data:{...body,

@@ -12,6 +12,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--position-error", action="store_true", help="Synthetic ErrorID=30 / ErrorMsg display; no broker calls")
     args = parser.parse_args()
     base, origin = args.base_url.rstrip("/"), urlparse(args.base_url)
     out = Path(args.output)
@@ -30,6 +31,12 @@ def main():
                 "native_ids": {"order_ref": "000000000001"}, "captured_at": "2026-12-08T06:00:00Z",
                 "reject_code": "31", "reject_message": "CTP:资金不足，约缺少资金[20.00] <img src=x onerror=alert(1)>"}
             diagnostics = []
+            if args.position_error:
+                order.update(trade_side="S",offset_type="C",order_qty=4,reject_code="30",reject_message="CTP ErrorID=30")
+                order["counter_session_id"]="synthetic-only"
+                diagnostics.append({"account_id":order["account_id"],"gateway_order_id":order["gateway_order_id"],"trade_date":order["trade_date"],
+                    "counter_session_id":"synthetic-only","source":"adapter_context.native_error.ErrorMsg_hex","native_error_code":"30","encoding":"GB18030",
+                    "message":"CTP:平仓量超过持仓量 <img src=x onerror=alert(1)>"})
 
             def intercept(route):
                 req, url = route.request, urlparse(route.request.url)
@@ -68,13 +75,16 @@ def main():
             page.locator("#symbolInput").fill("A2701")
             page.locator("#symbolSuggest button").filter(has_text="A2701.DCE").click()
             page.locator("#priceInput").fill("5190")
-            page.locator("#qtyInput").fill("10")
+            page.locator("#qtyInput").fill(str(order["order_qty"]))
             page.locator('[data-futures-query="order.list.query"]').click()
             notice = page.locator("#futuresBrokerRejection")
             notice.wait_for(state="visible")
-            assert "错误码 31" in notice.inner_text()
+            assert "错误码 "+order["reject_code"] in notice.inner_text()
             assert order["reject_message"] in notice.inner_text()
-            assert "10 手 × 5190" in notice.inner_text()
+            assert str(order["order_qty"])+" 手 × 5190" in notice.inner_text()
+            if args.position_error:
+                assert diagnostics[0]["message"] in notice.inner_text()
+                assert page.locator("#futuresPositionTestControl").is_hidden()  # Foreign synthetic route cannot opt in.
             assert notice.locator("img").count() == 0
             table = page.locator("#futuresQueryTable")
             assert "柜台错误码" in table.inner_text() and order["reject_message"] in table.inner_text()
@@ -92,6 +102,7 @@ def main():
             order["gateway_order_id"] = "synthetic-rejected-order-2"
             order["counter_session_id"] = "synthetic-only"
             order["reject_code"] = order["reject_message"] = None
+            diagnostics.clear()
             diagnostics.append({"account_id":order["account_id"], "gateway_order_id":order["gateway_order_id"], "trade_date":order["trade_date"],
                 "counter_session_id":"synthetic-only", "source":"adapter_context.ctp_raw.StatusMsg", "embedded_code":"50077", "encoding":"GB18030",
                 "message":"50077:已撤单报单被拒绝DCE:资金不够"})
