@@ -7600,6 +7600,9 @@
       state.futuresRejectedPriceSignature = "";
       if (result) { result.hidden = true; result.textContent = ""; }
     }
+    const title = byID("futuresPriceNoticeTitle");
+    if (title) title.textContent = state.futuresRejectedPriceSignature ? "报单失败 · 价位不符" : "价格不符合最小变动价位";
+    window.RelayFuturesNotices?.update("futuresPriceNotice", JSON.stringify(violation), Boolean(violation));
     return violation;
   }
 
@@ -7607,6 +7610,9 @@
     const violation = syncFuturesPriceValidation();
     if (!violation) return false;
     state.futuresRejectedPriceSignature = JSON.stringify(violation);
+    const title = byID("futuresPriceNoticeTitle");
+    if (title) title.textContent = "报单失败 · 价位不符";
+    window.RelayFuturesNotices?.update("futuresPriceNotice", JSON.stringify(violation), true, true);
     const {intent} = violation, result = byID("futuresPriceRejection");
     if (result) {
       result.hidden = false;

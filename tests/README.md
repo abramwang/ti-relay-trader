@@ -72,6 +72,10 @@ node --test tests/unit/futures*.test.cjs
 
 浏览器需要已有页面服务，拦截所有API且禁止写请求：在1440/390像素输入5195.5、tick=1，点击报单后检查中文价位错误/失败、原值保留、绕过HTML仍不发送及改正不自动下单。使用虚构账户且输出标记synthetic；真实合约/柜台界面取证需独立负向验收，不向真实Stream发送测试夹具。
 
+## 期货提示显示偏好
+
+`futures_notices.test.cjs`覆盖折叠/清除在同签名轮询下保持、重新提交错误意图强制提示、账户/交易日及新证据变化恢复；不访问API或存储业务记录。上面price_tick、close_repetition、cancel_repetition三个浏览器脚本均增加折叠/清除操作：错误价仍拒绝，重复撤单仍拦截，平仓及阈值计数不清零，普通轮询不反复展开。所有API被拦截，只有合成报撤响应；输出不是实际柜台测试。`futures_viewer_test.go`另检查新增提示资源可从隔离入口读取，避免页面加载404。
+
 ## 期货存储故障心跳
 
 11-24原文接续：`ctp_blocked_heartbeat_review_20261124.json`原样保存用户附件，SHA256=`fe973c0030366fe9725d555f529487eb1dda594a5505070f8d4c7242ecfb24f2`。JSON/SQLite两组各3条`published_blocked_heartbeats[].body`，均1515字节；另有2条启动观察。全部是OC测试替身输出，真实SDK/Redis均false，禁止向业务账户流投递。

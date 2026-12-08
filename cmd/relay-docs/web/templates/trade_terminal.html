@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .FuturesOnly}}Relay Futures - TEST{{if not .FuturesTrading}} 只读{{end}}{{else}}Relay Trader - 交易终端{{end}}</title>
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261202-1">
-  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261208-5">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261208-6">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
 <body data-terminal-prefix="{{.TerminalPrefix}}" data-futures-test-trading="{{.FuturesTrading}}">
@@ -171,8 +171,13 @@
               <input id="qtyInput" type="number" step="100" min="100" value="100">
             </label>
           </div>
-          <div id="futuresPriceError" class="futures-only futures-monitor-alert" role="alert" hidden></div>
-          <output id="futuresPriceRejection" class="futures-only futures-monitor-alert futures-price-rejection" role="alert" hidden></output>
+          <details id="futuresPriceNotice" class="futures-only futures-notice futures-monitor-alert" open hidden>
+            <summary><span id="futuresPriceNoticeTitle" role="alert">价格校验提示</span><button type="button" data-futures-notice-clear title="清除当前提示，不改变价格校验" aria-label="清除价格提示">×</button></summary>
+            <div class="futures-notice-body">
+              <div id="futuresPriceError" hidden></div>
+              <output id="futuresPriceRejection" class="futures-price-rejection" hidden></output>
+            </div>
+          </details>
           <div id="futuresCloseRepeatHint" class="futures-only futures-monitor-alert" role="status" hidden></div>
           <div class="trade-hints">
             <span>最大可买 <strong id="maxBuy">--</strong></span>
@@ -220,19 +225,22 @@
             <div><span>撤单笔数 · Relay已发</span><strong id="futuresCancelCount">--</strong><label>提示阈值<input id="futuresCancelThreshold" type="number" min="1" max="10000000" step="1" value="50" aria-label="撤单提示阈值"></label></div>
             <div class="futures-monitor-context"><span id="futuresActivityDay">统计交易日 --</span><span id="futuresActivityStatus">统计尚未读取</span><span id="futuresThresholdStatus">本浏览器提示阈值</span></div>
           </div>
-          <div id="futuresActivityAlert" class="futures-monitor-alert" role="alert" hidden></div>
+          <details id="futuresActivityAlert" class="futures-notice futures-monitor-alert" open hidden>
+            <summary><span role="alert">报撤笔数超过阈值</span><button type="button" data-futures-notice-clear title="清除当前提示，不清除统计" aria-label="清除阈值提示">×</button></summary>
+            <div id="futuresActivityMessage" class="futures-notice-body"></div>
+          </details>
           <div id="futuresCloseRepeatStatus" class="futures-monitor-context">重复平仓统计尚未读取</div>
-          <section id="futuresCloseRepeatAlert" class="futures-close-repetition" hidden>
-            <strong id="futuresCloseRepeatSummary" role="alert"></strong>
+          <details id="futuresCloseRepeatAlert" class="futures-close-repetition futures-notice" open hidden>
+            <summary><strong id="futuresCloseRepeatSummary" role="alert"></strong><button type="button" data-futures-notice-clear title="清除当前提示，不清除委托与统计" aria-label="清除重复平仓提示">×</button></summary>
             <div class="futures-close-repetition-scope">按统计交易日、账户、合约、方向、开平、投保、数量和价格匹配；仅统计 Relay 已确认发布，不代表 SDK 调用或成交。</div>
             <div class="futures-close-repetition-table"><table aria-label="重复平仓委托"><thead><tr><th>命令</th><th>合约</th><th>方向</th><th>手数</th><th>价格</th><th>柜台状态</th></tr></thead><tbody id="futuresCloseRepeatRows"></tbody></table></div>
-          </section>
+          </details>
           <div id="futuresCancelRepeatStatus" class="futures-monitor-context">重复撤单统计尚未读取</div>
-          <section id="futuresCancelRepeatAlert" class="futures-close-repetition" hidden>
-            <strong id="futuresCancelRepeatSummary" role="alert"></strong>
+          <details id="futuresCancelRepeatAlert" class="futures-close-repetition futures-notice" open hidden>
+            <summary><strong id="futuresCancelRepeatSummary" role="alert"></strong><button type="button" data-futures-notice-clear title="清除当前提示，不清除撤单与拦截统计" aria-label="清除重复撤单提示">×</button></summary>
             <div class="futures-close-repetition-scope">相同账户、交易日、合约、方向、开平、投保、原委托数量和价格；已发撤单与本页拦截分开统计。</div>
             <div class="futures-close-repetition-table"><table class="futures-cancel-repetition-table" aria-label="重复撤单委托"><thead><tr><th>原委托</th><th>合约</th><th>方向</th><th>原手数</th><th>原价格</th><th>已发撤单</th><th>本页拦截</th><th>柜台状态</th></tr></thead><tbody id="futuresCancelRepeatRows"></tbody></table></div>
-          </section>
+          </details>
           <div class="futures-monitor-connection"><strong id="futuresMonitorConnection" role="status">连接状态未知</strong><strong id="futuresCaptureStatus" role="status">回报收件状态未知</strong><span id="futuresMonitorSession">会话 -- · 代次 --</span></div>
           <div id="futuresSDKCounts" class="futures-monitor-sdk">SDK本进程调用：报单 -- · 撤单 --</div>
           <details class="futures-monitor-history"><summary>连接记录</summary><ol id="futuresConnectionHistory"></ol></details>
@@ -1023,10 +1031,11 @@
   </script>
   <script defer src="{{.TerminalPrefix}}/assets/echarts.min.js"></script>
   <script defer src="{{.TerminalPrefix}}/assets/research-costs.js?v=20261202-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-notices.js?v=20261208-1"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261208-4"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261208-2"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261208-3"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261202-1"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-monitor.js?v=20261208-2"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-monitor.js?v=20261208-3"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261208-2"></script>
 </body>
 </html>

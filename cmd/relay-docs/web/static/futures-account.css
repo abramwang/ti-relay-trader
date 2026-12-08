@@ -118,3 +118,12 @@ body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
 .futures-price-rejection { white-space: pre-wrap; overflow-wrap: anywhere; }
 #futuresPriceError[hidden], #futuresPriceRejection[hidden] { display: none !important; }
 .market-futures #priceInput[aria-invalid="true"] { border-color: #e5484d; }
+.market-futures .order-form .futures-notice { display: block; }
+.futures-notice[hidden] { display: none !important; }
+.futures-notice > summary { position: relative; cursor: pointer; padding-right: 32px; min-height: 28px; line-height: 1.5; color: #ff9b9e; overflow-wrap: anywhere; }
+.futures-notice > summary strong { font-weight: 500; }
+.futures-notice > summary button { position: absolute; right: 0; top: 0; width: 28px; height: 28px; padding: 0; border: 0; background: transparent; color: #ffb5b7; font-size: 20px; line-height: 1; cursor: pointer; }
+.futures-notice > summary button:hover { background: #60333a; }
+.futures-notice > summary button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.futures-notice-body { margin-top: 6px; }
+.futures-price-rejection { display: block; margin-top: 10px; border-top: 1px solid #60333a; padding-top: 8px; }

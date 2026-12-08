@@ -115,7 +115,24 @@ def main():
             page.locator("#futuresCloseRepeatAlert").scroll_into_view_if_needed()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2")
             page.screenshot(path=str(out / f"duplicate-close-{width}.png"), full_page=True)
-            results.append({"viewport": [width, height], "simulated_closes": 2, "duplicates": 1, "survives_reload": True})
+            notice=page.locator("#futuresCloseRepeatAlert")
+            notice.locator("summary strong").click()
+            page.wait_for_timeout(2500)
+            assert not notice.evaluate("n=>n.open") and page.locator("#futuresCloseRepeatRows").is_hidden()
+            notice.locator("[data-futures-notice-clear]").click()
+            page.wait_for_timeout(2500)
+            assert notice.is_hidden() and "重复平仓 1 笔" in page.locator("#futuresCloseRepeatStatus").inner_text()
+            page.locator("#futuresSubmitThreshold").fill("1")
+            page.locator("#futuresSubmitThreshold").press("Tab")
+            alert=page.locator("#futuresActivityAlert")
+            alert.wait_for(state="visible")
+            assert "报单笔数 2" in page.locator("#futuresActivityMessage").inner_text()
+            alert.locator("[data-futures-notice-clear]").click()
+            page.wait_for_timeout(2500)
+            assert alert.is_hidden() and page.locator("#futuresSubmitCount").inner_text()=="2"
+            assert len(writes)==2
+            results.append({"viewport": [width, height], "simulated_closes": 2, "duplicates": 1, "survives_reload": True,
+                "clear_preserves_statistics": True,"collapse_and_clear_survive_poll":True})
             page.close()
         browser.close()
     assert not errors, errors

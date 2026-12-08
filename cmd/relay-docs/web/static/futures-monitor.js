@@ -192,6 +192,8 @@
     for(const g of groups)for(const c of g.cancels)rows.set(c.gateway_order_id,{...g,gateway_order_id:c.gateway_order_id});
     for(const b of blocks)rows.set(b.row.gateway_order_id,b.row);
     section.hidden=!rows.size;
+    root.RelayFuturesNotices?.update("futuresCancelRepeatAlert",JSON.stringify([key,active?.activity?.trade_date,
+      view.groups.flatMap(g=>g.cancels.map(c=>c.command_id)).sort((a,b)=>a-b),blocks.map(b=>[b.row.gateway_order_id,b.count]),blockError]),Boolean(rows.size));
     setText("futuresCancelRepeatSummary",`重复撤单提醒 · ${blocked?`已拦截 ${blocked} 次，未发送柜台`:`同条件已发布 ${view.repeated} 笔重复撤单`}${blockError?" · 本页计数保存异常":""}`);
     const states={accepted:"已受理",working:"已报",partially_filled:"部分成交",filled:"全部成交",cancelled:"已撤",rejected:"拒单"};
     const values=[...rows.values()].map(row=>{
@@ -215,6 +217,8 @@
     setText("futuresCloseRepeatStatus",!view.available?"重复平仓统计不可用，不代表零笔":`重复平仓 ${view.repeated} 笔 · ${groups.length} 组相同指令`);
     const section=el("futuresCloseRepeatAlert");
     section.hidden=!groups.length;
+    root.RelayFuturesNotices?.update("futuresCloseRepeatAlert",JSON.stringify([key,active?.activity?.trade_date,
+      groups.flatMap(g=>g.orders.map(o=>o.command_id)).sort((a,b)=>a-b)]),Boolean(groups.length));
     setText("futuresCloseRepeatSummary",`重复平仓提醒：${groups.reduce((n,g)=>n+g.orders.length,0)} 笔相同条件平仓报单，其中 ${view.repeated} 笔重复（不含每组首笔）`);
     const states={accepted:"已受理",working:"已报",partially_filled:"部分成交",filled:"全部成交",cancelled:"已撤",rejected:"拒单"};
     const rows=groups.flatMap(g=>g.orders.map(o=>{
@@ -239,7 +243,8 @@
     setText("futuresActivityStatus",stats.status);
     setText("futuresThresholdStatus",saveError?"阈值仅本页生效 · 浏览器存储不可用":"本浏览器提示阈值 · 不自动拦单");
     el("futuresActivityAlert").hidden=!stats.warnings.length;
-    setText("futuresActivityAlert",stats.warnings.join("；"));
+    setText("futuresActivityMessage",stats.warnings.join("；"));
+    root.RelayFuturesNotices?.update("futuresActivityAlert",JSON.stringify([key,active?.activity?.trade_date,stats.warnings]),Boolean(stats.warnings.length));
     renderCloseRepetition();
     renderCancelRepetition();
     let observer=observers.get(key);

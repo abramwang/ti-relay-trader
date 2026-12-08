@@ -142,7 +142,7 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 		switch path {
 		case "/assets/trade-terminal.css", "/assets/futures-account.css", "/assets/research-costs.css",
 			"/assets/echarts.min.js", "/assets/research-costs.js", "/assets/futures-execution.js",
-			"/assets/trade-terminal.js", "/assets/futures-command-history.js", "/assets/futures-account.js", "/assets/futures-monitor.js":
+			"/assets/trade-terminal.js", "/assets/futures-command-history.js", "/assets/futures-account.js", "/assets/futures-monitor.js", "/assets/futures-notices.js":
 			files.ServeHTTP(w, r)
 		case "/v1/status", "/v1/futures/terminal", "/v1/futures/commands",
 			"/v1/meridian/futures/instruments", "/v1/meridian/futures/snapshots", "/v1/meridian/futures/bars",

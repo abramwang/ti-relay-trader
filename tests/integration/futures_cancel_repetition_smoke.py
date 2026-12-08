@@ -98,7 +98,21 @@ def main():
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2")
             page.screenshot(path=str(out / f"duplicate-cancel-{width}.png"), full_page=True)
             page.locator("#futuresCancelRepeatAlert").screenshot(path=str(out / f"duplicate-cancel-evidence-{width}.png"))
-            results.append({"viewport": [width, height], "simulated_cancel_publications": 1, "blocked_repeats": 1, "survives_reload": True})
+            notice=page.locator("#futuresCancelRepeatAlert")
+            notice.locator("summary strong").click()
+            page.wait_for_timeout(2500)
+            assert not notice.evaluate("n=>n.open")
+            assert page.locator("#futuresCancelRepeatRows").is_hidden()
+            notice.locator("[data-futures-notice-clear]").click()
+            page.wait_for_timeout(2500)
+            assert notice.is_hidden() and "1 次" in page.locator("#futuresCancelRepeatStatus").inner_text()
+            page.locator('[data-futures-query="order.list.query"]').click()
+            page.locator("#futuresQueryTable button[data-futures-cancel]").click()
+            notice.wait_for(state="visible")
+            assert notice.evaluate("n=>n.open") and "已拦截 2 次" in page.locator("#futuresCancelRepeatSummary").inner_text()
+            assert len(writes)==1
+            results.append({"viewport": [width, height], "simulated_cancel_publications": 1, "blocked_repeats": 2, "survives_reload": True,
+                "collapse_and_clear_survive_poll":True,"clear_preserves_counts_and_cancel_guard":True})
             page.close()
         browser.close()
     assert not errors, errors
