@@ -1,0 +1,96 @@
+(function(root) {
+  "use strict";
+  const kinds={command:"命令登记",reply:"命令回执",order:"委托回报",fill:"成交回报",connection:"连接回调"};
+  const actions={"order.submit":"报单","order.batch.submit":"批量报单","order.cancel":"撤单","order.event":"委托","fill.event":"成交","order.cancel.event":"撤单结果",login_success:"登录成功",front_disconnected:"断开连接"};
+  const states={registered:"已登记 · 未确认发布",attempted:"发布未知",published:"已发至 OC",not_published:"明确未发布",accepted:"已受理（非成交）",failed:"命令失败",working:"已报",partially_filled:"部分成交",filled:"全部成交",cancelled:"已撤单",rejected:"拒单"};
+  const day=v=>new Date(v).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
+  const text=v=>v==null?"--":String(v);
+  function describe(row) {
+    const d=JSON.parse(row.body), p=d.payload||{}, native=p.native_ids||{};
+    let result, action=actions[row.action]||row.action;
+    if(row.category==="connection") {
+      // A successful login with a later generation is not by itself proof of reconnect.
+      const c=row.connection, dis=c?.last_front_disconnected, login=c?.last_login_success;
+      if(row.action==="login_success" && dis && login && Date.parse(dis.observed_at)<=Date.parse(login.observed_at) && dis.connection_generation!=null && login.connection_generation>dis.connection_generation)action="重连登录成功";
+      result=row.action==="front_disconnected"?`原因码 ${row.reason}`:`登录成功 · 代次 ${text(row.generation)}`;
+    } else if(row.category==="command")result=states[row.state]||row.state;
+    else if(row.category==="fill")result=`成交 ${text(p.qty ?? p.fill_qty)} 手 × ${text(p.price ?? p.fill_price)}`;
+    else result=states[p.gateway_status||p.cancel_status||d.status]||p.gateway_status||p.cancel_status||d.status||row.state;
+    const code=p.reject_code??p.code??(d.code!=="OK"?d.code:null), msg=p.reject_message||p.message||d.message;
+    const messages=[code!=null?`错误码 ${code}`:"",msg||"",row.diagnostic?.message && row.diagnostic.message!==msg?row.diagnostic.message:"",row.reason||""];
+    const identity=[p.gateway_order_id?`委托 ${p.gateway_order_id}`:"",native.order_ref?`Ref ${native.order_ref}`:"",native.order_sys_id?`SysID ${native.order_sys_id}`:"",p.fill_id?`成交 ${p.fill_id}`:"",d.message_id?`消息 ${d.message_id}`:"",d.origin_message_id?`原命令 ${d.origin_message_id}`:"",(row.session||p.counter_session_id)?`会话 ${row.session||p.counter_session_id}`:""].filter(Boolean).join("\n");
+    const intent=p.symbol?`${p.trade_side==="B"?"买":p.trade_side==="S"?"卖":"--"} / ${{O:"开",C:"平",CT:"平今",CY:"平昨"}[p.offset_type]||p.offset_type||"--"} · ${text(p.order_qty??p.qty??p.fill_qty)} 手 × ${text(p.limit_price??p.price??p.fill_price)}`:"--";
+    return {at:day(row.at),kind:kinds[row.category]||row.category,action,result,detail:messages.filter(Boolean).join(" · "),symbol:p.symbol?`${p.symbol}.${p.exchange}`:"--",intent,identity,produced:d.produced_at||d.sent_at||null};
+  }
+  function csv(page) {
+    const cell=v=>'"'+String(v??"").replace(/^[\s]*[=+\-@]/,"'$&").replaceAll('"','""')+'"';
+    const rows=[["日志时间(东八区)","类型","操作","结果","合约","委托参数","错误/原因","关联身份","Stream","entry ID","原文SHA256"]];
+    for(const row of page.items){const d=describe(row);rows.push([d.at,d.kind,d.action,d.result,d.symbol,d.intent,d.detail,d.identity,row.stream,row.entry_id,row.body_sha256]);}
+    return "\uFEFF"+rows.map(r=>r.map(cell).join(",")).join("\r\n");
+  }
+  const exports={describe,csv};
+  if(typeof module!=="undefined" && module.exports)module.exports=exports;
+  if(!root.document)return;
+  const el=id=>root.document.getElementById(id),view=el("futuresLogView");if(!view)return;
+  const scope=r=>JSON.stringify([r?.env,r?.broker_id,r?.gateway_id,r?.account_id]);
+  let account,active=false,request,version=0,busy=false,page=null,filters=null,cursors=[""],index=0,error="";
+  function currentFilters(){return {kind:el("futuresLogKind").value,date:el("futuresLogDate").value,category:el("futuresLogKind").value==="trade"?el("futuresLogCategory").value:"",search:el("futuresLogSearch").value.trim()};}
+  function invalidate(){version++;request?.abort();request=null;busy=false;}
+  function reset(){page=null;error="";cursors=[""];index=0;filters=currentFilters();}
+  async function load(){
+    if(!active || !account)return;
+    invalidate();const stamp=version,expected=scope(account.route),controller=new AbortController();request=controller;
+    const timeout=root.setTimeout(()=>controller.abort(),12000);busy=true;error="";page=null;render();
+    const query=new URLSearchParams({account_id:account.account_id,limit:"50"});
+    for(const [k,v] of Object.entries(filters))if(v)query.set(k,v);
+    if(cursors[index])query.set("cursor",cursors[index]);
+    try {
+      const r=await fetch((root.document.body.dataset.terminalPrefix||"")+"/v1/futures/logs?"+query,{cache:"no-store",signal:controller.signal});
+      if(!r.headers.get("content-type")?.includes("application/json"))throw Error(`日志读取失败 · HTTP ${r.status}`);
+      const b=await r.json();if(!r.ok || b.ok!==true)throw Error(`日志读取失败 · HTTP ${r.status}`);
+      const p=b.data;
+      if(scope(p.route)!==expected || !Array.isArray(p.items) || p.items.length>512 || !p.read_at)throw Error("日志账户或响应不匹配");
+      for(const row of p.items){if(!row.id || !Number.isFinite(Date.parse(row.at)) || !/^[0-9a-f]{64}$/.test(row.body_sha256) || typeof row.body!=="string" || new TextEncoder().encode(row.body).length!==row.body_bytes)throw Error("日志原文长度或摘要格式无效");JSON.parse(row.body);}
+      if(stamp===version)page=p;
+    }catch(e){if(stamp===version)error=e.name==="AbortError"?"日志读取超时；不代表没有记录":e.message;}
+    finally{root.clearTimeout(timeout);if(stamp===version){busy=false;request=null;render();}}
+  }
+  function td(tr,value,cls){const node=document.createElement("td");node.textContent=value;node.title=value;if(cls)node.className=cls;tr.append(node);return node;}
+  function render(){
+    view.hidden=!active;el("futuresLogCategory").disabled=busy||el("futuresLogKind").value!=="trade";
+    el("futuresLogStatus").textContent=error||(busy?"正在读取日志":page?`${page.route.account_id} · ${page.route.broker_id} / ${page.route.gateway_id} · 读取于 ${day(page.read_at)}`:"尚未读取日志");
+    el("futuresLogStatus").dataset.failed=String(Boolean(error));
+    el("futuresLogCoverage").textContent=page?.coverage==="latest_256_retained_heartbeats_not_full_connection_history"?`Redis 留存 ${page.heartbeat_samples} 条心跳中的回调记录 · 非完整连接历史 · ${page.window_first||"--"} 至 ${page.window_last||"--"}`:page?"持久命令及原始回报 · 已发布不等于已成交 · 归档时间按东八区检索":"";
+    el("futuresLogPrev").disabled=busy||index===0;el("futuresLogNext").disabled=busy||!page?.next_cursor;
+    el("futuresLogExport").disabled=busy||!page||Boolean(error);el("futuresLogRead").disabled=busy||!account;
+    el("futuresLogCount").textContent=page?`第 ${index+1} 页 · ${page.items.length} 条`:"--";
+    const tbody=el("futuresLogRows");tbody.replaceChildren();
+    for(const row of page?.items||[]){
+      const d=describe(row),tr=document.createElement("tr");tr.dataset.logId=row.id;
+      td(tr,d.at);td(tr,d.kind+" / "+d.action);td(tr,d.symbol+"\n"+d.intent);td(tr,[d.result,d.detail].filter(Boolean).join("\n"),"futures-log-result");
+      const cell=td(tr,""),details=document.createElement("details"),summary=document.createElement("summary"),pre=document.createElement("pre");
+      summary.textContent=row.category==="connection"?`${row.session} · 代次 ${text(row.generation)}`:d.identity.split("\n").find(s=>s.startsWith("Ref "))||row.id;
+      pre.textContent=[d.identity,`柜台/发送时间 ${d.produced||"--"}`,`物理流 ${row.stream}`,`entry ${row.entry_id||"--"}`,`SHA256 ${row.body_sha256}`,`原文 ${row.body_bytes} UTF-8字节`,row.body].join("\n");
+      details.append(summary,pre);cell.append(details);tbody.append(tr);
+    }
+    if(!page?.items.length){const tr=document.createElement("tr");td(tr,error?"读取失败，未生成空结果":busy?"正在读取":page?"当前检索范围内无记录":"尚未读取","empty-state").colSpan=5;tbody.append(tr);}
+  }
+  function refresh(){invalidate();reset();return load();}
+  el("futuresLogForm").addEventListener("submit",e=>{e.preventDefault();refresh();});
+  el("futuresLogKind").addEventListener("change",()=>{el("futuresLogCategory").value="";refresh();});
+  el("futuresLogPrev").addEventListener("click",()=>{if(!busy&&index>0){index--;load();}});
+  el("futuresLogNext").addEventListener("click",()=>{if(!busy&&page?.next_cursor){cursors[++index]=page.next_cursor;load();}});
+  el("futuresLogExport").addEventListener("click",()=>{
+    if(!page||busy||error)return;const format=el("futuresLogFormat").value;
+    const content=format==="csv"?csv(page):JSON.stringify({schema_version:"relay.terminal_logs.v1",filters,page},null,2);
+    const blob=new Blob([content],{type:format==="csv"?"text/csv;charset=utf-8":"application/json;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");
+    a.href=url;a.download=`relay-test-logs-${page.route.account_id}-${filters.kind}-${index+1}.${format}`;a.click();root.setTimeout(()=>URL.revokeObjectURL(url),1000);
+  });
+  root.RelayFuturesLogs={refresh,update(a,visible){
+    const changed=scope(account?.route)!==scope(a?.route);
+    if(changed||!visible&&active)invalidate();account=a?.route?.env==="test"?a:undefined;active=Boolean(visible);
+    if(changed)reset();view.hidden=!active;
+    if(changed||!account)render();
+    if(active&&!page&&!busy&&!error){filters=filters||currentFilters();load();}
+  }};
+})(typeof window!=="undefined"?window:globalThis);

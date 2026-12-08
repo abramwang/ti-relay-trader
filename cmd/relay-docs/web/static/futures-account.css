@@ -134,3 +134,21 @@ body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
 .order-form .futures-position-test { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .order-form .futures-position-test[hidden] { display: none; }
 .order-form .futures-position-test input { width: 16px; height: 16px; flex: 0 0 16px; }
+.futures-log-view[hidden] { display: none; }
+.futures-log-view { min-width: 0; }
+.futures-log-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.futures-log-toolbar label { display: grid; gap: 4px; font-size: 11px; color: var(--muted); }
+.futures-log-toolbar input,.futures-log-toolbar select,.futures-log-toolbar button { min-height: 32px; max-width: 100%; }
+.futures-log-toolbar input,.futures-log-toolbar select { color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; font: inherit; color-scheme: dark; }
+.futures-log-toolbar button { padding: 4px 10px; }
+.futures-log-search { flex: 1 1 150px; min-width: 120px; }
+.futures-log-coverage { padding: 4px 14px 8px; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+#futuresLogTable { min-width: 860px; }
+#futuresLogTable td { vertical-align: top; white-space: pre-wrap; }
+#futuresLogTable th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.futures-log-view .futures-query-table-wrap { max-height: 440px; }
+#futuresLogTable th:nth-child(1) { width: 145px; }
+#futuresLogTable th:nth-child(4) { width: 270px; }
+#futuresLogTable td:last-child { max-width: 220px; overflow-wrap: anywhere; }
+#futuresLogTable pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; font-size: 11px; }
+.futures-log-result { max-width: 290px; overflow-wrap: anywhere; }

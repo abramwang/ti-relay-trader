@@ -7,7 +7,7 @@
   let queryView = "local", factFilter = "all", renderedFactsMessage = "";
   let renderedTable = "";
   const size = 20;
-  const names = {"account.asset.query":"资金", "account.positions.query":"持仓", "order.list.query":"委托", "fill.list.query":"成交", commands:"报撤命令"};
+  const names = {"account.asset.query":"资金", "account.positions.query":"持仓", "order.list.query":"委托", "fill.list.query":"成交", commands:"报撤命令",logs:"日志中心"};
   const states = {not_queried:"尚未查询", publication_unknown:"查询发送结果未知", not_published:"查询未发出", awaiting_reply:"等待回复", pending_review:"回复已收 · 待独立核验", collecting:"分页未完整", failed:"查询失败", invalid:"证据校验失败", ready:"历史查询已核验", response_ready:"柜台查询快照 · 回包校验通过", facts_ready:"查询事实已收齐 · 非业务快照"};
   const connections = {read_only:"柜台在线 · 只读", assessment:"柜台测评中", execution:"柜台在线 · Relay 授权", stopped:"OC 已停止", stale:"心跳已过期", unavailable:"连接状态不可用", not_ready:"柜台未就绪", waiting:"等待交易窗口", expired:"授权窗口已结束"};
   const text = (v) => v === null || v === undefined || v === "" ? "--" : String(v);
@@ -124,7 +124,7 @@
       const n=b.dataset.futuresQuery==="order.list.query"?a?.local_orders?.length:b.dataset.futuresQuery==="fill.list.query"?a?.local_fills?.length:0;
       b.textContent=names[b.dataset.futuresQuery]+(n?` · ${n} 实时`:factsDisplayable(query)?` · ${query.row_count} 查询`:query && query.row_count!==null && query.row_count!==undefined?` · ${query.row_count}`:query && query.state==="failed"?" · 失败":"");
     }
-    const commandView=action==="commands";
+    const logView=action==="logs",commandView=action==="commands"||logView;
     for(const id of ["futuresQueryStatus","futuresQueryWrap","futuresQueryPager","futuresQuerySource"])el(id).hidden=commandView;
     const factsAvailable=!loadError && !a?.ledger_error && factsDisplayable(q);
     const splitView=factsAvailable && localViewAvailable(a);
@@ -139,7 +139,8 @@
       el("futuresFactsPersistence").textContent=q.response_persisted?"结果已持久化":"原文已收 · 结果待持久化";
       el("futuresFactsFilter").value=factFilter;
     }
-    window.RelayFuturesCommandHistory?.update(a,commandView);
+    window.RelayFuturesCommandHistory?.update(a,action==="commands");
+    window.RelayFuturesLogs?.update(a,logView);
     if(commandView)return;
     const status=el("futuresQueryStatus");
     status.dataset.failed=String(Boolean(loadError || a && a.ledger_error || q && ["failed","invalid"].includes(q.state)));

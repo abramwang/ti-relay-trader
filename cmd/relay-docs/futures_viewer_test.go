@@ -110,6 +110,16 @@ func TestFuturesViewerPageAndProductionLinkRemainSeparate(t *testing.T) {
 	if strings.Contains(w.Body.String(), `src="/assets/`) || strings.Contains(sidebar, `data-view-link="performance"`) {
 		t.Fatal("viewer linked production assets or securities controls")
 	}
+	for _, required := range []string{
+		`id="futuresLogRead" type="submit" disabled`,
+		`id="futuresLogExport" type="button" title="导出当前检索页" aria-label="导出当前检索页" disabled`,
+		`id="futuresLogPrev" type="button" title="上一页日志" aria-label="上一页日志" disabled`,
+		`id="futuresLogNext" type="button" title="下一页日志" aria-label="下一页日志" disabled`,
+	} {
+		if !strings.Contains(w.Body.String(), required) {
+			t.Fatal("log controls must start disabled before account data loads", required)
+		}
+	}
 	w = httptest.NewRecorder()
 	s.handleTradeTerminal(w, httptest.NewRequest("GET", "/trade", nil))
 	if !strings.Contains(w.Body.String(), `id="isolatedFuturesLink"`) || !strings.Contains(w.Body.String(), `data-terminal-prefix=""`) {
@@ -135,6 +145,38 @@ func TestFuturesViewerPageAndProductionLinkRemainSeparate(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/futures-test/assets/futures-notices.js", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "RelayFuturesNotices") {
 		t.Fatal("isolated notice controls asset unavailable")
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/futures-test/assets/futures-logs.js", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "RelayFuturesLogs") {
+		t.Fatal("isolated log asset unavailable")
+	}
+}
+
+func TestFuturesViewerLogsStayReadOnlyAndScopedToTestBackend(t *testing.T) {
+	calls := 0
+	_, h := viewerFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != "GET" || r.URL.Path != "/v1/futures/logs" || r.URL.RawQuery != "account_id=600102001&kind=trade" {
+			t.Error("wrong log forwarding")
+		}
+		w.Header().Set(futuresViewerHeader, futuresViewerMode)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"items":[]}}`))
+	}))
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, "/futures-test/v1/futures/logs?account_id=600102001&kind=trade", nil))
+		want := 405
+		if method == "GET" {
+			want = 200
+		}
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if calls != 1 {
+		t.Fatal(calls)
 	}
 }
 

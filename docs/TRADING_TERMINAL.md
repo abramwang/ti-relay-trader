@@ -56,6 +56,7 @@ Go 侧只负责 `embed` 打包、`/trade` 路由和 `/assets/` 静态资源暴�
 | 委托刷新指令 | `POST /v1/accounts/{account_id}/orders/refresh` |
 | 成交刷新指令 | `POST /v1/accounts/{account_id}/fills/refresh` |
 | 实时事件流 | `GET /v1/events/stream?account_id=...` |
+| 独立期货TEST日志 | `GET /futures-test/v1/futures/logs?account_id=...&kind=trade`，仅代理独立TEST只读接口 |
 | Meridian 证券主数据代理 | `GET /v1/meridian/metadata/instruments` |
 | Meridian 主数据质量代理 | `GET /v1/meridian/metadata/status` |
 | Meridian 快照代理 | `GET /v1/meridian/market/snapshots` |
@@ -218,6 +219,36 @@ python tests/integration/futures_bars_live_smoke.py \
 91项JS、Go futures/API/网页及vet、7组隔离PG/race通过，覆盖小数tick、9位精度、重复错误请求不登记/不发布、合法价格及原责任防重。合成桌面/手机的API全部拦截，五尺寸旧布局回归通过。首次API测试用错既有`detail`字段名、首次浏览器检查发现CSS覆盖hidden，均修正并复跑；旧失败材料保留，不将其冒充通过。
 
 生产仅在既有线上基线更新四份网页资源，API PID2235895；独立TEST后端PID2235809，生产worker1568649/TEST收件1680756不变。无迁移、环境切换或权限变更；已打开页面需刷新加载新资源，不清原请求记录。
+
+### 交易日志中心
+
+12月8日按券商2.1连通性、2.2基础交易日志要求，在 `/futures-test/` 回报区新增“日志中心”。**用户明确暂不实现Relay批量撤单；本轮不开发或宣称2.10通过，单笔撤单不能代替批量验收。** 不增加OC协议或柜台动作，不切换生产环境。
+
+- 基础交易：从已持久登记的报撤命令和Redis原始回报收件读取，展示命令登记/发布、命令回执、委托状态、成交及柜台错误。已受理不等于成交；同一回报的重复运输记录仍可追溯，不重复入账。日志检索不会发布命令、查询柜台、ACK或改变收件状态。
+- 检索：固定配置的TEST账户，按东八区日志归档日期、记录类型和原文字面关键词筛选，支持合约、message_id、gateway_order_id、OrderRef等；交易页按时间及行ID稳定翻页，不因行情刷新反复检索。日志只有打开、主动检索或翻页时读取。切换账户及读取失败不展示旧账户结果；未加载时导出不可用。
+- 原文：展开行可查看消息/原命令/原生身份、物理Stream、entry ID、原始body的UTF-8长度和SHA256。后端核对持久原文字节、作用域及接收来源；失败不伪装为空结果。原文中的金额、null及前导零不重写，入库时间与原始发送/业务时间分别保留。
+- 导出：下载按钮导出**当前检索页**。JSON包含筛选条件、范围说明及每条原始body字符串/摘要，CSV为便于检索的摘要，防止单元格公式执行；完整交易记录可沿`next_cursor`分页读取。页面与原文均按纯文本渲染，错误码不会作为HTML执行。
+- 连接记录：只读核对run_id/epoch后读取最近256条留存心跳，提取真实`last_front_disconnected`及`last_login_success`，去重相同观测。仅同会话中有先断连、后登录成功及代次递增的证据才显示“重连登录成功”；代次增加本身不作成功证明。**这是留存窗口，不是完整连接历史或新的持久连接事件库**，页面和导出均明确标注范围/首末entry。没有原始观测不补造时间、原因或中间代次。
+
+新增只读 `GET /v1/futures/logs`，参数为`account_id`、`kind=trade|connection`、可选`date/category/search/cursor/limit`。trade默认50、最多100条/页，单页原文最多16MiB；连接返回256条心跳中的去重观测，不支持游标或业务类别。API仅TEST可用，非法/重复参数400、未配置账户404、证据失败503、写方法405。生产主站只在现有隔离代理中增加GET，不连接TEST数据库或新增写权限。
+
+现场只读验收保留在 `outputs/recovery/terminal-logs-20261208-live-verified/`，不入Git：
+
+| 文件 | 真实内容 |
+| --- | --- |
+| `01-connectivity.png` | 09:09:02断连原因4097、09:16:50登录成功代次4；来自实际心跳，不是本轮主动断网 |
+| `02-basic-trading.png` | M2701买开1手实际成交，以及超量平4手ErrorID30拒单；命令登记、回报与原生Ref同页 |
+| `03-single-cancel.png` | 用户既有A2701买开2手5190，报成至撤成的命令/回执/回报链路；非批量撤单 |
+| `04-raw-trace.png` | 展开原消息身份、物理位点、摘要及原文 |
+| `trade-pages.json` / `connection.json` | 当日68条交易日志、2条连接观测，逐条长度/SHA核对通过 |
+| `*-export.json` / `basic-trading-export.csv` | 从页面下载的当前筛选结果；JSON原文再次核验 |
+| `logs-*.png` / `result.json` | 1920/1440/1024/390/360五尺寸，刷新保留、无自动日志轮询、零写请求/页面错误 |
+
+Go API/网页定向、vet、104项期货JS及隔离PG/race和Unix socket Redis测试通过，覆盖分页、筛选、原文损坏/来源拒绝及读取无副作用；合成浏览器覆盖失败/空结果、XSS、导出及五尺寸。首次公网刷新检查发现载入前导出按钮短暂启用，已补初始禁用和账户切换保护，最终复跑通过；旧截图保留，不冒称首跑全绿。
+
+复现脚本为 `tests/integration/futures_logs_smoke.py`（API全拦截合成）和 `tests/integration/futures_logs_live_smoke.py`（真实只读）。后者参数：`--base-url http://relay-trader.quantstage.com/futures-test --output <全新本地目录> --account 600102001 --date 2026-12-08 --symbol m2701`，用本机`.venv/bin/python`运行；只读检索既有事实，不发送订单。
+
+15:17最终网页重载PID2310091，独立TEST后端PID2304858；生产仍用既有线上后端基线，仅叠加页面/代理，不部署最新账户基线或生产迁移。生产worker1568649、TEST收件1680756及OC未动；6配置/3启用/2可交易不变。当前日志功能与截图通过不等于券商最终认可、完整历史连接审计或期货生产验收。
 
 ### 柜台持仓不足回报
 
