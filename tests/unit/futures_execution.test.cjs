@@ -41,6 +41,23 @@ function response(url,opts) {
 function record(p) { return JSON.parse([...p.storage.values()][0])[0]; }
 function row(p) { return {account_id:p.a.account_id,trade_date:"20261119",counter_session_id:"new",gateway_order_id:"relay-web-order-original",symbol:"rb2701",exchange:"SHFE",gateway_status:"working",leaves_qty:1}; }
 
+test("duplicate close warning is included in confirmation without disabling existing gates",async()=>{
+  const p=fixture();
+  p.ctx.window.RelayFuturesMonitor={closeWarning:()=>"重复平仓提醒：已发布 1 笔，本次第 2 笔"};
+  p.a.execution.markets=[{exchange:"DCE",max_order_qty:10,close_model:"combined",submit_enabled:true,valid_until:p.a.execution.valid_until}];
+  Object.assign(p.intent,{security_id:"A2701.DCE",offset_type:"C",trade_side:"S"});
+  let confirmation="";
+  p.ctx.window.confirm=text=>{confirmation=text;return false;};
+  assert.equal(p.engine.sync(p.intent).enabled,true);
+  assert.match(p.engine.sync(p.intent).repetitionWarning,/重复平仓/);
+  await p.engine.submit(p.intent);
+  assert.match(confirmation,/重复平仓.*第 2 笔/);assert.equal(p.calls.length,0);
+  p.ctx.window.confirm=()=>true;
+  await p.engine.submit(p.intent);assert.equal(p.calls.length,1);
+  assert.equal(p.engine.sync(p.intent).enabled,false); // Still awaiting real order evidence.
+  await p.engine.submit(p.intent);assert.equal(p.calls.length,1);
+});
+
 test("persistent authorization does not hide a stopped or reconnecting receiver",()=>{
   const p=fixture();
   Object.assign(p.a.execution,{authorization_persistent:true,submit_authorized:true,submit_enabled:false,reason:"relay_capture_unavailable"});

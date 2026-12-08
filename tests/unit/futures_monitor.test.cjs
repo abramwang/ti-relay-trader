@@ -1,9 +1,35 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
-const {activityView,captureView,ConnectionObserver,threshold,routeKey}=require("../../cmd/relay-docs/web/static/futures-monitor.js");
+const {activityView,captureView,ConnectionObserver,threshold,routeKey,closeRepetitionView,closeWarning}=require("../../cmd/relay-docs/web/static/futures-monitor.js");
 const now=Date.parse("2026-12-02T14:00:00Z");
 const account=(extra={})=>({account_id:"600102001",route:{env:"test",broker_id:"ctp_1022",gateway_id:"600102001"},connection_state:"execution",heartbeat:{counter_session_id:"first",connection_generation:1,broker_ready:true,produced_at:new Date(now).toISOString(),...extra}});
 const stats={scope:"relay_published_commands",trade_date:"20261202",submit_count:6,cancel_count:1,publication_unknown:0};
+const closeStats=()=>({...stats,close_repetition:{repeated_count:1,groups:[{symbol:"a2701",exchange:"DCE",trade_side:"S",offset_type:"C",hedge_type:"speculation",order_qty:1,limit_price:"5180",
+  orders:[{command_id:2,gateway_order_id:"second",published_at:new Date(now).toISOString()},{command_id:1,gateway_order_id:"first",published_at:new Date(now-1000).toISOString()}]}]}});
+test("duplicate close counts and confirmation use exact decimals and durable day scope",()=>{
+  const a={...account(),activity:closeStats()};
+  const intent={account_id:a.account_id,trade_date:"20261202",security_id:"A2701.DCE",trade_side:"S",offset_type:"C",hedge_type:"speculation",qty:1,price:"5180.000000000"};
+  assert.equal(closeRepetitionView(a.activity).repeated,1);
+  assert.match(closeWarning(a,intent),/已发布 2 笔.*第 3 笔/);
+  for(const change of [{trade_side:"B"},{qty:2},{price:"5180.000000001"},{offset_type:"O"},{offset_type:"CT"},{security_id:"A2703.DCE"},{account_id:"another"},{trade_date:"20261203"},{hedge_type:"hedge"}])
+    assert.equal(closeWarning(a,{...intent,...change}),"");
+  a.activity.close_repetition.groups[0].orders.pop();a.activity.close_repetition.repeated_count=0;
+  assert.match(closeWarning(a,intent),/已发布 1 笔.*第 2 笔/);
+  assert.equal(closeWarning(JSON.parse(JSON.stringify(a)),intent),closeWarning(a,intent));
+  assert.equal(closeWarning(a,{...intent,price:"5181"}),"");
+});
+test("missing/inconsistent duplicate statistics stay unknown, never show zero reassurance",()=>{
+  for(const change of [a=>delete a.close_repetition,a=>a.error="db_error",a=>a.close_repetition.repeated_count=2,
+    a=>a.close_repetition.groups[0].orders[0].command_id=1,a=>a.close_repetition.groups[0].orders[0].gateway_order_id="first",
+    a=>a.close_repetition.groups[0].limit_price="NaN",a=>a.close_repetition.groups[0].offset_type="O"]){
+    const a=closeStats();change(a);assert.equal(closeRepetitionView(a).available,false);
+  }
+  assert.equal(closeRepetitionView(closeStats(),"offline").available,false);
+  const a={...account(),activity:{...stats,close_repetition:{repeated_count:0,groups:[]}}};
+  assert.equal(closeRepetitionView(a.activity).available,true);
+  a.activity.error="unavailable";
+  assert.match(closeWarning(a,{account_id:a.account_id,trade_date:"20261202",offset_type:"C"}),/统计暂不可用/);
+});
 test("capture readiness is separate from broker login and expires without a new response",()=>{
   const healthy={state:"running",ready:true,valid_until:new Date(now+15000).toISOString()};
   assert.equal(captureView(healthy,"",now).level,"ok");

@@ -9,14 +9,15 @@ import (
 // These are unique Relay publications, not SDK calls or exchange acceptances.
 // Counts span sessions within a broker TradingDay and never depend on UI pages.
 type TerminalActivity struct {
-	Scope              string    `json:"scope"`
-	TradeDate          string    `json:"trade_date,omitempty"`
-	DaySource          string    `json:"day_source,omitempty"`
-	SubmitCount        *int64    `json:"submit_count"`
-	CancelCount        *int64    `json:"cancel_count"`
-	PublicationUnknown *int64    `json:"publication_unknown"`
-	ObservedAt         time.Time `json:"observed_at"`
-	Error              string    `json:"error,omitempty"`
+	Scope              string                   `json:"scope"`
+	TradeDate          string                   `json:"trade_date,omitempty"`
+	DaySource          string                   `json:"day_source,omitempty"`
+	SubmitCount        *int64                   `json:"submit_count"`
+	CancelCount        *int64                   `json:"cancel_count"`
+	PublicationUnknown *int64                   `json:"publication_unknown"`
+	ObservedAt         time.Time                `json:"observed_at"`
+	Error              string                   `json:"error,omitempty"`
+	CloseRepetition    *CloseRepetitionActivity `json:"close_repetition"`
 }
 
 func (r *TerminalReader) activity(ctx context.Context, a TerminalAccountConfig, h *AdvertisedHeartbeat) *TerminalActivity {
@@ -58,9 +59,14 @@ func (r *TerminalReader) activity(ctx context.Context, a TerminalAccountConfig, 
 		WHERE c.route_key=$1 AND c.stream_suffix='cmd.trade'
 		AND p.target_json->'target'->>'source_id'=$2
 		AND p.target_json->'target'->>'trade_date'=$3`, key, a.SourceID, v.TradeDate).Scan(&submit, &cancel, &unknown)
+	if err != nil {
+		return v
+	}
+	closeActivity, err := readCloseRepetition(ctx, tx, a, v.TradeDate)
 	if err != nil || tx.Commit() != nil {
 		return v
 	}
+	v.CloseRepetition = closeActivity
 	v.SubmitCount, v.CancelCount, v.PublicationUnknown = &submit, &cancel, &unknown
 	v.Error = ""
 	return v

@@ -86,7 +86,7 @@
         } else { label = "委托参数待核对"; }
       } else if (busy) label = "请求处理中";
     }
-    return {enabled,reason,label};
+    return {enabled,reason,label,repetitionWarning:valid ? window.RelayFuturesMonitor?.closeWarning(a,intent)||"" : ""};
   }
   function canCancel(row) {
     const a=account();
@@ -130,7 +130,8 @@
   async function submit(intent) {
     if (!sync(intent).enabled) return;
     const a=account();
-    if (!window.confirm(`TEST ${a.alias || a.account_id} (${a.account_id})\n${intent.security_id} ${intent.trade_side === "B" ? "买入" : "卖出"}${intent.offset_type === "O" ? "开仓" : "平仓"} · 投机\n${intent.price} × ${intent.qty} 手\n确认发送？`)) return;
+    const warning=window.RelayFuturesMonitor?.closeWarning(a,intent)||"";
+    if (!window.confirm(`TEST ${a.alias || a.account_id} (${a.account_id})\n${intent.security_id} ${intent.trade_side === "B" ? "买入" : "卖出"}${intent.offset_type === "O" ? "开仓" : "平仓"} · 投机\n${intent.price} × ${intent.qty} 手\n${warning ? warning+"\n" : ""}确认发送？`)) return;
     if (!sync(intent).enabled || a !== account()) return;
     await send("submit", {order:{...intent}}, a);
   }

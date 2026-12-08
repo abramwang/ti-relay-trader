@@ -7525,6 +7525,8 @@
       els.submitOrderButton.textContent = eligibility?.label || (eligibility?.enabled ? "TEST 报单" : "期货报单不可用");
       els.submitOrderButton.title = eligibility?.reason || "期货交易未开放";
       els.riskAlert.textContent = eligibility?.reason || "只读行情 · 期货报撤单未开放";
+      const repeatAlert=byID("futuresCloseRepeatHint");
+      if(repeatAlert){repeatAlert.textContent=eligibility?.repetitionWarning||"";repeatAlert.hidden=!eligibility?.repetitionWarning;}
       return;
     }
     els.submitOrderButton.textContent = state.side === "S" ? "卖出下单" : "买入下单";

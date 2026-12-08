@@ -15,6 +15,21 @@ node --test tests/unit/futures*.test.cjs
 
 浏览器脚本使用临时TEST页面及已有事实夹具，拦截全部API、禁止任何写请求；验证桌面/手机自动委托终态及成交展示、查询事实分开、原命令GET核对、不重发。12笔合成委托/成交还覆盖1920、1440、1366、1024及390像素宽度下至少300像素表格、6行完整可见、内部滚动及分页可达；桌面另检查下单区全高、中间图表/表格同宽、三列无重叠和提交按钮可达。结果和截图标记synthetic，不作为柜台验收证据。输出须为新目录。历史事实回归现在显式点击“查询事实”，因为默认优先实时回报。
 
+## 重复平仓提示
+
+`terminal_close_repetition_test.go`以隔离PG覆盖100笔同条件平仓、十进制价格等价、不同账户/来源/交易日/方向/手数/价格/合约/开平、发布未知、原文损坏及重新读取；不依赖页面最多100条委托。`close_input_coverage_test.go`验证已明确核对的历史TEST收件起点不误作未决业务，同时保持普通pending、冲突、当前日和本地责任阻断。
+
+```bash
+scripts/test-futures-postgres.sh \
+  -run 'TestTerminalActivity|TestTerminalCloseRepetition|TestClose|TestCFFEXClose|TestOrderService.*Close' -timeout 4m
+node --test tests/unit/futures*.test.cjs
+.venv/bin/python tests/integration/futures_close_repetition_smoke.py \
+  --base-url http://127.0.0.1:19206 \
+  --output outputs/recovery/close-repetition-new-check
+```
+
+浏览器脚本需要已有页面服务，所有API被拦截，两笔合成平仓分别输入5180和5180.00，核对第二笔确认提醒、红色两行委托、1笔重复及刷新保留，覆盖1440/390像素。输出明确synthetic，零真实柜台命令；真实柜台测评需单独授权，不能运行合成脚本冒充实际报单。
+
 ## 期货存储故障心跳
 
 11-24原文接续：`ctp_blocked_heartbeat_review_20261124.json`原样保存用户附件，SHA256=`fe973c0030366fe9725d555f529487eb1dda594a5505070f8d4c7242ecfb24f2`。JSON/SQLite两组各3条`published_blocked_heartbeats[].body`，均1515字节；另有2条启动观察。全部是OC测试替身输出，真实SDK/Redis均false，禁止向业务账户流投递。

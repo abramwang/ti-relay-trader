@@ -215,8 +215,8 @@ func loadCloseBaseline(ctx context.Context, tx *sql.Tx, scope CommandScope, targ
 	if count != 2 {
 		return bad()
 	}
-	var pending, same bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM futures_stream_inbox WHERE stream_key=ANY($1::text[]) AND state<>'delivered')`, streams).Scan(&pending); err != nil || pending {
+	var same bool
+	if err := checkCloseInputCoverage(ctx, tx, streams, scope, target); err != nil {
 		return bad()
 	}
 	transport, _ := json.Marshal(struct{ SourceID, RunID, Epoch, Group string }{target.SourceID, target.ServerRunID, target.Epoch, target.Group})

@@ -72,6 +72,14 @@ body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
 .futures-monitor-counts input { width: 86px; min-height: 28px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); padding: 3px 6px; font: inherit; }
 .futures-monitor-context { color: var(--muted); overflow-wrap: anywhere; }
 .futures-monitor-alert { border-left: 3px solid #e5484d; padding: 8px 10px; margin: 8px 0; color: #ff9b9e; background: #3a1c25; overflow-wrap: anywhere; }
+.futures-close-repetition { border-left: 3px solid #e5484d; padding: 8px 10px; margin: 8px 0; background: #3a1c25; min-width: 0; }
+.futures-close-repetition > strong { display: block; color: #ff9b9e; line-height: 1.5; overflow-wrap: anywhere; }
+.futures-close-repetition-scope { color: var(--muted); font-size: 11px; line-height: 1.5; margin: 4px 0; }
+.futures-close-repetition-table { max-height: 200px; overflow: auto; }
+.futures-close-repetition-table table { width: 100%; border-collapse: collapse; font-size: 12px; white-space: nowrap; }
+.futures-close-repetition-table th, .futures-close-repetition-table td { padding: 6px 8px; text-align: left; border-bottom: 1px solid #60333a; }
+.futures-close-repetition-table th { position: sticky; top: 0; background: #3a1c25; }
+.futures-close-repetition[hidden], #futuresCloseRepeatHint[hidden] { display: none !important; }
 .futures-monitor-connection { display: flex; flex-wrap: wrap; gap: 5px 16px; padding-top: 7px; }
 #futuresMonitorSession { color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
 .futures-monitor-connection strong { min-width: 0; overflow-wrap: anywhere; }

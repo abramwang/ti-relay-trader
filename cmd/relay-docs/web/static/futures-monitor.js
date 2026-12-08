@@ -4,6 +4,35 @@
   const integer = v => Number.isSafeInteger(v) && v >= 0;
   const threshold = v => typeof v === "number" && integer(v) && v > 0 && v <= 10000000;
   const routeKey = a => JSON.stringify([a?.route?.env,a?.route?.broker_id,a?.route?.gateway_id,a?.account_id]);
+  const decimal = v => typeof v === "string" && /^(0|[1-9][0-9]*)(\.[0-9]{1,9})?$/.test(v) ? (v.includes(".") ? v.replace(/0+$/, "").replace(/\.$/, "") : v) : null;
+  function closeRepetitionView(activity, readError) {
+    const data=activity?.close_repetition;
+    const invalid={available:false,groups:[],repeated:0};
+    if(readError || activity?.error || activity?.scope!=="relay_published_commands" || !/^\d{8}$/.test(activity.trade_date) ||
+      !integer(data?.repeated_count) || !Array.isArray(data.groups))return invalid;
+    const ids=new Set(), orders=new Set();let repeated=0;
+    for(const g of data.groups) {
+      if(!g || typeof g.symbol!=="string" || !g.symbol || typeof g.exchange!=="string" || !g.exchange ||
+        !["B","S"].includes(g.trade_side) || !["C","CT","CY"].includes(g.offset_type) || g.hedge_type!=="speculation" ||
+        !integer(g.order_qty) || !g.order_qty || !decimal(g.limit_price) || decimal(g.limit_price)==="0" || !Array.isArray(g.orders) || !g.orders.length)return invalid;
+      for(const o of g.orders) {
+        if(!integer(o?.command_id) || !o.command_id || ids.has(o.command_id) || typeof o.gateway_order_id!=="string" || !o.gateway_order_id || orders.has(o.gateway_order_id) || !Number.isFinite(Date.parse(o.published_at)))return invalid;
+        ids.add(o.command_id);orders.add(o.gateway_order_id);
+      }
+      repeated+=g.orders.length-1;
+    }
+    if(repeated!==data.repeated_count)return invalid;
+    return {available:true,groups:data.groups,repeated};
+  }
+  function closeWarning(account, intent) {
+    if(!intent || !["C","CT","CY"].includes(intent.offset_type) || intent.account_id!==account?.account_id || intent.trade_date!==account.activity?.trade_date)return "";
+    const view=closeRepetitionView(account.activity);
+    if(!view.available)return "重复平仓统计暂不可用，请核对已有委托";
+    const group=view.groups.find(g=>`${g.symbol}.${g.exchange}`.toUpperCase()===intent.security_id &&
+      g.trade_side===intent.trade_side && g.offset_type===intent.offset_type && g.hedge_type===intent.hedge_type &&
+      g.order_qty===intent.qty && decimal(g.limit_price)===decimal(intent.price));
+    return group ? `重复平仓提醒：相同方向、数量、价格的平仓指令已发布 ${group.orders.length} 笔；本次将是第 ${group.orders.length+1} 笔。请确认不是重复操作。` : "";
+  }
   function activityView(activity, limits, readError) {
     const valid = !readError && activity?.scope === "relay_published_commands" && !activity.error &&
       /^\d{8}$/.test(activity.trade_date) && [activity.submit_count,activity.cancel_count,activity.publication_unknown].every(integer);
@@ -90,7 +119,7 @@
       return next;
     }
   }
-  const exports={activityView,captureView,ConnectionObserver,threshold,routeKey};
+  const exports={activityView,captureView,ConnectionObserver,threshold,routeKey,closeRepetitionView,closeWarning};
   if(typeof module!=="undefined" && module.exports)module.exports=exports;
   if(!root.document)return;
   const el=id=>root.document.getElementById(id);
@@ -99,6 +128,30 @@
   let active=null,readError="",key="",limits={...defaults},saveError=false;
   const setText=(id,value)=>{if(el(id).textContent!==value)el(id).textContent=value;};
   const storageKey=k=>"relay.futures.monitor.thresholds.v1:"+k;
+  let closeSignature="";
+  function renderCloseRepetition() {
+    const view=closeRepetitionView(active?.activity,readError);
+    const groups=view.groups.filter(g=>g.orders.length>1);
+    setText("futuresCloseRepeatStatus",!view.available?"重复平仓统计不可用，不代表零笔":`重复平仓 ${view.repeated} 笔 · ${groups.length} 组相同指令`);
+    const section=el("futuresCloseRepeatAlert");
+    section.hidden=!groups.length;
+    setText("futuresCloseRepeatSummary",`重复平仓提醒：${groups.reduce((n,g)=>n+g.orders.length,0)} 笔相同条件平仓报单，其中 ${view.repeated} 笔重复（不含每组首笔）`);
+    const states={accepted:"已受理",working:"已报",partially_filled:"部分成交",filled:"全部成交",cancelled:"已撤",rejected:"拒单"};
+    const rows=groups.flatMap(g=>g.orders.map(o=>{
+      const order=active?.local_orders?.find(r=>r.gateway_order_id===o.gateway_order_id && r.trade_date===active.activity.trade_date);
+      return {id:o.gateway_order_id,values:[`#${o.command_id}`,`${g.symbol}.${g.exchange}`.toUpperCase(),
+        `${g.trade_side==="B"?"买入":"卖出"}${{C:"平仓",CT:"平今",CY:"平昨"}[g.offset_type]}`,String(g.order_qty),g.limit_price,
+        states[order?.gateway_status]||"已发布 · 待柜台回报"]};
+    }));
+    const signature=JSON.stringify(rows);
+    if(signature===closeSignature)return;
+    closeSignature=signature;
+    el("futuresCloseRepeatRows").replaceChildren(...rows.map(r=>{
+      const tr=root.document.createElement("tr");tr.title=r.id;
+      for(const text of r.values){const td=root.document.createElement("td");td.textContent=text;tr.appendChild(td);}
+      return tr;
+    }));
+  }
   function render() {
     const stats=activityView(active?.activity,limits,readError);
     setText("futuresSubmitCount",stats.submit);setText("futuresCancelCount",stats.cancel);
@@ -107,6 +160,7 @@
     setText("futuresThresholdStatus",saveError?"阈值仅本页生效 · 浏览器存储不可用":"本浏览器提示阈值 · 不自动拦单");
     el("futuresActivityAlert").hidden=!stats.warnings.length;
     setText("futuresActivityAlert",stats.warnings.join("；"));
+    renderCloseRepetition();
     let observer=observers.get(key);
     if(!observer){observer=new ConnectionObserver();if(observers.size>=16)observers.delete(observers.keys().next().value);observers.set(key,observer);}
     const view=observer.observe(active,readError);
@@ -135,7 +189,7 @@
     });
     el(id).addEventListener("input",()=>el(id).setCustomValidity(""));
   }
-  root.RelayFuturesMonitor={update(account,error=""){
+  root.RelayFuturesMonitor={closeWarning,update(account,error=""){
     const nextKey=routeKey(account);
     if(nextKey!==key){
       key=nextKey;limits={...defaults};saveError=false;
