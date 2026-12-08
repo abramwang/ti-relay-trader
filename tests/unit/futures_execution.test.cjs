@@ -41,6 +41,18 @@ function response(url,opts) {
 function record(p) { return JSON.parse([...p.storage.values()][0])[0]; }
 function row(p) { return {account_id:p.a.account_id,trade_date:"20261119",counter_session_id:"new",gateway_order_id:"relay-web-order-original",symbol:"rb2701",exchange:"SHFE",gateway_status:"working",leaves_qty:1}; }
 
+test("real order rejection renders broker code and raw reason without automatic retry",async()=>{
+  const p=fixture();await p.engine.submit(p.intent);
+  p.a.local_orders=[{...row(p),gateway_status:"rejected",reject_code:"31",reject_message:"CTP:资金不足 <script>raw</script>"}];
+  p.engine.update([p.a],p.a.account_id,false);
+  const label=p.panel.childNodes[0].childNodes[0];
+  assert.match(label.textContent,/柜台拒单 · 柜台错误码 31 · CTP:资金不足 <script>raw<\/script>/);
+  assert.equal(label.childNodes.length,0);
+  p.advance(6000);for(const fn of p.intervals)await fn();
+  assert.equal(p.calls.length,1);
+  assert.equal(p.engine.sync(p.intent).enabled,true);
+});
+
 test("server off-tick rejection preserves the original intention and is not an unknown order or retry",async()=>{
   const p=fixture();p.intent.price="3000.500";
   p.ctx.fetch=async(u,o)=>{p.calls.push([u,o]);return {ok:false,status:400,headers:{get:()=>"application/json"},json:async()=>({ok:false,error:{code:"BAD_REQUEST",message:"price off tick",detail:{reason:"price_off_tick",price:"3000.500",price_tick:"1",command_published:false}}})};};

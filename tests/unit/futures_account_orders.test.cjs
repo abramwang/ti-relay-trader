@@ -5,6 +5,43 @@ const test = require("node:test");
 const source = fs.readFileSync("cmd/relay-docs/web/static/futures-account.js", "utf8");
 const start = source.indexOf("  function orderObservation(");
 const end = source.indexOf("  function render()", start);
+test("broker error columns retain raw code and message without inventing missing values",()=>{
+  const c=vm.createContext({action:"order.list.query"});
+  vm.runInContext(source.slice(source.indexOf("  const text ="),start),c);
+  const row={gateway_order_id:"order",gateway_status:"rejected",order_qty:10,limit_price:"5190",reject_code:"0031",reject_message:"CTP:资金不足 <script>raw</script>"};
+  const q={local_event_view:true,orders:[row]};
+  let data=c.tableData(q);
+  assert.equal(data.columns[11],"柜台错误码");
+  assert.equal(data.rows[0][11].display,"0031");
+  assert.equal(data.rows[0][12].display,row.reject_message);
+  c.value=row.reject_message;
+  assert.equal(vm.runInContext("escape(value)",c),"CTP:资金不足 &lt;script&gt;raw&lt;/script&gt;");
+  delete row.reject_code;delete row.reject_message;
+  data=c.tableData(q);
+  assert.equal(data.rows[0][11].display,"--");assert.equal(data.rows[0][12].display,"--");
+  c.action="fill.list.query";
+  assert.equal(c.tableData({local_event_view:true,fills:[]}).columns.length,11);
+});
+
+test("latest rejection notice is account scoped, raw, persistent and never inferred from quantity",()=>{
+  const nodes=new Map(),updates=[];
+  const c=vm.createContext({loadError:"",el:id=>{if(!nodes.has(id))nodes.set(id,{});return nodes.get(id);},
+    text:v=>v==null?"--":String(v),date:v=>v,window:{RelayFuturesNotices:{update:(...args)=>updates.push(args)}}});
+  vm.runInContext(source.slice(source.indexOf("  function renderBrokerRejection("),end),c);
+  const row={account_id:"test",gateway_order_id:"r1",symbol:"a2701",exchange:"DCE",trade_side:"B",offset_type:"O",order_qty:10,limit_price:"5190",gateway_status:"rejected",reject_code:"31",reject_message:"CTP:资金不足",captured_at:"2026-12-08T12:00:00Z",trade_date:"20261208"};
+  const a={account_id:"test",route:{env:"test"},local_orders:[row,{...row,account_id:"other",captured_at:"2026-12-08T12:01:00Z"}]};
+  c.renderBrokerRejection(a);
+  assert.match(nodes.get("futuresBrokerRejectionTitle").textContent,/错误码 31/);
+  assert.equal(nodes.get("futuresBrokerRejectionMessage").textContent,row.reject_message);
+  assert.match(nodes.get("futuresBrokerRejectionOrder").textContent,/买入开仓.*10 手 × 5190/);
+  assert.match(nodes.get("futuresBrokerRejectionIdentity").textContent,/SysID --/);
+  const signature=updates.at(-1)[1];
+  c.renderBrokerRejection(structuredClone(a));assert.equal(updates.at(-1)[1],signature);
+  a.local_orders=[{...row,gateway_order_id:"r2"}];c.renderBrokerRejection(a);assert.notEqual(updates.at(-1)[1],signature);
+  a.local_orders=[{...row,gateway_status:"working"}];c.renderBrokerRejection(a);assert.equal(updates.at(-1)[2],false);
+  a.local_orders=[row];a.ledger_error="unavailable";c.renderBrokerRejection(a);assert.equal(updates.at(-1)[2],false);
+  c.renderBrokerRejection(null);assert.equal(updates.at(-1)[2],false);
+});
 function context(action) {
   const c = vm.createContext({action, Map, text:v=>v==null?"--":String(v)});
   vm.runInContext(source.slice(start,end),c);

@@ -29,6 +29,21 @@ function fixture(fetcher=async()=>response(account())) {
 }
 function cellText(f,col) {return f.rows().map(r=>r.childNodes[col].textContent);}
 
+test("rejection reason refreshes without another command fetch and is text, not HTML",async()=>{
+  const a=account(), x=item(3), f=fixture(async()=>response(a,[x]));
+  a.local_orders=[{account_id:a.account_id,gateway_order_id:"order-3",trade_date:"20261119",gateway_status:"rejected"}];
+  await f.engine.update(a,true);
+  assert.deepEqual(cellText(f,8),["已拒绝 · 柜台错误码 -- · 未提供错误原文"]);
+  const updated=structuredClone(a);
+  Object.assign(updated.local_orders[0],{reject_code:"0031",reject_message:"CTP:资金不足 <script>raw</script>"});
+  await f.engine.update(updated,true);
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(cellText(f,8),["已拒绝 · 柜台错误码 0031 · CTP:资金不足 <script>raw</script>"]);
+  assert.equal(f.rows()[0].childNodes[8].childNodes.length,0);
+  x.action="order.cancel";delete x.orders;x.cancel={gateway_order_id:"order-3",trade_date:"20261119",cancel_id:"c3"};
+  await f.engine.refresh();assert.match(cellText(f,8)[0],/^原单：已拒绝/);
+});
+
 test("fetches only visible TEST history, without execution or fresh heartbeat",async()=>{
   const a=account(), f=fixture(async()=>response(a,[item(4,a,"attempted")]));
   await f.engine.update(a,false); assert.equal(f.calls.length,0);

@@ -53,6 +53,53 @@ func TestTerminalLiveOrdersAndFills(t *testing.T) {
 	}
 }
 
+func TestTerminalLocalRejectionRetainsBrokerError(t *testing.T) {
+	f := newProjectionFixture(t)
+	raw := editBody(t, f.raw, func(m map[string]any) {
+		p := m["payload"].(map[string]any)
+		p["gateway_status"], p["cum_filled_qty"], p["leaves_qty"] = "rejected", 0, 0
+		p["reject_code"], p["reject_message"] = "31", "CTP:资金不足，约缺少资金[20.00]"
+	})
+	f.capture(t, "0-0", "1-0", raw)
+	f.capture(t, "1-0", "2-0", raw)
+	view, err := (&TerminalReader{db: f.db}).localEventRows(f.ctx, TerminalAccountConfig{Scope: f.command.Scope, SourceID: f.target.SourceID})
+	if err != nil || len(view.orders) != 1 || len(view.fills) != 0 {
+		t.Fatal(view, err)
+	}
+	o := view.orders[0]
+	if o.GatewayStatus != "rejected" || o.RejectCode == nil || *o.RejectCode != "31" || o.RejectMessage == nil || *o.RejectMessage != "CTP:资金不足，约缺少资金[20.00]" {
+		t.Fatal("broker rejection lost or rewritten", o)
+	}
+}
+
+func TestTerminalLocalRejectionRetainsNativeStatusWithoutChangingWire(t *testing.T) {
+	f := newProjectionFixture(t)
+	e := diagnosticEvent(t, "50077:已撤单报单被拒绝DCE:资金不够")
+	var native map[string]json.RawMessage
+	if err := json.Unmarshal(e.Raw, &native); err != nil {
+		t.Fatal(err)
+	}
+	raw := editBody(t, f.raw, func(m map[string]any) {
+		p := m["payload"].(map[string]any)
+		p["gateway_status"], p["cum_filled_qty"], p["leaves_qty"] = "rejected", 0, 0
+		p["reject_code"], p["reject_message"] = nil, nil
+		m["adapter_context"] = native["adapter_context"]
+	})
+	f.capture(t, "0-0", "1-0", raw)
+	f.capture(t, "1-0", "2-0", raw)
+	view, err := (&TerminalReader{db: f.db}).localEventRows(f.ctx, TerminalAccountConfig{Scope: f.command.Scope, SourceID: f.target.SourceID})
+	if err != nil || len(view.orders) != 1 || len(view.diagnostics) != 1 {
+		t.Fatal(view, err)
+	}
+	d := view.diagnostics[0]
+	if d.EmbeddedCode == nil || *d.EmbeddedCode != "50077" || d.StreamEntryID != "2-0" || d.EventMessageID == "" || d.GatewayOrderID != view.orders[0].GatewayOrderID {
+		t.Fatal(d)
+	}
+	if view.orders[0].RejectCode != nil || view.orders[0].RejectMessage != nil {
+		t.Fatal("standard wire changed")
+	}
+}
+
 func TestTerminalLocalFillRejectsUnpublishedOrWrongSession(t *testing.T) {
 	for _, mode := range []string{"unpublished", "session", "intent", "source"} {
 		t.Run(mode, func(t *testing.T) {

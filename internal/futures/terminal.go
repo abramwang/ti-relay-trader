@@ -56,22 +56,23 @@ type TerminalReader struct {
 }
 
 type TerminalAccount struct {
-	AccountID       string                 `json:"account_id"`
-	Alias           string                 `json:"alias"`
-	Route           QueryRoute             `json:"route"`
-	TradingEnabled  bool                   `json:"trading_enabled"`
-	CancelEnabled   bool                   `json:"cancel_enabled"`
-	Heartbeat       *AdvertisedHeartbeat   `json:"heartbeat"`
-	ConnectionState string                 `json:"connection_state"`
-	ConnectionError string                 `json:"connection_error,omitempty"`
-	Queries         []TerminalQuery        `json:"queries"`
-	LedgerError     string                 `json:"ledger_error,omitempty"`
-	LocalOrders     []OrderRow             `json:"local_orders"`
-	LocalFills      []FillRow              `json:"local_fills"`
-	LocalOrderError string                 `json:"local_order_error,omitempty"`
-	Execution       *TerminalExecutionView `json:"execution,omitempty"`
-	Capture         *CaptureHealthView     `json:"capture,omitempty"`
-	Activity        *TerminalActivity      `json:"activity,omitempty"`
+	AccountID             string                    `json:"account_id"`
+	Alias                 string                    `json:"alias"`
+	Route                 QueryRoute                `json:"route"`
+	TradingEnabled        bool                      `json:"trading_enabled"`
+	CancelEnabled         bool                      `json:"cancel_enabled"`
+	Heartbeat             *AdvertisedHeartbeat      `json:"heartbeat"`
+	ConnectionState       string                    `json:"connection_state"`
+	ConnectionError       string                    `json:"connection_error,omitempty"`
+	Queries               []TerminalQuery           `json:"queries"`
+	LedgerError           string                    `json:"ledger_error,omitempty"`
+	LocalOrders           []OrderRow                `json:"local_orders"`
+	LocalOrderDiagnostics []TerminalOrderDiagnostic `json:"local_order_diagnostics,omitempty"`
+	LocalFills            []FillRow                 `json:"local_fills"`
+	LocalOrderError       string                    `json:"local_order_error,omitempty"`
+	Execution             *TerminalExecutionView    `json:"execution,omitempty"`
+	Capture               *CaptureHealthView        `json:"capture,omitempty"`
+	Activity              *TerminalActivity         `json:"activity,omitempty"`
 }
 
 type TerminalQuery struct {
@@ -225,6 +226,7 @@ func (r *TerminalReader) snapshot(ctx context.Context, includeQueries bool) []Te
 			item.LocalOrderError = "local_order_observation_invalid"
 		} else {
 			item.LocalOrders, item.LocalFills = local.orders, local.fills
+			item.LocalOrderDiagnostics = local.diagnostics
 		}
 		out = append(out, item)
 	}

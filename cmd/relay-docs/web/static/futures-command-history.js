@@ -9,7 +9,7 @@
   const receiptStates = {accepted:"命令已接收",failed:"命令失败",invalid:"回执冲突或无效"};
   const orderStates = {accepted:"已受理", working:"已报", partially_filled:"部分成交", filled:"全部成交", cancelled:"已撤单", rejected:"已拒绝"};
   const scopeKey = r => JSON.stringify([r?.env,r?.broker_id,r?.gateway_id,r?.account_id]);
-  const orderStatesKey = a => JSON.stringify((a?.local_orders || []).map(o=>[o.account_id,o.gateway_order_id,o.trade_date,o.gateway_status]));
+  const orderStatesKey = a => JSON.stringify([(a?.local_orders || []).map(o=>[o.account_id,o.gateway_order_id,o.trade_date,o.gateway_status,o.reject_code,o.reject_message]),a?.local_order_diagnostics]);
   const nonempty = v => typeof v === "string" && v.length > 0;
   const positiveID = v => Number.isSafeInteger(v) && v > 0;
   const date = v => new Date(v).toLocaleString("zh-CN", {timeZone:"Asia/Shanghai",hour12:false});
@@ -77,7 +77,10 @@
     const targets = item.action === "order.cancel" ? [item.cancel] : item.orders;
     return targets.map(target => {
       const o = (account?.local_orders || []).find(row => row.account_id === item.account_id && row.gateway_order_id === target.gateway_order_id && row.trade_date === target.trade_date);
-      return o ? orderStates[o.gateway_status] || o.gateway_status : "未读取到委托回报";
+      if(!o)return "未读取到委托回报";
+      const state=orderStates[o.gateway_status] || o.gateway_status;
+      const error=window.RelayFuturesNotices?.brokerError?.(o,account);
+      return o.gateway_status==="rejected" ? `${item.action==="order.cancel"?"原单：":""}${state} · ${error?.text || `柜台错误码 ${o.reject_code ?? "--"} · ${o.reject_message || "未提供错误原文"}`}` : state;
     }).join("\n");
   }
   function cell(row, value, className) {
@@ -109,7 +112,7 @@
       cell(row,orders.map(o=>String(o.order_qty)).join("\n") || "--");
       cell(row,states[item.publication.state],"command-publication").dataset.state = item.publication.state;
       cell(row,item.response ? receiptStates[item.response.state] : "尚无回执");
-      cell(row,associated(item));
+      cell(row,associated(item),"futures-broker-error");
       const td = cell(row,"");
       const details = document.createElement("details"), summary = document.createElement("summary"), pre = document.createElement("pre");
       summary.textContent = `#${item.command_id}`;

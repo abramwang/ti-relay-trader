@@ -192,10 +192,12 @@
     const rows=activeRecords(a).slice().reverse().map(r=>{
       const o=observed(r,a);
       const actual=o ? (r.kind === "cancel" && o.gateway_status !== "cancelled" ? "原单：" : "") + (orderStates[o.gateway_status] || o.gateway_status) : ["registered","not_published"].includes(r.state)?"未取得柜台受理":"暂无柜台回报";
+      const error=o && window.RelayFuturesNotices?.brokerError?.(o,a);
+      const rejection=o?.gateway_status==="rejected" ? ` · ${r.kind==="cancel"?"原单：":""}${error?.text || `柜台错误码 ${o.reject_code ?? "--"} · ${o.reject_message || "未提供错误原文"}`}` : "";
       const intent=r.kind === "submit" ? r.body.order : r.body;
       const details=r.kind==="submit" ? ` · ${intent.trade_side==="B"?"买入":"卖出"}${{O:"开仓",C:"平仓",CT:"平今",CY:"平昨"}[intent.offset_type]||intent.offset_type} · ${intent.qty} 手 × ${intent.price}` : "";
       const at=Number.isFinite(Date.parse(r.at))?new Date(r.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}):"时间未知";
-      return {r,text:`${at} · ${r.kind === "submit" ? "报单请求" : "撤单请求"} · ${intent.security_id || intent.gateway_order_id}${details} · ${states[r.state] || "待核对"} · ${actual}${r.error ? " · "+r.error : ""}`};
+      return {r,text:`${at} · ${r.kind === "submit" ? "报单请求" : "撤单请求"} · ${intent.security_id || intent.gateway_order_id}${details} · ${states[r.state] || "待核对"} · ${actual}${rejection}${r.error ? " · "+r.error : ""}`};
     });
     const signature=JSON.stringify([selected,a?.route,storageError,busy,checking,rows.map(({r,text})=>[r.body.idempotency_key,text])]);
     if(signature===renderedSignature)return;

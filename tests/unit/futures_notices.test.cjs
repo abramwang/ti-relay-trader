@@ -17,8 +17,23 @@ function fixture() {
     clicks[id]({preventDefault(){prevented=true;},stopPropagation(){stopped=true;}});
     assert.ok(prevented && stopped);
   };
-  return {nodes,clear,update:window.RelayFuturesNotices.update};
+  return {nodes,clear,...window.RelayFuturesNotices};
 }
+
+test("StatusMsg embedded code is labelled separately and cannot invent an ErrorID",()=>{
+  const f=fixture(),order={account_id:"test",gateway_order_id:"order",counter_session_id:"s",trade_date:"20261208"};
+  const d={...order,source:"adapter_context.ctp_raw.StatusMsg",embedded_code:"50077",encoding:"GB18030",message:"50077:已撤单报单被拒绝DCE:资金不够"};
+  const account={local_order_diagnostics:[d]};
+  let error=f.brokerError(order,account);
+  assert.equal(error.codeLabel,"StatusMsg 内嵌码 50077");assert.equal(error.message,d.message);
+  assert.match(error.source,/未提供独立 ErrorID/);
+  assert.equal(order.reject_code,undefined);
+  for(const field of ["account_id","gateway_order_id","counter_session_id","trade_date","source"]) {
+    assert.equal(f.brokerError(order,{local_order_diagnostics:[{...d,[field]:"other"}]}).codeLabel,"柜台错误码 --");
+  }
+  error=f.brokerError({...order,reject_code:"0031",reject_message:"native rejection"},account);
+  assert.equal(error.codeLabel,"柜台错误码 0031");assert.match(error.text,/StatusMsg：50077:/);
+});
 
 test("folded notice remains folded across unchanged polling and reopens for new evidence",()=>{
   const f=fixture();f.update("repeat","route/day/commands-1-2",true);

@@ -126,4 +126,8 @@ body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
 .futures-notice > summary button:hover { background: #60333a; }
 .futures-notice > summary button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
 .futures-notice-body { margin-top: 6px; }
+.futures-broker-rejection { margin: 8px 14px; font-size: 12px; flex-shrink: 0; }
+.futures-broker-rejection p { margin: 8px 0; white-space: pre-wrap; }
+.futures-broker-rejection small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+#futuresCommandTable .futures-broker-error { min-width: 180px; max-width: 360px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .futures-price-rejection { display: block; margin-top: 10px; border-top: 1px solid #60333a; padding-top: 8px; }

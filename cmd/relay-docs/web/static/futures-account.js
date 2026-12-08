@@ -58,7 +58,7 @@
       rows:(q.assets || []).map(r=>{const f=r.futures;return [cell(f.scope.account_id),cell(f.scope.currency_id),cell(f.scope.biz_type),...["balance","available","curr_margin","frozen_margin","frozen_cash","frozen_commission","commission","position_profit","close_profit","deposit","withdraw"].map(k=>cell(f[k],number(f[k]))),cell(f.scope_verified,f.scope_verified?"已确认":"未核验"),cell(r.captured_at,date(r.captured_at))];})
     };
     const fill=action === "fill.list.query";
-    return {columns:[fill?"成交编号":"委托编号","柜台委托号","合约","交易所","买卖","开平","价格","数量",fill?"费用":"已成交",fill?"成交时间（东八区）":"委托时间（东八区）",fill?"费用完整":"状态"],rows:(fill?q.fills||[]:q.orders||[]).map(r=>[cell(fill?r.fill_id:r.gateway_order_id),cell(r.native_ids?.order_sys_id),cell(r.symbol),cell(r.exchange),cell(r.trade_side,{B:"买入",S:"卖出"}[r.trade_side]||r.trade_side),cell(r.offset_type,{O:"开仓",C:"平仓",T:"平今",Y:"平昨"}[r.offset_type]||r.offset_type),cell(Number(fill?r.price:r.limit_price),number(fill?r.price:r.limit_price)),cell(fill?r.qty:r.order_qty),cell(fill?r.fee:r.cum_filled_qty),cell(fill?r.matched_at:r.submitted_at,date(fill?r.matched_at:r.submitted_at)),cell(fill?r.fee_complete:r.gateway_status,fill?text(r.fee_complete):({working:"已报",cancelled:"已撤单",filled:"全部成交",partially_filled:"部分成交",rejected:"已拒绝"}[r.gateway_status]||r.gateway_status))])};
+    return {columns:[fill?"成交编号":"委托编号","柜台委托号","合约","交易所","买卖","开平","价格","数量",fill?"费用":"已成交",fill?"成交时间（东八区）":"委托时间（东八区）",fill?"费用完整":"状态",...(!fill?["柜台错误码","柜台错误原文"]:[])],rows:(fill?q.fills||[]:q.orders||[]).map(r=>[cell(fill?r.fill_id:r.gateway_order_id),cell(r.native_ids?.order_sys_id),cell(r.symbol),cell(r.exchange),cell(r.trade_side,{B:"买入",S:"卖出"}[r.trade_side]||r.trade_side),cell(r.offset_type,{O:"开仓",C:"平仓",T:"平今",Y:"平昨"}[r.offset_type]||r.offset_type),cell(Number(fill?r.price:r.limit_price),number(fill?r.price:r.limit_price)),cell(fill?r.qty:r.order_qty),cell(fill?r.fee:r.cum_filled_qty),cell(fill?r.matched_at:r.submitted_at,date(fill?r.matched_at:r.submitted_at)),cell(fill?r.fee_complete:r.gateway_status,fill?text(r.fee_complete):({working:"已报",cancelled:"已撤单",filled:"全部成交",partially_filled:"部分成交",rejected:"已拒绝"}[r.gateway_status]||r.gateway_status)),...(!fill?[cell(r.reject_code),{...cell(r.reject_message),issue:true}]:[])])};
   }
   function orderObservation(a, q) {
     const fill=action==="fill.list.query", property=fill?"fills":"orders";
@@ -85,10 +85,25 @@
       return asc?delta:-delta;
     });
   }
+  function renderBrokerRejection(a) {
+    const row=loadError || a?.ledger_error ? null : (a?.local_orders||[])
+      .filter(r=>r.account_id===a.account_id && r.gateway_status==="rejected")
+      .slice().sort((x,y)=>(Date.parse(y.captured_at)||0)-(Date.parse(x.captured_at)||0))[0];
+    const signature=JSON.stringify([a?.route,row?.trade_date,row?.gateway_order_id,row?.reject_code,row?.reject_message]);
+    const error=row && window.RelayFuturesNotices?.brokerError?.(row,a);
+    window.RelayFuturesNotices?.update("futuresBrokerRejection",signature+JSON.stringify(error),Boolean(row));
+    if(!row)return;
+    el("futuresBrokerRejectionTitle").textContent=`最近柜台拒单 · ${error?.codeLabel||"柜台错误码 "+text(row.reject_code)}`;
+    el("futuresBrokerRejectionOrder").textContent=`账户 ${row.account_id} · ${row.symbol}.${row.exchange} · ${{B:"买入",S:"卖出"}[row.trade_side]||text(row.trade_side)}${{O:"开仓",C:"平仓",CT:"平今",CY:"平昨"}[row.offset_type]||text(row.offset_type)} · ${row.order_qty} 手 × ${text(row.limit_price)} · 已拒绝`;
+    el("futuresBrokerRejectionMessage").textContent=error?.message || row.reject_message || "柜台未提供错误原文";
+    el("futuresBrokerRejectionSource").textContent=error?.source || "标准拒单字段";
+    el("futuresBrokerRejectionIdentity").textContent=`交易日 ${text(row.trade_date)} · 回报 ${date(row.captured_at)}（东八区） · OrderRef ${text(row.native_ids?.order_ref)} · SysID ${text(row.native_ids?.order_sys_id)} · ${row.gateway_order_id}`;
+  }
   function render() {
     const a=accounts.find(a=>a.account_id===selected);
     window.RelayFuturesMonitor?.update(a,loadError);
     window.RelayFuturesExecution?.update(accounts,selected,loadError);
+    renderBrokerRejection(a);
     const q=a && a.queries.find(q=>q.action===action);
     const hb=a && a.heartbeat;
     el("futuresAccountTitle").textContent=a?`${a.alias || a.account_id} · ${a.account_id}`:"期货账户";
@@ -135,6 +150,8 @@
     const observation=orderObservation(a,q);
     const data=loadError || a && a.ledger_error?{columns:[],rows:[]}:factMode?factTableData(q,factFilter):tableData(observation);
     if(action==="order.list.query" && !factMode && data.columns.length){
+      data.columns.push("原始 StatusMsg");
+      data.rows.forEach((row,i)=>{row.push({...cell(window.RelayFuturesNotices?.brokerError?.(observation.orders[i],a)?.nativeMessage),issue:true});});
       data.columns.push("操作");
       data.rows.forEach((row,i)=>{row.cancelTarget=observation.orders[i];row.push(cell(""));});
     }

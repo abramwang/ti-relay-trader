@@ -219,6 +219,22 @@ python tests/integration/futures_bars_live_smoke.py \
 
 生产仅在既有线上基线更新四份网页资源，API PID2235895；独立TEST后端PID2235809，生产worker1568649/TEST收件1680756不变。无迁移、环境切换或权限变更；已打开页面需刷新加载新资源，不清原请求记录。
 
+### 柜台资金不足回报
+
+2026-12-08新增真实柜台拒单显示：委托表分列标准`reject_code`、`reject_message`和原始`StatusMsg`；本页请求、持久报撤命令及可折叠拒单提示同步显示。提示清除只改变本页展示，记录仍在，刷新可重读；不会自动重发委托。
+
+`GET /v1/futures/terminal`新增仅供展示的`local_order_diagnostics`。从已通过路由、原命令、会话及摘要校验的持久事件读取`adapter_context.ctp_raw.StatusMsg`，保留事件ID、Stream entry ID、原hex和编码。UTF-8或可逐字节往返验证的GB18030才展示文本；损坏、超长、未终止字段保持未知，不编造原因。文本中的数字前缀只叫`StatusMsg 内嵌码`，不填入标准拒单字段或冒充独立`ErrorID`。不修改OC wire、原收件正文、账本终态或资金余额。
+
+真实TEST验证（Asia/Shanghai）：
+
+- 14:22仅发布一笔A2701.DCE买开10手、限价5192，命令37，OrderRef000000010050、SDK24；未补报、撤单、平仓、结算确认或重启OC。
+- 柜台返回`rejected`、成交0；标准错误字段均null，原始文本为`50077:已撤单报单被拒绝DCE:资金不够`。终端显示原文及内嵌码50077，并注明未提供独立ErrorID；不能把测试手数规则或accepted回执当作真实错误依据。
+- 命令entry1796710921999-0、reply1796710924316-0、event1796710924552-0逐项与PG原字节/SHA一致；两条回报delivered。保留原生submitted_at14:20:25与采集时刻14:22:04的差异，不改柜台测试时钟。
+- 原始证据与截图在未跟踪目录`outputs/recovery/insufficient-funds-20261208-live/`；`01-order-entry.png`为发送前界面，`final-screenshots/07-terminal-insufficient-funds.png`和`08-native-broker-error.png`为真实已收回报。最终截图阶段全部只读；没有把合成测试图当券商回包。
+- 已向OC询问同一已存在请求是否另有ErrorID/ErrorMsg回调，不要求重测。本项已验证真实状态文本展示，不宣称独立ErrorID字段或券商最终审批通过，也不据该测试推定账户实际余额不足。
+
+104项前端回归、相关Go/vet及隔离PG/race终端测试通过；`tests/integration/futures_broker_rejection_smoke.py`在五尺寸验证标准错误/原始状态文本、注入转义、折叠清除和新拒单提示，所有API拦截，零柜台副作用。真实公网桌面/手机、刷新及清除保留通过。只更新既有生产网页基线与独立TEST后端（无迁移）；生产交易配置/worker、TEST收件器和OC均保持。
+
 ### 提示折叠与清除
 
 12月8日14:09上线：价位错误/报单失败合并为一个可折叠提示；重复平仓、重复撤单及报撤阈值提醒同样可点击标题折叠、右侧关闭图标清除当前提示。折叠保留摘要，清除仅隐藏该提示，不删除委托/请求/统计、不改变阈值、输入原价、HTML校验或服务端规则。“本页报撤请求”继续使用原生折叠，不清未决责任。
