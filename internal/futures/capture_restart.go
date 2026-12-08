@@ -218,11 +218,15 @@ func registeredCaptureTransport(ctx context.Context, tx *sql.Tx, scope CommandSc
 	if !adjusted.sameCaptureTransport(current) {
 		return false, nil
 	}
+	return registeredCaptureRunTransition(ctx, tx, scope, current, old.ServerRunID)
+}
+
+func registeredCaptureRunTransition(ctx context.Context, tx *sql.Tx, scope CommandScope, current TestQueryTarget, oldRunID string) (bool, error) {
 	var proven bool
 	err := tx.QueryRowContext(ctx, `WITH RECURSIVE runs(run_id,depth) AS (
         SELECT $5::text,0 UNION ALL
         SELECT t.new_run_id,r.depth+1 FROM runs r JOIN futures_capture_run_transitions t ON t.old_run_id=r.run_id
         WHERE t.route_key=$1 AND t.source_id=$2 AND t.epoch=$3 AND t.command_group=$4 AND r.depth<64
-    ) SELECT EXISTS(SELECT 1 FROM runs WHERE run_id=$6)`, string(commandRouteBytes(scope.Route)), current.SourceID, current.Epoch, current.Group, old.ServerRunID, current.ServerRunID).Scan(&proven)
+    ) SELECT EXISTS(SELECT 1 FROM runs WHERE run_id=$6)`, string(commandRouteBytes(scope.Route)), current.SourceID, current.Epoch, current.Group, oldRunID, current.ServerRunID).Scan(&proven)
 	return proven, err
 }

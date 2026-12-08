@@ -150,5 +150,5 @@ func safeError(err error) error {
 			return known
 		}
 	}
-	return errors.New("CTP capture stopped; check TEST source, schema and durable ownership; no automatic restart or commands")
+	return errors.New("CTP capture stopped; check TEST source, schema and durable ownership; capture never sends commands")
 }

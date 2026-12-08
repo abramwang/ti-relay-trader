@@ -72,6 +72,11 @@ func (r *TerminalReader) executionTarget(ctx context.Context, scope CommandScope
 		if a.Scope != scope || a.Execution == nil {
 			continue
 		}
+		current, err := r.currentAccount(ctx, i)
+		if err != nil {
+			return TestQueryTarget{}, ErrQueryPublishGate
+		}
+		a = current
 		h, _, issue := r.connection(ctx, i)
 		if issue != "" || h == nil || h.SessionID == "" || h.TradeDate == nil || h.ConnectionGeneration == nil || *h.ConnectionGeneration < 1 || time.Since(h.ProducedAt) < 0 || time.Since(h.ProducedAt) >= 5*time.Second || !h.BrokerReady || !h.SettlementConfirmed || h.StateText == "stopping" || h.State == "STOPPED" || h.RuntimeBlockedReason != "" {
 			return TestQueryTarget{}, ErrQueryPublishGate

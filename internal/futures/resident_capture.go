@@ -26,20 +26,21 @@ func DefaultResidentCaptureOptions() ResidentCaptureOptions {
 }
 
 type ResidentCaptureProgress struct {
-	Mode               string               `json:"mode"`
-	Phase              string               `json:"phase"`
-	At                 time.Time            `json:"at"`
-	Stream             string               `json:"stream"`
-	SourceID           string               `json:"source_id"`
-	Checkpoint         HeartbeatCheckpoint  `json:"checkpoint"`
-	CheckpointVerified bool                 `json:"checkpoint_verified"`
-	Captured           int                  `json:"captured"`
-	StopReason         string               `json:"stop_reason,omitempty"`
-	FailureStage       string               `json:"failure_stage,omitempty"`
-	FailureReason      string               `json:"failure_reason,omitempty"`
-	BusinessAuthorized bool                 `json:"business_authorized"`
-	LocalProjection    *LocalProjectionPage `json:"local_projection,omitempty"`
-	ReplyProjection    *ReplyProjectionPage `json:"reply_projection,omitempty"`
+	Mode               string                `json:"mode"`
+	Phase              string                `json:"phase"`
+	At                 time.Time             `json:"at"`
+	Stream             string                `json:"stream"`
+	SourceID           string                `json:"source_id"`
+	Checkpoint         HeartbeatCheckpoint   `json:"checkpoint"`
+	CheckpointVerified bool                  `json:"checkpoint_verified"`
+	Captured           int                   `json:"captured"`
+	StopReason         string                `json:"stop_reason,omitempty"`
+	FailureStage       string                `json:"failure_stage,omitempty"`
+	FailureReason      string                `json:"failure_reason,omitempty"`
+	BusinessAuthorized bool                  `json:"business_authorized"`
+	LocalProjection    *LocalProjectionPage  `json:"local_projection,omitempty"`
+	ReplyProjection    *ReplyProjectionPage  `json:"reply_projection,omitempty"`
+	RestartReview      *CaptureRestartReview `json:"restart_review,omitempty"`
 }
 
 func (o ResidentCaptureOptions) validate() error {

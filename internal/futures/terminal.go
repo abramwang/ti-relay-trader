@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -193,13 +194,20 @@ func (r *TerminalReader) snapshot(ctx context.Context, includeQueries bool) []Te
 		cancel()
 		if a.Execution != nil {
 			cctx, ccancel := context.WithTimeout(ctx, 2*time.Second)
+			current, err := r.currentAccount(cctx, i)
+			if err == nil {
+				a.ServerRunID = current.ServerRunID
+			}
 			t := TestQueryTarget{SourceID: a.SourceID, ServerRunID: a.ServerRunID, Epoch: a.Epoch, Group: a.Execution.CommandGroup}
 			if h := item.Heartbeat; h != nil && h.TradeDate != nil && h.ConnectionGeneration != nil {
 				t.CounterSessionID = h.SessionID
 				t.TradeDate = *h.TradeDate
 				t.ConnectionGeneration = *h.ConnectionGeneration
 			}
-			v, _, _ := readCaptureHealth(cctx, r.db, a.Scope, t)
+			v := CaptureHealthView{State: "unavailable"}
+			if err == nil {
+				v, _, _ = readCaptureHealth(cctx, r.db, a.Scope, t)
+			}
 			item.Capture = &v
 			ccancel()
 		}
@@ -234,7 +242,13 @@ func (r *TerminalReader) snapshot(ctx context.Context, includeQueries bool) []Te
 }
 
 func (r *TerminalReader) connection(ctx context.Context, index int) (*AdvertisedHeartbeat, string, string) {
-	a := r.manifest.Accounts[index]
+	a, bindingErr := r.currentAccount(ctx, index)
+	if bindingErr != nil {
+		if errors.Is(bindingErr, ErrStreamIdentity) {
+			return nil, "unavailable", "source_changed"
+		}
+		return nil, "unavailable", "redis_unavailable"
+	}
 	client := r.sources[index].reader.client
 	prefix := strings.TrimSuffix(queryReplyStream(a.Scope.Route), "reply")
 	info, err := client.Info(ctx, "server").Result()

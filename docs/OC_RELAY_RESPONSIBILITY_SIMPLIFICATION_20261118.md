@@ -2,6 +2,45 @@
 
 日期：2026-11-18，Asia/Shanghai。发送方：Relay；接收方：OC。
 
+## 12月8日UTC正常重启自动接续已启用
+
+用户明确：完全匹配的正常重启无需OC人工回签。23:34 UTC已将本轮源码用于独立TEST后端PID2809666及收件器PID2809665；下面23:19的手工恢复及旧“自动接续尚未实现”说明是历史时点。生产API/worker不动，无迁移、OC操作、结算或柜台命令。
+
+- 普通OC每日启停仍自动跟随真实新session/代次/TradingDay，不每天修改目标配置，不复用昨日ready。
+- 托管收件配置增加可选`auto_reconcile_redis_restart=true`，默认false，只能配合两类已登记命令投影同时启用；当前飞泰独立TEST已开启。收到明确运输绑定变化后先停止两条收件及健康许可，再复用既有维护事务，核对固定来源、路由、epoch/两组、全部已收原文及已发布命令、owner/cursor。只在Redis run变化且证据连续时更新PG并续收，不写Redis或重发命令。
+- 终端、报撤目标解析和连接日志只跟随PG已提交的同范围转换证明，不从任意首条心跳或新run_id学习可信来源。原清单/服务启动配置保留；接收器下次启动从已核验绑定继续，无需同步改文件。维护提交本身不授予交易能力，新鲜心跳、实际结算状态、原交易权限及正常接收健康仍分别检查。
+- 丢失/变更原文、不同epoch/组/来源、执行发布未知、占用冲突、PG/投影失败继续停止，不用自动接续掩盖。网络读故障沿原有有界退避处理；Unix socket重启时仅实际dial/ENOENT按连接暂不可达处理，不把一般缺文件或数据库错误改成可重试。
+- 仍有60秒连续性核验预算及既有转换链/历史保留边界，不宣称任意数据量、Redis误删或未收历史缺口可自动修复。生产收件没有启用此TEST功能，也不在现场主动重启Redis取证。
+
+验证：`go test ./... -count=1`及相关`go vet`通过；隔离PG/Redis的接续、原会话回报及反例race回归22.431秒通过；补齐终端新目标/连接日志后，真实隔离Redis正常停止重启、缺原文、改epoch、未知发布、未启用自动模式等测试连续两轮通过（22.013秒）。原配置重新启动接收器无需重复核验，且无新心跳时仍不能取得报单目标。首次补验暴露Unix socket停机间隙未分类、合成心跳误用UTC格式，分别补了精确网络分类及修正夹具时间；没有放宽业务心跳编码或跳过反例。
+
+部署配置及日志在`.runtime/feitai-test/recovery-20261208T2320Z/capture-auto.json`、`worker-auto.log`、`backend-auto.log`，私有材料不入Git。公网已确认收件running/ready、持续报撤授权true，新a9ad会话自动识别。当前仍为`settlement_not_confirmed/query_scheduler_busy`、报撤false，这是OC实际运行异常；其核查不是正常重启审批，不要求重新传run_id/session或再次确认结算。
+
+## 12月8日UTC重启后不可报单排查
+
+本节观测时间使用UTC，原始心跳的`+08:00`时间与柜台TradingDay保持原值。用户通知OC已重启后，Relay仅读取Redis/PG及终端，随后恢复自身TEST接收；未操作OC、确认结算、查询柜台、报撤或切换生产。
+
+### 两处独立阻断
+
+- TEST Redis实际run_id由`84d6e0d7e2af3e3827367cab0f9d8476796a8bf7`变为`20dc0e0f9a4cbef94b60a9fe9f57d5147f9f77ca`；23:16 UTC实测uptime1448秒，表明Redis实例也重新启动，并非OC换session导致run_id变化。原Relay收件器22:51:47 UTC因`source_epoch_or_group_changed`停止；终端返回`source_changed/relay_capture_unavailable`，但报撤授权及持续授权本来就是true。
+- OC新会话`ctpproc-a9ad6cacb52b3ff4b337b4339f9bb1b4`、代次1，实际登录回调时间`2026-12-09T07:10:39.692+08:00`，TradingDay仍为`20261208`。23:16至23:19 UTC独立采样持续`broker_ready=true`、`settlement_confirmed=false`、`query_scheduler_busy`，报单/撤单/查询均false；恢复状态true、blocking0。不能从持续忙推断具体在途SDK请求或自动补做结算，也不将自然日替换柜台交易日。
+
+### Relay已完成
+
+先备份独立库`relay_ctp_feitai_r29_20261201_test`，暂停单独TEST API，复用既有`--reconcile-redis-restart`维护入口；固定端点、来源、epoch和两命令组均核对。115条已收reply/event共441246字节、42条已发布命令与Redis原entry/body/SHA一致，无未知发布被转换为可重发。核验和绑定更新在原PG事务完成，不写Redis、不创建组、不清PEL或重发旧命令。
+
+仅原版本TEST后端与收件器恢复为PID2775491/2775490，reply cursor仍`1796718558322-0`、event仍`1796718558900-0`；启动按既有锁接管owner，115条原文和两条隔离记录保留。23:19 UTC公网接口`connection_error=null`、`capture.ready=true/state=running`，授权仍true；剩余不可执行是上述OC状态，未宣称报单恢复。两命令流尾及reply/event尾前后不变，新会话SDK报撤计数均0。
+
+Redis命令组报告query lag39、trade lag45，但各组last-delivered均等于对应Stream尾、PEL均0；保留这一统计差异，不填写lag0，不据它重放旧命令。已收原文一致不证明所有从未收件记录均无缺口，也不替代OC本地责任审查。普通OC新session可自动识别；Redis实例重启的自动连续性核验/接续仍未实现，此次为显式维护。
+
+生产API PID2330329及worker PID1568649不动，`/v1/status`实读production/ok、6配置/3启用/2可交易；涌盈388仍仅采集，未因日期变化自动开放。此前委托/持仓保留，本轮未处理或推定其终态。
+
+证据及备份在`.runtime/feitai-test/recovery-20261208T2320Z/`；只读前后核验为`terminal-inspection-20261208T231624Z.json`及`terminal-inspection-20261208T231916Z.json`，均为私有运行材料，不入Git。没有新增产品代码或数据库迁移。
+
+### OC最小下一步
+
+只读检查本会话占用查询槽的实际请求、类型和开始时间，启动结算状态查询是否已完成、回包匹配结果及首个实际错误。Relay已收到新鲜完整心跳，无需用户再转交run_id/session；不要为排查重启、发新查询或重复确认结算。`query_scheduler_busy`持续数分钟不是根因结论；需用原有审计定位后再修，不能简单置ready或把本地授权替换为柜台已就绪。
+
 ## 12月7日新会话真实报撤与终端核验通过
 
 21:32北京时间，用户通知新版OC已启动后，Relay通过生产站点的独立TEST入口完成一笔报单及对应撤单。下方20:08“等待新鲜心跳”的记录为此前时点，不再代表当前不可交易。没有重启任何服务、改授权、确认结算、补发旧命令或平仓，生产仍6配置/3启用/2允许交易，涌盈388交易关闭。

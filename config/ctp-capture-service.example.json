@@ -20,5 +20,6 @@
   },
   "initial_checkpoints": {"reply": {"owner": "", "cursor": "0-0"}, "event": {"owner": "", "cursor": "0-0"}},
   "project_local_events": false,
-  "project_replies": false
+  "project_replies": false,
+  "auto_reconcile_redis_restart": false
 }

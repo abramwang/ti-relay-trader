@@ -42,10 +42,13 @@ func residentFixture(t *testing.T) (context.Context, *TestStreamSource, *StreamS
 	return residentFixtureForSource(t, sourceFixture())
 }
 
-func residentFixtureForSource(t *testing.T, config TestSourceConfig) (context.Context, *TestStreamSource, *StreamStore, *TestQueryPublisher, ResidentCaptureOptions) {
+func residentFixtureForSource(t *testing.T, config TestSourceConfig, redisReady ...func(*localStorageRedis)) (context.Context, *TestStreamSource, *StreamStore, *TestQueryPublisher, ResidentCaptureOptions) {
 	t.Helper()
 	db, _, ctx := queryTestDB(t)
 	r := newLocalStorageRedis(t)
+	for _, ready := range redisReady {
+		ready(r)
+	}
 	config.RedisURL = "unix://" + r.socket
 	source, err := NewTestStreamSource(config)
 	if err != nil {

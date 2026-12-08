@@ -212,6 +212,11 @@ func (r *TerminalReader) connectionLogs(ctx context.Context, index int, o Termin
 	if index >= len(r.sources) {
 		return out, ErrStreamIdentity
 	}
+	current, err := r.currentAccount(ctx, index)
+	if err != nil {
+		return out, err
+	}
+	a = current
 	client := r.sources[index].reader.client
 	prefix := strings.TrimSuffix(queryReplyStream(a.Scope.Route), "reply")
 	check := func() error {

@@ -33,6 +33,8 @@ func TestCaptureReadErrorsAreScopedAndRedacted(t *testing.T) {
 	}{
 		{io.EOF, true}, {io.ErrUnexpectedEOF, true}, {syscall.ECONNRESET, true},
 		{&net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNREFUSED}, true},
+		{&net.OpError{Op: "dial", Net: "unix", Err: syscall.ENOENT}, true},
+		{syscall.ENOENT, false},
 		{context.DeadlineExceeded, true}, {context.Canceled, false},
 		{redis.Nil, false}, {errors.New("NOAUTH secret-endpoint"), false},
 		{errors.New("WRONGTYPE"), false}, {ErrStreamHistory, false},

@@ -12,15 +12,16 @@ import (
 // This is explicit TEST configuration, never discovered from active-config or
 // an incoming heartbeat. InitialCheckpoints authorize the first adoption only.
 type CaptureServiceConfig struct {
-	Version            string              `json:"version"`
-	ServiceID          string              `json:"service_id"`
-	Database           string              `json:"database"`
-	DeploymentID       string              `json:"deployment_id"`
-	Scope              CommandScope        `json:"scope"`
-	Target             TestQueryTarget     `json:"target"`
-	InitialCheckpoints ResidentCheckpoints `json:"initial_checkpoints"`
-	ProjectLocalEvents bool                `json:"project_local_events"`
-	ProjectReplies     bool                `json:"project_replies"`
+	Version                   string              `json:"version"`
+	ServiceID                 string              `json:"service_id"`
+	Database                  string              `json:"database"`
+	DeploymentID              string              `json:"deployment_id"`
+	Scope                     CommandScope        `json:"scope"`
+	Target                    TestQueryTarget     `json:"target"`
+	InitialCheckpoints        ResidentCheckpoints `json:"initial_checkpoints"`
+	ProjectLocalEvents        bool                `json:"project_local_events"`
+	ProjectReplies            bool                `json:"project_replies"`
+	AutoReconcileRedisRestart bool                `json:"auto_reconcile_redis_restart,omitempty"`
 }
 
 func DecodeCaptureServiceConfig(raw []byte) (CaptureServiceConfig, error) {
@@ -47,6 +48,9 @@ func (c CaptureServiceConfig) Validate() error {
 		validateCaptureCheckpoint(c.InitialCheckpoints.Reply) != nil || validateCaptureCheckpoint(c.InitialCheckpoints.Event) != nil {
 		return ErrStreamIdentity
 	}
+	if c.AutoReconcileRedisRestart && (!c.ProjectReplies || !c.ProjectLocalEvents) {
+		return ErrStreamIdentity
+	}
 	return nil
 }
 
@@ -54,8 +58,9 @@ func (c CaptureServiceConfig) Validate() error {
 // lease as the operator CLI. Only the process deadline and per-run record
 // budget differ. Storage capacity and all source/identity checks remain.
 // Backlog pressure pauses reads while existing projections continue. Other
-// failures stop both lanes; only Redis read-network failures reconnect. This
-// entry never restarts OC or publishes commands.
+// failures stop both lanes; Redis read-network failures reconnect. Explicit
+// auto reconciliation additionally verifies retained history after a run change.
+// This entry never restarts OC or publishes commands.
 // With both projectors enabled, capture follows registered publications across
 // OC sessions/days on the same transport. Target session fields are a bootstrap
 // context, not a daily permit; new sends still require the live heartbeat.
@@ -63,6 +68,9 @@ func RunTestCaptureService(ctx context.Context, source *TestStreamSource, store 
 	if config.Validate() != nil || ctx.Done() == nil || source == nil || verifier == nil ||
 		source.scope != config.Scope || verifier.target != config.Target {
 		return ErrStreamIdentity
+	}
+	if config.AutoReconcileRedisRestart {
+		return runRestartAwareCapture(ctx, source, store, verifier, config, emit)
 	}
 	return followTestPairMode(ctx, source, store, verifier, DefaultResidentCaptureOptions(), config.InitialCheckpoints, emit, config.ProjectLocalEvents, &config)
 }

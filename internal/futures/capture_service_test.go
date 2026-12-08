@@ -19,9 +19,9 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-func captureServiceFixture(t *testing.T) (context.Context, *TestStreamSource, *StreamStore, *TestQueryPublisher, CaptureServiceConfig) {
+func captureServiceFixture(t *testing.T, redisReady ...func(*localStorageRedis)) (context.Context, *TestStreamSource, *StreamStore, *TestQueryPublisher, CaptureServiceConfig) {
 	t.Helper()
-	ctx, source, existing, verifier, _ := residentFixture(t)
+	ctx, source, existing, verifier, _ := residentFixtureForSource(t, sourceFixture(), redisReady...)
 	pg, err := pgx.ParseConfig(os.Getenv("RELAY_FUTURES_TEST_DATABASE_URL"))
 	if err != nil || !strings.HasPrefix(pg.Host, "/tmp/relay-futures-pg.") {
 		t.Fatal("service tests require disposable local PG")
