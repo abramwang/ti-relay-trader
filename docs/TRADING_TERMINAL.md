@@ -24,6 +24,8 @@ http://relay-trader.quantstage.com/trade
 
 该页面在文档门户模式下直接同源调用 `/v1/*` API。9092 使用未跟踪 `config/relay.prod.yaml` 连接生产 PostgreSQL/Redis；当前账户启停及交易权限以服务端配置和 README 恢复卡片为准。独立 `/futures-test/` 通过受限同源代理连接 TEST 后端，不切换生产主服务。测试/生产选择由服务端配置和启动护栏控制，浏览器与 SDK 不携带环境凭据。
 
+独立测试终端的浏览器标题为“relay期货量化交易系统”，只读/可交易模式一致；页面内仍保留TEST及权限标记。生产 `/trade` 标题保持“Relay Trader - 交易终端”。
+
 ## 实现结构
 
 交易终端不复用文档门户的普通文章外壳，而是全屏工作台模板：

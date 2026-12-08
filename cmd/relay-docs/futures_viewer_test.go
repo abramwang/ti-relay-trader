@@ -153,6 +153,29 @@ func TestFuturesViewerPageAndProductionLinkRemainSeparate(t *testing.T) {
 	}
 }
 
+func TestFuturesViewerTitleDoesNotRenameProductionTerminal(t *testing.T) {
+	s, _ := viewerFixture(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("page rendering must not contact backend")
+	}))
+	for _, trading := range []bool{false, true} {
+		s.cfg.Service.FuturesTestTradingEnabled = trading
+		h, err := s.futuresViewerHandler()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/futures-test/", nil))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "<title>relay期货量化交易系统</title>") {
+			t.Fatalf("trading=%v: incorrect TEST terminal title", trading)
+		}
+	}
+	w := httptest.NewRecorder()
+	s.handleTradeTerminal(w, httptest.NewRequest("GET", "/trade", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "<title>Relay Trader - 交易终端</title>") {
+		t.Fatal("production terminal title changed")
+	}
+}
+
 func TestFuturesViewerLogsStayReadOnlyAndScopedToTestBackend(t *testing.T) {
 	calls := 0
 	_, h := viewerFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
