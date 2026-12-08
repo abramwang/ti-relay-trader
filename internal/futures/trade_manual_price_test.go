@@ -3,6 +3,7 @@ package futures
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -122,9 +123,16 @@ func TestManualOrderServiceDoesNotFetchQuoteOrRepeatPublication(t *testing.T) {
 		t.Fatal("duplicate submission", err)
 	}
 	r.IdempotencyKey = "off-tick"
-	r.Order.Price = "1.1"
-	if _, err = s.Submit(ctx, r); err == nil || f.appends.Load() != 1 {
-		t.Fatal("off tick accepted")
+	for _, price := range []Price{"1.1", "1.000000001", "5195.500"} {
+		r.Order.Price = price
+		for attempt := 0; attempt < 2; attempt++ {
+			_, err = s.Submit(ctx, r)
+			var rejected *OrderPriceTickError
+			if !errors.As(err, &rejected) || !errors.Is(err, ErrStreamIdentity) || rejected.Price != price || rejected.Tick != "1" ||
+				f.appends.Load() != 1 || storedCount(t, db, "futures_commands") != 1 || storedCount(t, db, "futures_test_trade_publications") != 1 {
+				t.Fatal("off tick must reject before registration/publication without changing price", err)
+			}
+		}
 	}
 	r.IdempotencyKey = "no-position"
 	r.Order.Price = "1"

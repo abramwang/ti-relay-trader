@@ -58,6 +58,20 @@ node --test tests/unit/futures*.test.cjs
 
 浏览器1440/390像素回归拦截全部API：首次撤单只有一笔模拟发布，第二次点击仅提示/计数，不再次POST；显示原委托的数量/价格及柜台状态，刷新后本页拦截保持。所有合成输出标明synthetic，不投递真实账户。JS另覆盖首笔在途时重复、持久发布记录使新页面拒绝重撤、错账户/目标不混用。真实页面截图可复用已有已撤委托验证拦截，不应为了截图自动重报或重撤。
 
+## 期货最小变动价位拒绝
+
+`trade_manual_price_test.go`使用隔离PG验证错误价重复提交仍不登记/发布，原价保留、合法价正常处理且重复原请求不重发；API回归验证400/BAD_REQUEST及`error.detail.reason=price_off_tick`。JS覆盖整数、小数及9位精度tick、HTML与程序提交拦截、错误信息保持/修正清除和服务端中文拒绝展示。
+
+```bash
+scripts/test-futures-postgres.sh -run 'TestManualOrderService|TestOrderService' -timeout 4m
+node --test tests/unit/futures*.test.cjs
+.venv/bin/python tests/integration/futures_price_tick_smoke.py \
+  --base-url http://127.0.0.1:19208 \
+  --output outputs/recovery/price-tick-new-check
+```
+
+浏览器需要已有页面服务，拦截所有API且禁止写请求：在1440/390像素输入5195.5、tick=1，点击报单后检查中文价位错误/失败、原值保留、绕过HTML仍不发送及改正不自动下单。使用虚构账户且输出标记synthetic；真实合约/柜台界面取证需独立负向验收，不向真实Stream发送测试夹具。
+
 ## 期货存储故障心跳
 
 11-24原文接续：`ctp_blocked_heartbeat_review_20261124.json`原样保存用户附件，SHA256=`fe973c0030366fe9725d555f529487eb1dda594a5505070f8d4c7242ecfb24f2`。JSON/SQLite两组各3条`published_blocked_heartbeats[].body`，均1515字节；另有2条启动观察。全部是OC测试替身输出，真实SDK/Redis均false，禁止向业务账户流投递。

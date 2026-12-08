@@ -39,6 +39,47 @@ function previewResponse(intent) {
     blockers:["publication_not_connected","relay_account_read_only"],
     quote:{preparation:{valid_until:new Date(Date.now()+4000).toISOString(),market:{price_tick:"0.000000001"}}}};
 }
+function priceValidationContext() {
+  const intent={account_id:"600102001",security_id:"A2701.DCE",trade_date:"20261208",trade_side:"B",offset_type:"O",hedge_type:"speculation",qty:2,price:"5195.5"};
+  const nodes={futuresPriceError:{},futuresPriceRejection:{}};
+  const input={value:intent.price,attributes:{},setCustomValidity(s){this.validationMessage=s;},setAttribute(k,v){this.attributes[k]=v;}};
+  const state={}, metadata={price_tick:1};let submits=0,futures=true;
+  const ctx=context(["exactPriceUnits","futuresPriceViolation","syncFuturesPriceValidation","rejectFuturesPrice","submitOrder"],{
+    state,els:{priceInput:input,orderAccount:{value:intent.account_id}},byID:id=>nodes[id],
+    futuresPreviewIntent:()=>intent,futuresMarketSelected:()=>futures,isFuturesSecurityID:()=>true,
+    priceMetadataCandidates:()=>[metadata],updateRisk(){},window:{RelayFuturesExecution:{submit:()=>submits++}},
+  });
+  return {ctx,intent,metadata,nodes,input,state,submits:()=>submits,setFutures:v=>{futures=v;}};
+}
+test("futures tick check is exact, preserves price, and accepts decimal-equivalent multiples",()=>{
+  const p=priceValidationContext();
+  for(const [price,tick,invalid] of [["5195.5",1,true],["5195.000",1,false],["10.1",0.2,true],["10.20",0.2,false],
+    ["10.001",0.005,true],["10.005",0.005,false],["100",5,false],["101",5,true],
+    ["1.000000001","0.1",true],["1.000000001",1e-9,false],["100.00",10,false]]) {
+    p.intent.price=price;p.metadata.price_tick=tick;
+    assert.equal(Boolean(p.ctx.futuresPriceViolation()),invalid,`${price}/${tick}`);
+    assert.equal(p.intent.price,price);
+  }
+  for(const value of ["1e3","NaN","-1","01","1.0000000001","9".repeat(65)])assert.equal(p.ctx.exactPriceUnits(value),null);
+  p.intent.price="5195.5";delete p.metadata.price_tick;
+  assert.equal(p.ctx.futuresPriceViolation(),null); // No fabricated tick; server still validates independently.
+});
+test("invalid price has persistent failure evidence, bypassed HTML submit still cannot call execution",async()=>{
+  const p=priceValidationContext();p.ctx.syncFuturesPriceValidation();
+  assert.match(p.input.validationMessage,/5195\.5.*最小变动价位 1/);
+  assert.equal(p.input.attributes["aria-invalid"],"true");
+  await p.ctx.submitOrder({preventDefault(){}});
+  assert.equal(p.submits(),0);assert.match(p.nodes.futuresPriceRejection.textContent,/报单失败.*Relay 校验拒绝/);
+  assert.match(p.nodes.futuresPriceRejection.textContent,/2 手 × 5195\.5/);
+  assert.match(p.nodes.futuresPriceRejection.textContent,/未发送柜台/);
+  p.ctx.syncFuturesPriceValidation();assert.equal(p.nodes.futuresPriceRejection.hidden,false);
+  p.intent.price="5195";p.ctx.syncFuturesPriceValidation();
+  assert.equal(p.nodes.futuresPriceError.hidden,true);assert.equal(p.nodes.futuresPriceRejection.hidden,true);
+  assert.equal(p.input.validationMessage,"");
+  await p.ctx.submitOrder({preventDefault(){}});assert.equal(p.submits(),1);
+  p.intent.price="5195.5";p.ctx.rejectFuturesPrice();p.setFutures(false);p.ctx.syncFuturesPriceValidation();
+  assert.equal(p.input.validationMessage,"");assert.equal(p.nodes.futuresPriceRejection.hidden,true);
+});
 test("order preview preserves decimal price, never submits, and expires visibly", async () => {
   const calls=[];
   const p=previewContext(async (path, options)=>{calls.push([path,options]);return previewResponse(options.body);});
@@ -233,7 +274,7 @@ test("manual futures submission cannot fall through to the stock endpoint", asyn
   let writes = 0;
   const ctx = context(["submitOrder"], {
     els: { orderAccount: { value: "00030484" } }, state: {}, window:{},
-    futuresMarketSelected: () => true, updateRisk: () => {}, showToast: () => {},
+    futuresMarketSelected: () => true, rejectFuturesPrice: () => false, updateRisk: () => {}, showToast: () => {},
     request: async () => { writes++; },
   });
   await ctx.submitOrder({ preventDefault() {} });

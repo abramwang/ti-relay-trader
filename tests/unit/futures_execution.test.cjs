@@ -41,6 +41,18 @@ function response(url,opts) {
 function record(p) { return JSON.parse([...p.storage.values()][0])[0]; }
 function row(p) { return {account_id:p.a.account_id,trade_date:"20261119",counter_session_id:"new",gateway_order_id:"relay-web-order-original",symbol:"rb2701",exchange:"SHFE",gateway_status:"working",leaves_qty:1}; }
 
+test("server off-tick rejection preserves the original intention and is not an unknown order or retry",async()=>{
+  const p=fixture();p.intent.price="3000.500";
+  p.ctx.fetch=async(u,o)=>{p.calls.push([u,o]);return {ok:false,status:400,headers:{get:()=>"application/json"},json:async()=>({ok:false,error:{code:"BAD_REQUEST",message:"price off tick",detail:{reason:"price_off_tick",price:"3000.500",price_tick:"1",command_published:false}}})};};
+  await p.engine.submit(p.intent);
+  const r=record(p);assert.equal(r.state,"rejected");assert.equal(r.body.order.price,"3000.500");
+  assert.match(r.error,/价格 3000\.500.*最小变动价位 1.*未发送柜台/);
+  assert.equal(r.result,undefined);
+  p.advance(6000);for(const fn of p.intervals)await fn();
+  assert.equal(p.calls.length,1);
+  assert.equal(p.engine.sync({...p.intent,price:"3000"}).enabled,true);
+});
+
 test("duplicate close warning is included in confirmation without disabling existing gates",async()=>{
   const p=fixture();
   p.ctx.window.RelayFuturesMonitor={closeWarning:()=>"重复平仓提醒：已发布 1 笔，本次第 2 笔"};

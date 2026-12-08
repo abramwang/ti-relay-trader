@@ -7519,12 +7519,13 @@
     updateBatchGuard();
     renderFuturesContext();
     syncFuturesOrderPreview();
+    const priceViolation = syncFuturesPriceValidation();
     if (futuresMarketSelected()) {
       const eligibility = window.RelayFuturesExecution?.sync(futuresPreviewIntent());
       els.submitOrderButton.disabled = !eligibility?.enabled;
       els.submitOrderButton.textContent = eligibility?.label || (eligibility?.enabled ? "TEST 报单" : "期货报单不可用");
-      els.submitOrderButton.title = eligibility?.reason || "期货交易未开放";
-      els.riskAlert.textContent = eligibility?.reason || "只读行情 · 期货报撤单未开放";
+      els.submitOrderButton.title = priceViolation?.message || eligibility?.reason || "期货交易未开放";
+      els.riskAlert.textContent = priceViolation ? "价位校验未通过 · 不会发送柜台" : eligibility?.reason || "只读行情 · 期货报撤单未开放";
       const repeatAlert=byID("futuresCloseRepeatHint");
       if(repeatAlert){repeatAlert.textContent=eligibility?.repetitionWarning||"";repeatAlert.hidden=!eligibility?.repetitionWarning;}
       return;
@@ -7565,6 +7566,53 @@
       qty: Number(els.qtyInput.value),
       price: els.priceInput.value.trim()
     };
+  }
+
+  function exactPriceUnits(value) {
+    // Match the server's nine-decimal price syntax without float rounding.
+    const text = String(value);
+    if (text.length > 64 || !/^(0|[1-9][0-9]*)(\.[0-9]{1,9})?$/.test(text)) return null;
+    const [whole, fraction = ""] = text.split(".");
+    return BigInt(whole + fraction.padEnd(9, "0"));
+  }
+
+  function futuresPriceViolation() {
+    if (!futuresMarketSelected()) return null;
+    const intent = futuresPreviewIntent();
+    if (!isFuturesSecurityID(intent.security_id)) return null;
+    const metadata = priceMetadataCandidates({security_id:intent.security_id}).find(item => item.price_tick != null && item.price_tick !== "");
+    let tick = metadata?.price_tick;
+    if (typeof tick === "number" && Number.isFinite(tick)) {
+      const text = tick.toFixed(9);
+      tick = Number(text) === tick ? text.replace(/\.?0+$/, "") : "";
+    }
+    const priceUnits = exactPriceUnits(intent.price), tickUnits = exactPriceUnits(tick);
+    if (priceUnits === null || priceUnits <= 0n || tickUnits === null || tickUnits <= 0n || priceUnits % tickUnits === 0n) return null;
+    return {intent, tick:String(tick), message:`价格 ${intent.price} 不符合最小变动价位 ${tick}，须为其整数倍。`};
+  }
+
+  function syncFuturesPriceValidation() {
+    const violation = futuresPriceViolation(), alert = byID("futuresPriceError"), result = byID("futuresPriceRejection");
+    els.priceInput.setCustomValidity(violation?.message || "");
+    els.priceInput.setAttribute("aria-invalid", String(Boolean(violation)));
+    if (alert) { alert.hidden = !violation; alert.textContent = violation?.message || ""; }
+    if (state.futuresRejectedPriceSignature && state.futuresRejectedPriceSignature !== JSON.stringify(violation)) {
+      state.futuresRejectedPriceSignature = "";
+      if (result) { result.hidden = true; result.textContent = ""; }
+    }
+    return violation;
+  }
+
+  function rejectFuturesPrice() {
+    const violation = syncFuturesPriceValidation();
+    if (!violation) return false;
+    state.futuresRejectedPriceSignature = JSON.stringify(violation);
+    const {intent} = violation, result = byID("futuresPriceRejection");
+    if (result) {
+      result.hidden = false;
+      result.textContent = `报单失败 · Relay 校验拒绝\n${intent.account_id} · ${intent.security_id}\n${intent.trade_side === "B" ? "买入" : "卖出"}${{O:"开仓",C:"平仓",CT:"平今",CY:"平昨"}[intent.offset_type] || ""} · ${intent.qty} 手 × ${intent.price}\n${violation.message}\n未发送柜台 · 未产生柜台委托`;
+    }
+    return true;
   }
 
   function syncFuturesOrderPreview() {
@@ -7627,6 +7675,7 @@
     event.preventDefault();
     const accountID = els.orderAccount.value || state.activeAccount;
     if (futuresMarketSelected()) {
+      if (rejectFuturesPrice()) return;
       if (window.RelayFuturesExecution) await window.RelayFuturesExecution.submit(futuresPreviewIntent());
       updateRisk();
       return;
@@ -8023,6 +8072,9 @@
     els.priceInput.addEventListener("input", () => {
       state.priceEdited = true;
       updateRisk();
+    });
+    els.priceInput.addEventListener("invalid", event => {
+      if (rejectFuturesPrice()) event.preventDefault();
     });
     els.qtyInput.addEventListener("input", updateRisk);
     els.marketSelector.addEventListener("change", () => {

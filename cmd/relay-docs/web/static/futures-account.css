@@ -115,3 +115,6 @@ body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
   .futures-query-table-wrap { max-height: 310px; }
   .futures-account-entry { max-width: 180px; }
 }
+.futures-price-rejection { white-space: pre-wrap; overflow-wrap: anywhere; }
+#futuresPriceError[hidden], #futuresPriceRejection[hidden] { display: none !important; }
+.market-futures #priceInput[aria-invalid="true"] { border-color: #e5484d; }

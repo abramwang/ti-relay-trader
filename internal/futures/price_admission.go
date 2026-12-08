@@ -12,6 +12,18 @@ type priceAdmissionError string
 func (e priceAdmissionError) Error() string { return "futures price admission: " + string(e) }
 func (e priceAdmissionError) Unwrap() error { return ErrStreamIdentity }
 
+// This HTTP-facing rejection is created before command registration. It is
+// not a broker order status or an OC wire error.
+type OrderPriceTickError struct {
+	Price Price
+	Tick  Price
+}
+
+func (e *OrderPriceTickError) Error() string {
+	return "futures order price is not a multiple of price tick"
+}
+func (e *OrderPriceTickError) Unwrap() error { return ErrStreamIdentity }
+
 func checkedPositivePrice(p Price) (*big.Rat, bool) {
 	raw, _ := json.Marshal(p)
 	var checked Price

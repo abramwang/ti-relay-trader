@@ -175,8 +175,14 @@ func (s *TestOrderService) Submit(ctx context.Context, request OrderExecutionReq
 		return OrderExecutionResult{}, err
 	}
 	binding, tick, err := ResolveMeridianPriceCatalog(catalog, r.Order.SecurityID)
-	if err != nil || ValidatePreviewPrice(r.Order, tick) != nil {
+	if err != nil {
 		return OrderExecutionResult{}, ErrStreamIdentity
+	}
+	if err := ValidatePreviewPrice(r.Order, tick); err != nil {
+		if errors.Is(err, priceAdmissionError("price_off_tick")) {
+			return OrderExecutionResult{}, &OrderPriceTickError{Price: r.Order.Price, Tick: tick}
+		}
+		return OrderExecutionResult{}, err
 	}
 	if !serviceSubmitAllowed(a, r.Order, binding) {
 		return OrderExecutionResult{}, ErrOrderExecutionOff

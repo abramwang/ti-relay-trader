@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -123,7 +124,13 @@ func (s *Server) handleFuturesOrderCommand(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) writeFuturesExecutionError(w http.ResponseWriter, r *http.Request, err error) {
 	status, code, message := http.StatusServiceUnavailable, httpx.CodeUnavailable, "futures execution unavailable; query the same request key before taking further action"
+	var details any
+	var tickError *futures.OrderPriceTickError
 	switch {
+	case errors.As(err, &tickError):
+		status, code = http.StatusBadRequest, httpx.CodeBadRequest
+		message = fmt.Sprintf("order rejected: price %s is not a multiple of price tick %s; no command published", tickError.Price, tickError.Tick)
+		details = map[string]any{"reason": "price_off_tick", "price": tickError.Price, "price_tick": tickError.Tick, "command_published": false}
 	case errors.Is(err, futures.ErrCommandBacklog):
 		message = "futures command response backlog is full; no new command was registered or published"
 	case errors.Is(err, futures.ErrCloseReservation):
@@ -137,5 +144,5 @@ func (s *Server) writeFuturesExecutionError(w http.ResponseWriter, r *http.Reque
 	case errors.Is(err, futures.ErrStreamIdentity):
 		status, code, message = http.StatusBadRequest, httpx.CodeBadRequest, "invalid futures order identity or price evidence"
 	}
-	httpx.WriteError(w, r, status, code, message, nil)
+	httpx.WriteError(w, r, status, code, message, details)
 }

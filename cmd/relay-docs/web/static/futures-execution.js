@@ -109,7 +109,10 @@
     if (!response.headers.get("content-type")?.includes("application/json")) throw new Error("响应不是 JSON · 结果待核对");
     const body = await response.json();
     if (!response.ok || !body.ok) {
-      const error = new Error(body.error?.message || `HTTP ${response.status}`);
+      const detail=body.error?.detail;
+      const tickRejected=response.status===400 && body.error?.code==="BAD_REQUEST" && detail?.reason==="price_off_tick" && detail.command_published===false &&
+        typeof detail.price==="string" && typeof detail.price_tick==="string" && /^\d+(?:\.\d+)?$/.test(detail.price) && /^\d+(?:\.\d+)?$/.test(detail.price_tick);
+      const error = new Error(tickRejected ? `报单失败：价格 ${detail.price} 不符合最小变动价位 ${detail.price_tick}，须为其整数倍；Relay 已拒绝，未发送柜台` : body.error?.message || `HTTP ${response.status}`);
       error.definitive = response.status === 400;
       error.requestMissing = response.status === 404 && body.error?.code === "NOT_FOUND" && body.error?.message === "futures order request not found";
       throw error;

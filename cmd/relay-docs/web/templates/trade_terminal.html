@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .FuturesOnly}}Relay Futures - TEST{{if not .FuturesTrading}} 只读{{end}}{{else}}Relay Trader - 交易终端{{end}}</title>
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261202-1">
-  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261208-4">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261208-5">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
 <body data-terminal-prefix="{{.TerminalPrefix}}" data-futures-test-trading="{{.FuturesTrading}}">
@@ -164,13 +164,15 @@
           <div class="form-row">
             <label>
               <span>价格</span>
-              <input id="priceInput" type="number" min="0" step="0.01" value="9.67">
+              <input id="priceInput" type="number" min="0" step="0.01" value="9.67" aria-describedby="futuresPriceError">
             </label>
             <label>
               <span id="qtyLabel">数量（股）</span>
               <input id="qtyInput" type="number" step="100" min="100" value="100">
             </label>
           </div>
+          <div id="futuresPriceError" class="futures-only futures-monitor-alert" role="alert" hidden></div>
+          <output id="futuresPriceRejection" class="futures-only futures-monitor-alert futures-price-rejection" role="alert" hidden></output>
           <div id="futuresCloseRepeatHint" class="futures-only futures-monitor-alert" role="status" hidden></div>
           <div class="trade-hints">
             <span>最大可买 <strong id="maxBuy">--</strong></span>
@@ -1021,8 +1023,8 @@
   </script>
   <script defer src="{{.TerminalPrefix}}/assets/echarts.min.js"></script>
   <script defer src="{{.TerminalPrefix}}/assets/research-costs.js?v=20261202-1"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261208-3"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261208-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261208-4"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261208-2"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261202-1"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-monitor.js?v=20261208-2"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261208-2"></script>

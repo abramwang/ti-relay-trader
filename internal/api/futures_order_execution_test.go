@@ -36,6 +36,31 @@ func (s *futuresExecutionStub) Lookup(_ context.Context, account, key string) (f
 
 const futuresOrderRequestJSON = `{"idempotency_key":"one-request","order":{"account_id":"300052141","security_id":"RB2701.SHFE","trade_date":"20261117","trade_side":"B","offset_type":"O","hedge_type":"speculation","qty":1,"price":"3000.000"}}`
 
+func TestFuturesExecutionTickRejection(t *testing.T) {
+	cfg := config.Default()
+	cfg.Service.Environment = config.EnvironmentTest
+	cfg.FuturesTerminal.ExecutionEnabled = true
+	stub := &futuresExecutionStub{err: &futures.OrderPriceTickError{Price: "3000.500", Tick: "1"}}
+	h := NewWithDependencies(cfg, nil, Dependencies{FuturesOrders: stub})
+	r := httptest.NewRequest(http.MethodPost, "/v1/futures/orders", strings.NewReader(strings.Replace(futuresOrderRequestJSON, "3000.000", "3000.500", 1)))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var reply struct {
+		OK    bool `json:"ok"`
+		Error struct {
+			Code    string         `json:"code"`
+			Message string         `json:"message"`
+			Details map[string]any `json:"detail"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != 400 || reply.OK || reply.Error.Code != "BAD_REQUEST" ||
+		!strings.Contains(reply.Error.Message, "price tick 1") || !strings.Contains(reply.Error.Message, "no command published") ||
+		reply.Error.Details["reason"] != "price_off_tick" || reply.Error.Details["price"] != "3000.500" || reply.Error.Details["price_tick"] != "1" || reply.Error.Details["command_published"] != false {
+		t.Fatal(w.Code, w.Body.String(), err)
+	}
+}
+
 func TestFuturesExecutionHTTP(t *testing.T) {
 	for _, scenario := range []string{"published", "unknown", "registered", "status", "status_switch_off", "conflict", "missing", "unavailable", "command_backlog", "capture_unavailable", "close_unavailable", "production", "disabled", "switch_off", "injected_permission", "injected_cffex", "injected_position", "query_override", "duplicate_key", "number_price", "bad_method", "cross_origin", "form_body", "bad_status_query", "extra_status_query", "duplicate_status_query"} {
 		t.Run(scenario, func(t *testing.T) {
