@@ -33,6 +33,34 @@
       g.order_qty===intent.qty && decimal(g.limit_price)===decimal(intent.price));
     return group ? `重复平仓提醒：相同方向、数量、价格的平仓指令已发布 ${group.orders.length} 笔；本次将是第 ${group.orders.length+1} 笔。请确认不是重复操作。` : "";
   }
+  function cancelRepetitionView(activity, readError) {
+    const data=activity?.cancel_repetition, invalid={available:false,groups:[],repeated:0};
+    if(readError || activity?.error || activity?.scope!=="relay_published_commands" || !/^\d{8}$/.test(activity.trade_date) ||
+      data?.error || !integer(data?.repeated_count) || !Array.isArray(data.groups))return invalid;
+    const ids=new Set(), cancels=new Set();let repeated=0;
+    for(const g of data.groups) {
+      if(!g || typeof g.symbol!=="string" || !g.symbol || typeof g.exchange!=="string" || !g.exchange || !["B","S"].includes(g.trade_side) || !["O","C","CT","CY"].includes(g.offset_type) ||
+        g.hedge_type!=="speculation" || !integer(g.order_qty) || !g.order_qty || !decimal(g.limit_price) || decimal(g.limit_price)==="0" || !Array.isArray(g.cancels) || !g.cancels.length)return invalid;
+      for(const c of g.cancels) {
+        if(!integer(c?.command_id) || !c.command_id || ids.has(c.command_id) || typeof c.cancel_id!=="string" || !c.cancel_id || cancels.has(c.cancel_id) || typeof c.gateway_order_id!=="string" || !c.gateway_order_id || !Number.isFinite(Date.parse(c.published_at)))return invalid;
+        ids.add(c.command_id);cancels.add(c.cancel_id);
+      }
+      repeated+=g.cancels.length-1;
+    }
+    return repeated===data.repeated_count?{available:true,groups:data.groups,repeated}:invalid;
+  }
+  function targetCancels(a,row) {
+    if(row?.account_id!==a?.account_id || row?.trade_date!==a?.activity?.trade_date)return [];
+    return cancelRepetitionView(a.activity).groups.flatMap(g=>g.cancels).filter(c=>c.gateway_order_id===row.gateway_order_id);
+  }
+  function cancelWarning(a,row) {
+    if(row?.account_id!==a?.account_id || row?.trade_date!==a?.activity?.trade_date)return "";
+    const view=cancelRepetitionView(a.activity);
+    if(!view.available)return "重复撤单统计暂不可用，请核对原撤单请求";
+    const g=view.groups.find(g=>g.symbol===row.symbol && g.exchange===row.exchange && g.trade_side===row.trade_side &&
+      g.offset_type===row.offset_type && g.order_qty===row.order_qty && decimal(g.limit_price)===decimal(row.limit_price));
+    return g?`重复撤单提醒：相同合约、方向、原委托数量和价格的撤单已发布 ${g.cancels.length} 笔；本次将是第 ${g.cancels.length+1} 笔。`:"";
+  }
   function activityView(activity, limits, readError) {
     const valid = !readError && activity?.scope === "relay_published_commands" && !activity.error &&
       /^\d{8}$/.test(activity.trade_date) && [activity.submit_count,activity.cancel_count,activity.publication_unknown].every(integer);
@@ -119,7 +147,7 @@
       return next;
     }
   }
-  const exports={activityView,captureView,ConnectionObserver,threshold,routeKey,closeRepetitionView,closeWarning};
+  const exports={activityView,captureView,ConnectionObserver,threshold,routeKey,closeRepetitionView,closeWarning,cancelRepetitionView,targetCancels,cancelWarning};
   if(typeof module!=="undefined" && module.exports)module.exports=exports;
   if(!root.document)return;
   const el=id=>root.document.getElementById(id);
@@ -129,6 +157,58 @@
   const setText=(id,value)=>{if(el(id).textContent!==value)el(id).textContent=value;};
   const storageKey=k=>"relay.futures.monitor.thresholds.v1:"+k;
   let closeSignature="";
+  let blockKey="", blocks=[], blockError=false, cancelSignature="";
+  function loadCancelBlocks() {
+    const next=`relay.futures.cancel-blocks.v1:${key}:${active?.execution?.trade_date||active?.activity?.trade_date||""}`;
+    if(next===blockKey)return;
+    blockKey=next;blocks=[];blockError=false;
+    try {
+      const stored=JSON.parse(root.sessionStorage.getItem(blockKey)||"[]");
+      const day=active?.execution?.trade_date||active?.activity?.trade_date;
+      if(!Array.isArray(stored) || stored.length>1000 || stored.some(b=>!b || typeof b.row?.gateway_order_id!=="string" || !b.row.gateway_order_id || b.row.account_id!==active?.account_id ||
+        b.row.trade_date!==day || !["B","S"].includes(b.row.trade_side) || !["O","C","CT","CY"].includes(b.row.offset_type) ||
+        !integer(b.row.order_qty) || !b.row.order_qty || !decimal(b.row.limit_price) || decimal(b.row.limit_price)==="0" ||
+        !integer(b.count) || b.count<1 || !Number.isFinite(Date.parse(b.at))))throw new Error();
+      blocks=stored;
+    } catch {blockError=true;}
+  }
+  function noteCancelBlocked(a,row) {
+    if(routeKey(a)!==key || row?.account_id!==a?.account_id || row?.trade_date!==(a.execution?.trade_date||a.activity?.trade_date))return;
+    loadCancelBlocks();
+    const existing=blocks.find(b=>b.row.gateway_order_id===row.gateway_order_id);
+    if(existing){existing.count++;existing.at=new Date().toISOString();}
+    else if(blocks.length<1000)blocks.push({row:{...row},count:1,at:new Date().toISOString()});
+    else blockError=true;
+    if(!blockError)try{root.sessionStorage.setItem(blockKey,JSON.stringify(blocks));}catch{blockError=true;}
+    renderCancelRepetition();
+    el("futuresCancelRepeatAlert")?.scrollIntoView?.({block:"nearest"});
+  }
+  function renderCancelRepetition() {
+    const section=el("futuresCancelRepeatAlert");if(!section)return;
+    loadCancelBlocks();
+    const view=cancelRepetitionView(active?.activity,readError), blocked=blocks.reduce((n,b)=>n+b.count,0);
+    setText("futuresCancelRepeatStatus",`重复撤单 · 已发重复 ${view.available?view.repeated:"--"} 笔 · 本页拦截 ${blockError?"--":blocked} 次`);
+    const groups=view.groups.filter(g=>g.cancels.length>1), rows=new Map();
+    for(const g of groups)for(const c of g.cancels)rows.set(c.gateway_order_id,{...g,gateway_order_id:c.gateway_order_id});
+    for(const b of blocks)rows.set(b.row.gateway_order_id,b.row);
+    section.hidden=!rows.size;
+    setText("futuresCancelRepeatSummary",`重复撤单提醒 · ${blocked?`已拦截 ${blocked} 次，未发送柜台`:`同条件已发布 ${view.repeated} 笔重复撤单`}${blockError?" · 本页计数保存异常":""}`);
+    const states={accepted:"已受理",working:"已报",partially_filled:"部分成交",filled:"全部成交",cancelled:"已撤",rejected:"拒单"};
+    const values=[...rows.values()].map(row=>{
+      const actual=active?.local_orders?.find(o=>o.gateway_order_id===row.gateway_order_id && o.trade_date===active.activity?.trade_date);
+      const count=view.groups.flatMap(g=>g.cancels).filter(c=>c.gateway_order_id===row.gateway_order_id).length;
+      const block=blocks.find(b=>b.row.gateway_order_id===row.gateway_order_id);
+      return [row.gateway_order_id,`${row.symbol}.${row.exchange}`.toUpperCase(),
+        `${row.trade_side==="B"?"买入":"卖出"}${{O:"开仓",C:"平仓",CT:"平今",CY:"平昨"}[row.offset_type]||""}`,
+        String(row.order_qty),row.limit_price,view.available?String(count):"--",String(block?.count||0),states[actual?.gateway_status]||"待回报"];
+    });
+    const signature=JSON.stringify(values);if(signature===cancelSignature)return;cancelSignature=signature;
+    el("futuresCancelRepeatRows").replaceChildren(...values.map(values=>{
+      const tr=root.document.createElement("tr");
+      for(const value of values){const td=root.document.createElement("td");td.textContent=value;td.title=value;tr.appendChild(td);}
+      return tr;
+    }));
+  }
   function renderCloseRepetition() {
     const view=closeRepetitionView(active?.activity,readError);
     const groups=view.groups.filter(g=>g.orders.length>1);
@@ -161,6 +241,7 @@
     el("futuresActivityAlert").hidden=!stats.warnings.length;
     setText("futuresActivityAlert",stats.warnings.join("；"));
     renderCloseRepetition();
+    renderCancelRepetition();
     let observer=observers.get(key);
     if(!observer){observer=new ConnectionObserver();if(observers.size>=16)observers.delete(observers.keys().next().value);observers.set(key,observer);}
     const view=observer.observe(active,readError);
@@ -189,7 +270,7 @@
     });
     el(id).addEventListener("input",()=>el(id).setCustomValidity(""));
   }
-  root.RelayFuturesMonitor={closeWarning,update(account,error=""){
+  root.RelayFuturesMonitor={closeWarning,cancelWarning,targetCancels,noteCancelBlocked,update(account,error=""){
     const nextKey=routeKey(account);
     if(nextKey!==key){
       key=nextKey;limits={...defaults};saveError=false;

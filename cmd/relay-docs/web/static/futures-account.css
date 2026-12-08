@@ -78,6 +78,7 @@ body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }
 .futures-close-repetition-table { max-height: 200px; overflow: auto; }
 .futures-close-repetition-table table { width: 100%; border-collapse: collapse; font-size: 12px; white-space: nowrap; }
 .futures-close-repetition-table th, .futures-close-repetition-table td { padding: 6px 8px; text-align: left; border-bottom: 1px solid #60333a; }
+.futures-cancel-repetition-table td:first-child { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .futures-close-repetition-table th { position: sticky; top: 0; background: #3a1c25; }
 .futures-close-repetition[hidden], #futuresCloseRepeatHint[hidden] { display: none !important; }
 .futures-monitor-connection { display: flex; flex-wrap: wrap; gap: 5px 16px; padding-top: 7px; }

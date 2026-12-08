@@ -1,11 +1,35 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
-const {activityView,captureView,ConnectionObserver,threshold,routeKey,closeRepetitionView,closeWarning}=require("../../cmd/relay-docs/web/static/futures-monitor.js");
+const {activityView,captureView,ConnectionObserver,threshold,routeKey,closeRepetitionView,closeWarning,cancelRepetitionView,targetCancels,cancelWarning}=require("../../cmd/relay-docs/web/static/futures-monitor.js");
 const now=Date.parse("2026-12-02T14:00:00Z");
 const account=(extra={})=>({account_id:"600102001",route:{env:"test",broker_id:"ctp_1022",gateway_id:"600102001"},connection_state:"execution",heartbeat:{counter_session_id:"first",connection_generation:1,broker_ready:true,produced_at:new Date(now).toISOString(),...extra}});
 const stats={scope:"relay_published_commands",trade_date:"20261202",submit_count:6,cancel_count:1,publication_unknown:0};
 const closeStats=()=>({...stats,close_repetition:{repeated_count:1,groups:[{symbol:"a2701",exchange:"DCE",trade_side:"S",offset_type:"C",hedge_type:"speculation",order_qty:1,limit_price:"5180",
   orders:[{command_id:2,gateway_order_id:"second",published_at:new Date(now).toISOString()},{command_id:1,gateway_order_id:"first",published_at:new Date(now-1000).toISOString()}]}]}});
+const cancelStats=()=>({...stats,cancel_repetition:{repeated_count:1,groups:[{symbol:"a2701",exchange:"DCE",trade_side:"B",offset_type:"O",hedge_type:"speculation",order_qty:2,limit_price:"5180",
+  cancels:[{command_id:4,cancel_id:"cancel-2",gateway_order_id:"second",published_at:new Date(now).toISOString()},{command_id:2,cancel_id:"cancel-1",gateway_order_id:"first",published_at:new Date(now-1000).toISOString()}]}]}});
+test("cancel repetition matches original quantity, not remaining, with exact prices and day scope",()=>{
+  const a={...account(),activity:cancelStats()};
+  const row={account_id:a.account_id,trade_date:"20261202",gateway_order_id:"first",symbol:"a2701",exchange:"DCE",trade_side:"B",offset_type:"O",order_qty:2,leaves_qty:1,limit_price:"5180.000"};
+  assert.equal(cancelRepetitionView(a.activity).repeated,1);
+  assert.equal(targetCancels(a,row).length,1);
+  assert.match(cancelWarning(a,row),/已发布 2 笔.*第 3 笔/);
+  for(const change of [{trade_side:"S"},{order_qty:3},{limit_price:"5180.000000001"},{offset_type:"C"},{symbol:"a2703"},{account_id:"another"},{trade_date:"20261203"}])
+    assert.equal(cancelWarning(a,{...row,...change}),"");
+  assert.equal(targetCancels(a,{...row,trade_date:"20261203"}).length,0);
+  a.activity.cancel_repetition.groups[0].cancels[0].gateway_order_id="first";
+  assert.equal(cancelRepetitionView(a.activity).available,true); // Two actual attempts on one target remain two publications.
+  assert.equal(targetCancels(a,row).length,2);
+});
+test("missing or corrupt duplicate cancel observations are not zero reassurance",()=>{
+  for(const mutate of [a=>delete a.cancel_repetition,a=>a.cancel_repetition.error="missing_parent",a=>a.error="db",a=>a.cancel_repetition.repeated_count=3,
+    a=>a.cancel_repetition.groups[0].cancels[0].cancel_id="cancel-1",a=>a.cancel_repetition.groups[0].cancels[0].command_id=2,
+    a=>a.cancel_repetition.groups[0].symbol={},a=>a.cancel_repetition.groups[0].cancels[0].gateway_order_id=42,
+    a=>a.cancel_repetition.groups[0].limit_price="NaN"]){
+    const a=cancelStats();mutate(a);assert.equal(cancelRepetitionView(a).available,false);
+  }
+  assert.equal(cancelRepetitionView(cancelStats(),"offline").available,false);
+});
 test("duplicate close counts and confirmation use exact decimals and durable day scope",()=>{
   const a={...account(),activity:closeStats()};
   const intent={account_id:a.account_id,trade_date:"20261202",security_id:"A2701.DCE",trade_side:"S",offset_type:"C",hedge_type:"speculation",qty:1,price:"5180.000000000"};

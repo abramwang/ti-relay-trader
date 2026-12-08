@@ -92,6 +92,17 @@
     const a=account();
     return Boolean(!busy && records.length < 100 && permission(a,"cancel",row?.exchange) && row && row.account_id === selected && row.trade_date === a.execution.trade_date && /^relay-web-order-/.test(row.gateway_order_id) && row.counter_session_id === a.heartbeat?.counter_session_id && ["accepted","working"].includes(row.gateway_status) && row.leaves_qty > 0 && (a.local_orders || []).some(o => o.gateway_order_id === row.gateway_order_id && o.trade_date === row.trade_date) && !activeRecords(a).some(r => r.kind === "cancel" && r.body.gateway_order_id === row.gateway_order_id && r.body.trade_date === row.trade_date));
   }
+  function repeatedCancel(row) {
+    const a=account();
+    if(!a || a.route?.env!=="test" || row?.account_id!==selected || row.trade_date!==a.execution?.trade_date ||
+      !(a.local_orders||[]).some(o=>o.gateway_order_id===row.gateway_order_id && o.trade_date===row.trade_date))return false;
+    return activeRecords(a).some(r=>r.kind==="cancel" && r.body.gateway_order_id===row.gateway_order_id && r.body.trade_date===row.trade_date) ||
+      Boolean(window.RelayFuturesMonitor?.targetCancels?.(a,row)?.length);
+  }
+  function cancelAction(row) {
+    const repeated=repeatedCancel(row);
+    return {enabled:repeated || canCancel(row),label:repeated?"重复撤单检查":"撤单",title:repeated?"原撤单请求已存在；再次操作仅提示并拦截，不发送柜台":"撤销本地 TEST 委托"};
+  }
   function notify() { window.dispatchEvent(new CustomEvent("relay-futures-execution-change")); }
   async function api(path, options = {}) {
     const response = await fetch((document.body?.dataset?.terminalPrefix||"")+path, {cache:"no-store",signal:AbortSignal.timeout(10000),...options});
@@ -145,10 +156,15 @@
     await send("submit", {order:{...intent}}, a);
   }
   async function cancel(row) {
+    if(repeatedCancel(row)) {
+      window.RelayFuturesMonitor?.noteCancelBlocked?.(account(),row);
+      return;
+    }
     if (!canCancel(row)) return;
     const a=account();
-    if (!window.confirm(`TEST ${a.alias || a.account_id} (${a.account_id})\n撤销 ${row.symbol} · ${row.gateway_order_id}\n剩余 ${row.leaves_qty} 手，确认撤单？`)) return;
-    if (!canCancel(row) || a !== account()) return;
+    const warning=window.RelayFuturesMonitor?.cancelWarning?.(a,row)||"";
+    if (!window.confirm(`TEST ${a.alias || a.account_id} (${a.account_id})\n撤销 ${row.symbol} · ${row.gateway_order_id}\n${row.trade_side==="B"?"买入":"卖出"} · 原委托 ${row.order_qty} 手 × ${row.limit_price}\n剩余 ${row.leaves_qty} 手${warning?"\n"+warning:""}\n确认撤单？`)) return;
+    if (repeatedCancel(row) || !canCancel(row) || a !== account()) return;
     await send("cancel", {account_id:a.account_id,gateway_order_id:row.gateway_order_id,trade_date:row.trade_date}, a);
   }
   async function check(r) {
@@ -194,7 +210,7 @@
     if (!panel.childNodes.length) { const p=document.createElement("p");p.textContent="暂无本页报撤记录";panel.append(p); }
   }
   window.RelayFuturesExecution = {
-    sync,submit,cancel,canCancel,
+    sync,submit,cancel,canCancel,cancelAction,
     manualTradeDate(security) {
       const a=account(), p=marketPermission(a,security?.split(".")[1]);
       return a?.route?.env === "test" && p?.manual_test === true && a.execution.price_source === "manual_test_limit.v1" ? a.execution.trade_date : "";

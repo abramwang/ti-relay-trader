@@ -65,20 +65,23 @@ func readCloseRepetition(ctx context.Context, tx *sql.Tx, a TerminalAccountConfi
 			return nil, fmt.Errorf("published close day mismatch")
 		}
 		order.GatewayOrderID = intent.GatewayOrderID
-		// The validated decimal syntax has no exponent or leading zeros. Trim
-		// fractional zeros without introducing binary floating-point rounding.
-		price := string(intent.LimitPrice)
-		if strings.Contains(price, ".") {
-			price = strings.TrimSuffix(strings.TrimRight(price, "0"), ".")
-		}
-		key := fmt.Sprintf("%q", []string{intent.Symbol, intent.Exchange, intent.TradeSide, intent.OffsetType, intent.HedgeType, fmt.Sprint(intent.OrderQty), price})
+		key, price := repetitionIntentKey(intent)
 		if i, ok := groups[key]; ok {
 			out.Groups[i].Orders = append(out.Groups[i].Orders, order)
 			out.RepeatedCount++
 		} else {
 			groups[key] = len(out.Groups)
-			out.Groups = append(out.Groups, CloseRepetitionGroup{intent.Symbol, intent.Exchange, intent.TradeSide, intent.OffsetType, intent.HedgeType, intent.OrderQty, Price(price), []CloseRepetitionOrder{order}})
+			out.Groups = append(out.Groups, CloseRepetitionGroup{intent.Symbol, intent.Exchange, intent.TradeSide, intent.OffsetType, intent.HedgeType, intent.OrderQty, price, []CloseRepetitionOrder{order}})
 		}
 	}
 	return out, rows.Err()
+}
+
+func repetitionIntentKey(intent SubmitIntent) (string, Price) {
+	// Preserve exact decimal equality, without binary floating-point rounding.
+	price := string(intent.LimitPrice)
+	if strings.Contains(price, ".") {
+		price = strings.TrimSuffix(strings.TrimRight(price, "0"), ".")
+	}
+	return fmt.Sprintf("%q", []string{intent.Symbol, intent.Exchange, intent.TradeSide, intent.OffsetType, intent.HedgeType, fmt.Sprint(intent.OrderQty), price}), Price(price)
 }

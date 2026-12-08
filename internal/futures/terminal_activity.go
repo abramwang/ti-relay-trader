@@ -9,15 +9,16 @@ import (
 // These are unique Relay publications, not SDK calls or exchange acceptances.
 // Counts span sessions within a broker TradingDay and never depend on UI pages.
 type TerminalActivity struct {
-	Scope              string                   `json:"scope"`
-	TradeDate          string                   `json:"trade_date,omitempty"`
-	DaySource          string                   `json:"day_source,omitempty"`
-	SubmitCount        *int64                   `json:"submit_count"`
-	CancelCount        *int64                   `json:"cancel_count"`
-	PublicationUnknown *int64                   `json:"publication_unknown"`
-	ObservedAt         time.Time                `json:"observed_at"`
-	Error              string                   `json:"error,omitempty"`
-	CloseRepetition    *CloseRepetitionActivity `json:"close_repetition"`
+	Scope              string                    `json:"scope"`
+	TradeDate          string                    `json:"trade_date,omitempty"`
+	DaySource          string                    `json:"day_source,omitempty"`
+	SubmitCount        *int64                    `json:"submit_count"`
+	CancelCount        *int64                    `json:"cancel_count"`
+	PublicationUnknown *int64                    `json:"publication_unknown"`
+	ObservedAt         time.Time                 `json:"observed_at"`
+	Error              string                    `json:"error,omitempty"`
+	CloseRepetition    *CloseRepetitionActivity  `json:"close_repetition"`
+	CancelRepetition   *CancelRepetitionActivity `json:"cancel_repetition"`
 }
 
 func (r *TerminalReader) activity(ctx context.Context, a TerminalAccountConfig, h *AdvertisedHeartbeat) *TerminalActivity {
@@ -63,10 +64,18 @@ func (r *TerminalReader) activity(ctx context.Context, a TerminalAccountConfig, 
 		return v
 	}
 	closeActivity, err := readCloseRepetition(ctx, tx, a, v.TradeDate)
-	if err != nil || tx.Commit() != nil {
+	if err != nil {
+		return v
+	}
+	cancelActivity, err := readCancelRepetition(ctx, tx, a, v.TradeDate)
+	if err != nil {
+		cancelActivity = &CancelRepetitionActivity{Error: "cancel_repetition_unavailable"}
+	}
+	if tx.Commit() != nil {
 		return v
 	}
 	v.CloseRepetition = closeActivity
+	v.CancelRepetition = cancelActivity
 	v.SubmitCount, v.CancelCount, v.PublicationUnknown = &submit, &cancel, &unknown
 	v.Error = ""
 	return v

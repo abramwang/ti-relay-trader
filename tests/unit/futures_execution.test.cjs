@@ -138,6 +138,30 @@ test("market cancel ignores new-order cap but cannot borrow another market readi
   assert.equal(p.engine.canCancel({...p.a.local_orders[0],exchange:"SHFE"}),false);
   await p.engine.cancel(p.a.local_orders[0]);assert.equal(p.calls.length,1);
 });
+test("second cancel is visibly intercepted while first is pending and after cancellation, never posted twice",async()=>{
+  const p=fixture();const order=row(p);p.a.local_orders=[order];let blocked=0;
+  p.ctx.window.RelayFuturesMonitor={noteCancelBlocked:(a,r)=>{assert.equal(r.gateway_order_id,order.gateway_order_id);blocked++;}};
+  let finish;
+  p.ctx.fetch=async(u,o)=>{p.calls.push([u,o]);return new Promise(resolve=>{finish=()=>resolve(response(u,o));});};
+  const first=p.engine.cancel(order);
+  await p.engine.cancel(order);assert.equal(blocked,1);assert.equal(p.calls.length,1);
+  finish();await first;
+  order.gateway_status="cancelled";order.leaves_qty=0;
+  assert.equal(p.engine.canCancel(order),false);
+  assert.match(p.engine.cancelAction(order).label,/重复撤单/);
+  await p.engine.cancel(order);assert.equal(blocked,2);assert.equal(p.calls.length,1);
+  const fresh=fixture({sessionStorage:p.ctx.sessionStorage});fresh.a.local_orders=[order];
+  fresh.ctx.window.RelayFuturesMonitor={noteCancelBlocked:()=>blocked++};
+  await fresh.engine.cancel(order);assert.equal(blocked,3);assert.equal(fresh.calls.length,0);
+});
+test("published cancel from durable statistics also blocks a new tab without borrowing another target",async()=>{
+  const p=fixture(),order=row(p);p.a.local_orders=[order];let blocked=0;
+  p.ctx.window.RelayFuturesMonitor={targetCancels:()=>[{command_id:2}],noteCancelBlocked:()=>blocked++};
+  assert.equal(p.engine.cancelAction(order).enabled,true);
+  await p.engine.cancel(order);assert.equal(blocked,1);assert.equal(p.calls.length,0);
+  await p.engine.cancel({...order,gateway_order_id:"other"});assert.equal(blocked,1);
+  await p.engine.cancel({...order,account_id:"other"});assert.equal(blocked,1);
+});
 test("submit preserves intention and blocks another order until broker observation",async()=>{
   const p=fixture(); assert.equal(p.engine.sync(p.intent).enabled,true);
   await p.engine.submit(p.intent);await p.engine.submit(p.intent);

@@ -43,6 +43,21 @@ node --test tests/unit/futures*.test.cjs
 
 浏览器脚本需要已有页面服务，所有API被拦截，两笔合成平仓分别输入5180和5180.00，核对第二笔确认提醒、红色两行委托、1笔重复及刷新保留，覆盖1440/390像素。输出明确synthetic，零真实柜台命令；真实柜台测评需单独授权，不能运行合成脚本冒充实际报单。
 
+## 重复撤单提示与拦截
+
+`terminal_cancel_repetition_test.go`使用隔离PG，核验超过页面大小的原条件分组、精确价格、账户/来源/日期隔离、未知与未发出排除、缺原委托/损坏不能补零。与既有取消服务回归共同覆盖同目标并发、原请求重读和未知不重发。
+
+```bash
+scripts/test-futures-postgres.sh \
+  -run 'TestTerminal.*Repetition|TestTerminalActivity|TestCancelService' -timeout 5m
+node --test tests/unit/futures*.test.cjs
+.venv/bin/python tests/integration/futures_cancel_repetition_smoke.py \
+  --base-url http://127.0.0.1:19207 \
+  --output outputs/recovery/cancel-repetition-new-check
+```
+
+浏览器1440/390像素回归拦截全部API：首次撤单只有一笔模拟发布，第二次点击仅提示/计数，不再次POST；显示原委托的数量/价格及柜台状态，刷新后本页拦截保持。所有合成输出标明synthetic，不投递真实账户。JS另覆盖首笔在途时重复、持久发布记录使新页面拒绝重撤、错账户/目标不混用。真实页面截图可复用已有已撤委托验证拦截，不应为了截图自动重报或重撤。
+
 ## 期货存储故障心跳
 
 11-24原文接续：`ctp_blocked_heartbeat_review_20261124.json`原样保存用户附件，SHA256=`fe973c0030366fe9725d555f529487eb1dda594a5505070f8d4c7242ecfb24f2`。JSON/SQLite两组各3条`published_blocked_heartbeats[].body`，均1515字节；另有2条启动观察。全部是OC测试替身输出，真实SDK/Redis均false，禁止向业务账户流投递。
