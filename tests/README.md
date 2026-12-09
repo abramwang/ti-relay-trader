@@ -18,9 +18,14 @@ LD_LIBRARY_PATH="$PWD/.runtime/redis-isolated-tools/extracted/usr/lib/x86_64-lin
 .venv/bin/python tests/integration/futures_runtime_logs_live_smoke.py \
   --base-url http://relay-trader.quantstage.com --account 600102001 \
   --output outputs/ui/runtime-logs-new-live
+.venv/bin/python tests/integration/futures_runtime_logs_navigation_smoke.py \
+  --base-url http://relay-trader.quantstage.com \
+  --output outputs/ui/runtime-logs-new-navigation
 ```
 
 Python浏览器脚本需要Playwright/Chromium及已运行、启用期货TEST门户的网页服务，输出目录必须不存在。合成脚本拦截全部API，核对等于阈值、同浏览器设置、统计导出、连接/交易切换、未知/阻断/失败、注入文本不执行、五尺寸及刷新；live脚本只GET实际TEST终端和日志，验证逐条原文字节/SHA、导出、无自动轮询与页面重载。两者都拦截写请求，不报撤、不查询柜台。合成截图不能用作真实交易证据。
+
+导航回归从实际 `/futures-test/` 首页进入而非直接打开日志页，验证1920/1440/1024/390/320宽度下入口在视口内、未被遮挡、可点击进入默认监测视图及返回终端；只允许同源GET/HEAD，拦截所有写请求。桌面入口在左栏“行情与账户”下方，1100px及以下变为上方横向导航。12月9日公网五尺寸往返通过；响应为`Cache-Control: no-store`，已打开的旧标签页仍需刷新才能取得新增导航，不因这项核验强制刷新用户表单或重启服务。
 
 ## 期货终端实时回报
 
