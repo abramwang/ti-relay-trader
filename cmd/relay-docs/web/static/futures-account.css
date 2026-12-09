@@ -1,5 +1,15 @@
 .futures-account-entry { border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 12px; padding: 8px; border-radius: 4px; cursor: pointer; max-width: 220px; white-space: normal; }
 .futures-account-entry[hidden] { display: none; }
+.futures-trading-control { margin: 0; padding: 8px 0; min-width: 0; border: 0; border-top: 1px solid var(--line); font-size: 12px; }
+.futures-trading-control[hidden] { display: none; }
+.futures-trading-control legend { color: var(--muted); padding: 0 4px 0 0; }
+.order-form .futures-trading-toggle { display: flex; flex-direction: row; align-items: center; gap: 8px; min-height: 28px; }
+.order-form .futures-trading-toggle input { width: 18px; height: 18px; min-height: 18px; padding: 0; margin: 0; flex: 0 0 18px; accent-color: #e5484d; }
+.futures-trading-control details { margin-top: 6px; }
+.futures-trading-control summary { cursor: pointer; color: var(--muted); }
+.futures-trading-control details label { margin-top: 6px; }
+.futures-trading-control p { margin: 6px 0 0; color: var(--muted); overflow-wrap: anywhere; line-height: 1.5; }
+.futures-trading-control p[data-failed="true"] { color: #efa66d; }
 body[data-terminal-prefix="/futures-test"] #accountTabs,
 body[data-terminal-prefix="/futures-test"] #redisStatus,
 body[data-terminal-prefix="/futures-test"] #dbStatus { display: none; }

@@ -306,6 +306,7 @@ func TestFuturesViewerWriteRejectsCrossOriginAndNonFutures(t *testing.T) {
 		{"/v1/futures/orders?override=true", "http://relay.test", "application/json", "", 400},
 		{"/v1/futures/cancels", "", "application/json", "cross-site", 400},
 		{"/v1/futures/order-command/reconcile", "http://evil.test", "application/json", "", 400},
+		{"/v1/futures/trading-control", "http://evil.test", "application/json", "", 400},
 		{"/v1/orders", "http://relay.test", "application/json", "", 405},
 		{"/v1/accounts/600102001/asset/refresh", "http://relay.test", "application/json", "", 405},
 	} {
@@ -317,6 +318,36 @@ func TestFuturesViewerWriteRejectsCrossOriginAndNonFutures(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if w.Code != tc.status {
 			t.Fatal(tc, w.Code)
+		}
+	}
+}
+
+func TestFuturesViewerTradingControlRemainsTestScoped(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		var calls atomic.Int32
+		s, _ := viewerFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(futuresViewerHeader, futuresExecutionMode)
+			if r.Method == "GET" && r.URL.Path == "/v1/status" {
+				return
+			}
+			raw, _ := io.ReadAll(r.Body)
+			if r.URL.Path != "/v1/futures/trading-control" || string(raw) != `{"paused":true}` {
+				t.Error("control forwarding changed")
+			}
+			calls.Add(1)
+		}))
+		s.cfg.Service.FuturesTestTradingEnabled = enabled
+		h, err := s.futuresViewerHandler()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("POST", "http://relay.test/futures-test/v1/futures/trading-control", strings.NewReader(`{"paused":true}`))
+		r.Header.Set("Origin", "http://relay.test")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if enabled && (w.Code != 200 || calls.Load() != 1) || !enabled && (w.Code != 405 || calls.Load() != 0) {
+			t.Fatal(enabled, w.Code, calls.Load())
 		}
 	}
 }

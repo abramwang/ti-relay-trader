@@ -6,7 +6,7 @@ const {readLogs, renderLog, saveLog, validateRow, validateOptions} = require("..
 const route = {env:"test", broker_id:"ctp_fixture", gateway_id:"fixture", account_id:"fixture"};
 const options = {baseURL:"http://localhost:9092", account:"fixture", date:"2026-12-09", output:"/tmp/fixture.log"};
 const digest = s => createHash("sha256").update(s).digest("hex");
-const coverages = {trade:"persisted_route_trade_records_page", connection:"persisted_connection_observations_not_full_spi_history", monitor:"durable_publication_running_totals_not_sdk_calls"};
+const coverages = {trade:"persisted_route_trade_records_page", connection:"persisted_connection_observations_not_full_spi_history", monitor:"durable_publication_running_totals_not_sdk_calls",control:"persisted_trading_control_changes"};
 function row(id, category = "order", offset = "O", status = "filled") {
   const body = JSON.stringify({routing:route, message_id:id, payload:{account_id:"fixture", gateway_order_id:"order-"+id, symbol:"a2701", exchange:"DCE", trade_side:"B", offset_type:offset, order_qty:1, limit_price:"5199.00", gateway_status:status}});
   return {id, category, action:"order.event", at:"2026-12-09T10:00:00+08:00", state:"delivered", stream:"relay:test:v1:ctp_fixture:fixture:event", entry_id:"1-0", body, body_bytes:Buffer.byteLength(body), body_sha256:digest(body)};
@@ -15,7 +15,7 @@ function page(kind, items = [], next = "") {
   return {ok:true, data:{route, items, next_cursor:next, read_at:"2026-12-09T11:00:00+08:00", coverage:coverages[kind]}};
 }
 const response = b => ({ok:true, json:async()=>b});
-const empty = () => ({route, reads:[], rows:{trade:[], connection:[], monitor:[]}});
+const empty = () => ({route, reads:[], rows:{trade:[], connection:[], monitor:[],control:[]}});
 
 test("reads all pages with GET only and fixed TEST logs path", async () => {
   const requests = [];
@@ -28,7 +28,7 @@ test("reads all pages with GET only and fixed TEST logs path", async () => {
     if (kind !== "trade") return response(page(kind));
     return response(url.searchParams.has("cursor") ? page(kind, [row("2")]) : page(kind, [row("1")], "next"));
   });
-  assert.equal(requests.length, 4); assert.equal(data.rows.trade.length, 2);
+  assert.equal(requests.length, 5); assert.equal(data.rows.trade.length, 2);
 });
 
 test("rejects HTTP failure and foreign or incomplete API pages", async () => {
@@ -90,7 +90,7 @@ test("generation alone does not create reconnect or disconnect records", () => {
   data.rows.connection=[{...row("login"),category:"connection",action:"login_success",generation:8,session:"session"}];
   const rendered=renderLog(data,options);
   const sections=rendered.sections.filter(s=>s.title.includes("31"));
-  assert.deepEqual(sections.map(s=>s.records),[1,0,0]);
+  assert.deepEqual(sections.map(s=>s.records),[1,0,0,0]);
   assert.match(rendered.text,/No matching real record/);
 });
 
@@ -125,4 +125,21 @@ test("writes a standalone private file and checksum without overwriting evidence
     assert.throws(()=>saveLog(file,"overwritten"),/exists/);
     assert.equal(readFileSync(file,"utf8"),content);
   } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+test("control export preserves actual pause/resume and self-reported attribution", () => {
+  const data=empty();
+  for(const paused of [true,false]){
+    const action=paused?"trading.pause":"trading.resume";
+    const body=JSON.stringify({schema_version:"relay.trading_control_event.v1",routing:route,action,
+      previous_paused:!paused,state:{paused,revision:paused?1:2},
+      operator_source:"operator_supplied_not_authenticated",request:{idempotency_key:action,operator:"operator",reason:"controlled TEST verification"}});
+    const r={...row(action),category:"control",action,stream:"relay.local.trading_control",body,body_bytes:Buffer.byteLength(body),body_sha256:digest(body)};
+    validateRow(r,route,"control");data.rows.control.push(r);
+  }
+  const result=renderLog(data,options);
+  assert.equal(result.sections.find(s=>s.title.includes("交易控制")).records,2);
+  assert.match(result.text,/trading\.pause/);assert.match(result.text,/trading\.resume/);
+  assert.match(result.text,/operator_supplied_not_authenticated/);
+  const r=data.rows.control[0];assert.throws(()=>validateRow({...r,stream:"relay:prod:v1:ctp_fixture:fixture:event"},route,"control"));
 });

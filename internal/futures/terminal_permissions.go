@@ -1,6 +1,7 @@
 package futures
 
 import (
+	"context"
 	"time"
 
 	"ti-relay-trader/internal/timeutil"
@@ -9,6 +10,7 @@ import (
 // Display-only eligibility, never a reusable command permission. Publication
 // still checks the current raw heartbeat, source binding and order evidence.
 type TerminalExecutionView struct {
+	TradingControl          *TradingControlState  `json:"trading_control,omitempty"`
 	SubmitAuthorized        bool                  `json:"submit_authorized"`
 	CancelAuthorized        bool                  `json:"cancel_authorized"`
 	AuthorizationPersistent bool                  `json:"authorization_persistent,omitempty"`
@@ -39,8 +41,33 @@ type CFFEXExecutionView struct {
 	ValidUntil    time.Time `json:"valid_until"`
 }
 
-func (s *TestOrderService) TerminalExecution(account TerminalAccount, now time.Time) TerminalExecutionView {
-	v := TerminalExecutionView{Reason: "relay_account_read_only", PriceSource: "meridian_futures_snapshot.v1"}
+func (s *TestOrderService) TerminalExecution(account TerminalAccount, now time.Time) (v TerminalExecutionView) {
+	v = TerminalExecutionView{Reason: "relay_account_read_only", PriceSource: "meridian_futures_snapshot.v1"}
+	defer func() {
+		if !manualTestRoute(account.Route) || s.store == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		control, err := s.TradingControl(ctx, account.AccountID)
+		if err == nil {
+			v.TradingControl = &control
+		}
+		if err == nil && !control.Paused {
+			return
+		}
+		v.SubmitAuthorized, v.SubmitEnabled = false, false
+		for i := range v.Markets {
+			v.Markets[i].SubmitEnabled = false
+		}
+		if v.CFFEX != nil {
+			v.CFFEX.SubmitEnabled = false
+		}
+		v.Reason = "trading_paused"
+		if err != nil {
+			v.Reason = "trading_control_unavailable"
+		}
+	}()
 	a, ok := s.accounts[account.AccountID]
 	if !ok || a.Source.Scope.Route != account.Route || !a.authorizationActive(now) {
 		return v

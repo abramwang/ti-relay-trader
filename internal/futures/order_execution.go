@@ -174,6 +174,15 @@ func (s *TestOrderService) Submit(ctx context.Context, request OrderExecutionReq
 	if !a.SubmitEnabled || !a.authorizationActive(time.Now()) {
 		return OrderExecutionResult{}, ErrOrderExecutionOff
 	}
+	if manualTestRoute(a.Source.Scope.Route) {
+		control, err := s.TradingControl(ctx, r.Order.AccountID)
+		if err != nil {
+			return OrderExecutionResult{}, ErrTradingControlUnavailable
+		}
+		if control.Paused {
+			return OrderExecutionResult{}, ErrTradingPaused
+		}
+	}
 	if r.TestInsufficientPosition && !s.ManualOrderPrice(r.Order.AccountID, r.Order.SecurityID) {
 		return OrderExecutionResult{}, ErrOrderExecutionOff
 	}

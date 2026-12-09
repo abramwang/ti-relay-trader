@@ -300,6 +300,18 @@ func (s *CommandStore) PublishTestTrade(ctx context.Context, id int64, messageID
 // The transport validates heartbeat and market age. This method owns the
 // persistent budget and verifies a cancel against an actual captured OC event.
 func (s *CommandStore) publishTestTrade(ctx context.Context, scope CommandScope, id int64, messageID string, target TestQueryTarget, a TestTradeApproval, transport queryPublicationTransport) (QueryPublication, error) {
+	if transport == nil {
+		return QueryPublication{}, ErrStreamIdentity
+	}
+	// Capture reads finish before the pause lock; only the final Redis write
+	// is fenced, including direct registered-command publication.
+	if g, ok := transport.(*captureGuardTransport); ok {
+		copy := *g
+		copy.inner = &tradingControlTransport{inner: g.inner, db: s.db, scope: scope}
+		transport = &copy
+	} else {
+		transport = &tradingControlTransport{inner: transport, db: s.db, scope: scope}
+	}
 	approvalRaw, _ := json.Marshal(a)
 	if _, err := DecodeTestTradeApproval(approvalRaw); err != nil {
 		return QueryPublication{}, err

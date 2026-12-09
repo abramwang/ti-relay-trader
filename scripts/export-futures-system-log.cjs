@@ -8,11 +8,12 @@ const {resolve, dirname} = require("node:path");
 const {parseArgs} = require("node:util");
 const {describe, monitoring} = require("../cmd/relay-docs/web/static/futures-logs.js");
 
-const kinds = ["trade", "connection", "monitor"];
+const kinds = ["trade", "connection", "monitor", "control"];
 const coverage = {
   trade: "persisted_route_trade_records_page",
   connection: "persisted_connection_observations_not_full_spi_history",
   monitor: "durable_publication_running_totals_not_sdk_calls",
+  control: "persisted_trading_control_changes",
 };
 const label = {
   point: "\u6d4b\u8bd5\u70b9", open: "\u5f00\u4ed3", close: "\u5e73\u4ed3", cancel: "\u64a4\u5355",
@@ -39,7 +40,7 @@ function validateRow(row, route, kind) {
   if (d.routing && routeKey(d.routing) !== routeKey(route)) throw Error("body route mismatch");
   const prefix = `relay:test:v1:${route.broker_id}:${route.gateway_id}:`;
   const suffixes = kind === "connection" ? ["hb"] : kind === "monitor" ? ["cmd.trade"] : ["cmd.trade", "reply", "event"];
-  if (!suffixes.some(s => row.stream === prefix + s)) throw Error("physical stream mismatch");
+  if (kind === "control" ? row.stream !== "relay.local.trading_control" || d.schema_version !== "relay.trading_control_event.v1" : !suffixes.some(s => row.stream === prefix + s)) throw Error("physical stream mismatch");
   const categories = kind === "trade" ? ["command", "reply", "order", "fill"] : [kind];
   if (!categories.includes(row.category)) throw Error("log category mismatch");
   if (kind === "monitor") {
@@ -50,7 +51,7 @@ function validateRow(row, route, kind) {
 
 async function readLogs(options, request = fetch) {
   validateOptions(options);
-  const result = {route: null, reads: [], rows: {trade: [], connection: [], monitor: []}};
+  const result = {route: null, reads: [], rows: {trade: [], connection: [], monitor: [], control: []}};
   for (const kind of kinds) {
     let cursor = "";
     const cursors = new Set(), ids = new Set();
@@ -81,7 +82,7 @@ async function readLogs(options, request = fetch) {
 }
 
 function renderLog(data, options, exportedAt = new Date().toISOString()) {
-  const {trade, connection, monitor} = data.rows;
+  const {trade, connection, monitor, control} = data.rows;
   const lines = [], sections = [];
   const add = text => lines.push(text);
   const section = (title, rows) => {
@@ -95,7 +96,8 @@ function renderLog(data, options, exportedAt = new Date().toISOString()) {
       add(`  result=${safe(row.category === "monitor" ? monitoring(row).summary : d.result)}`);
       if (d.detail) add(`  detail=${safe(d.detail)}`);
       add(`  recorded_or_observed_at=${safe(row.at)} source_produced_at=${safe(d.produced)}`);
-      if (row.category === "connection") add(`  session=${safe(row.session)} generation=${safe(row.generation)} disconnect_reason=${safe(row.reason)}`);
+      if (row.category === "control") add(`  request_id=${safe(b.request?.idempotency_key)} revision=${safe(b.state?.revision)} operator_source=${safe(b.operator_source)}`);
+      else if (row.category === "connection") add(`  session=${safe(row.session)} generation=${safe(row.generation)} disconnect_reason=${safe(row.reason)}`);
       else add(`  gateway_order_id=${safe(p.gateway_order_id)} OrderRef=${safe(n.order_ref)} OrderSysID=${safe(n.order_sys_id)}`);
       if (diagnostic) {
         add(`  native_ErrorID=${safe(diagnostic.native_error_code)} StatusMsg_embedded_code=${safe(diagnostic.embedded_code)}`);
@@ -133,6 +135,7 @@ function renderLog(data, options, exportedAt = new Date().toISOString()) {
   for (const [action, title] of [["login_success", "\u8fde\u63a5\u6210\u529f"], ["front_disconnected", "\u65ad\u5f00\u8fde\u63a5"], ["reconnect_success", "\u91cd\u8fde\u6210\u529f"]]) {
     section(`${label.point}31 ${title}`, connection.filter(r => r.action === action));
   }
+  section(`${label.point}31 \u4ea4\u6613\u63a7\u5236 / \u6682\u505c\u4ea4\u6613 / \u6062\u590d\u4ea4\u6613`, [...control].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)));
   section(`${label.point}32 \u62a5\u5355\u7b14\u6570 / \u64a4\u5355\u7b14\u6570\u7edf\u8ba1`, [...monitor].sort((a,b) => Date.parse(a.at) - Date.parse(b.at)));
   for (const [title, match] of [[label.funds, /\u8d44\u91d1(?:\u4e0d\u8db3|\u4e0d\u591f)/], [label.position, /\u5e73\u4ed3\u91cf\u8d85\u8fc7\u6301\u4ed3\u91cf|\u6301\u4ed3\u4e0d\u8db3/], [label.market, /\u5e02\u573a\u72b6\u6001/]]) {
     const target = latest(trade.filter(r => r.category === "order" && payload(r).gateway_status === "rejected" && match.test(r.diagnostic?.message || "")));

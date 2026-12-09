@@ -88,7 +88,7 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			http.NotFound(w, r)
 			return
 		}
-		writePath := r.URL.Path == futuresViewerPrefix+"/v1/futures/orders" || r.URL.Path == futuresViewerPrefix+"/v1/futures/cancels" || r.URL.Path == futuresViewerPrefix+"/v1/futures/orders/preview" || r.URL.Path == futuresViewerPrefix+"/v1/futures/order-command/reconcile"
+		writePath := r.URL.Path == futuresViewerPrefix+"/v1/futures/orders" || r.URL.Path == futuresViewerPrefix+"/v1/futures/cancels" || r.URL.Path == futuresViewerPrefix+"/v1/futures/orders/preview" || r.URL.Path == futuresViewerPrefix+"/v1/futures/order-command/reconcile" || r.URL.Path == futuresViewerPrefix+"/v1/futures/trading-control"
 		write := execution && writePath && r.Method == http.MethodPost
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !write {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -148,6 +148,7 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 		path := strings.TrimPrefix(r.URL.Path, futuresViewerPrefix)
 		switch path {
 		case "/assets/trade-terminal.css", "/assets/futures-account.css", "/assets/research-costs.css",
+			"/assets/futures-trading-control.js",
 			"/assets/futures-runtime-logs.css", "/assets/futures-runtime-logs.js",
 			"/assets/lucide-refresh-cw.svg", "/assets/lucide-download.svg", "/assets/lucide-chevron-left.svg", "/assets/lucide-chevron-right.svg", "/assets/lucide-LICENSE.txt",
 			"/assets/echarts.min.js", "/assets/research-costs.js", "/assets/futures-execution.js",
@@ -157,7 +158,7 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			"/v1/meridian/futures/instruments", "/v1/meridian/futures/snapshots", "/v1/meridian/futures/bars",
 			"/v1/meridian/stream/futures/snapshots":
 			proxy.ServeHTTP(w, r)
-		case "/v1/futures/order-command", "/v1/futures/cancel-command":
+		case "/v1/futures/order-command", "/v1/futures/cancel-command", "/v1/futures/trading-control":
 			if execution {
 				proxy.ServeHTTP(w, r)
 			} else {

@@ -44,6 +44,7 @@
     return exchange === "SHFE" ? p : null;
   }
   function permission(a, kind, exchange) {
+    if(kind==="submit"&&(a?.execution?.trading_control?.paused||window.RelayFuturesTradingControl?.blocked(a)))return false;
     if (storageError || unavailable || !window.crypto?.getRandomValues || !a || a.route?.env !== "test" || a.connection_error || a.ledger_error || a.local_order_error) return false;
     const p = marketPermission(a, exchange);
     const priceAllowed = a.execution?.price_source === "meridian_futures_snapshot.v1" || p?.manual_test === true && a.execution?.price_source === "manual_test_limit.v1";
@@ -57,6 +58,7 @@
     return intent.trade_side === "B" && intent.offset_type === "O" && intent.qty === 1;
   }
   function unavailableReason(a, exchange) {
+    if(a?.execution?.trading_control?.paused||window.RelayFuturesTradingControl?.blocked(a))return "已暂停新报单或交易控制待核对 · 撤单与查询不受影响";
     if (unavailable || !a || a.connection_error) return "TEST 终端连接不可用";
     if (a.ledger_error || a.local_order_error) return "TEST 订单账本读取失败";
     if (a.execution?.reason === "relay_capture_unavailable") {
@@ -126,7 +128,7 @@
       const tickRejected=response.status===400 && body.error?.code==="BAD_REQUEST" && detail?.reason==="price_off_tick" && detail.command_published===false &&
         typeof detail.price==="string" && typeof detail.price_tick==="string" && /^\d+(?:\.\d+)?$/.test(detail.price) && /^\d+(?:\.\d+)?$/.test(detail.price_tick);
       const error = new Error(tickRejected ? `报单失败：价格 ${detail.price} 不符合最小变动价位 ${detail.price_tick}，须为其整数倍；Relay 已拒绝，未发送柜台` : body.error?.message || `HTTP ${response.status}`);
-      error.definitive = response.status === 400;
+      error.definitive = response.status === 400 || response.status===409&&detail?.reason==="trading_paused"&&detail.command_published===false;
       error.requestMissing = response.status === 404 && body.error?.code === "NOT_FOUND" && body.error?.message === "futures order request not found";
       throw error;
     }

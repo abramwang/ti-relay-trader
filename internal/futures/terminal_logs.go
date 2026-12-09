@@ -21,7 +21,7 @@ type TerminalLogOptions struct {
 }
 
 func (o TerminalLogOptions) Validate() error {
-	if !oneOf(o.Kind, "trade", "connection", "monitor") || !oneOf(o.Category, "", "command", "reply", "order", "fill") || o.Limit < 1 || o.Limit > 100 || len(o.Search) > 128 || !utf8.ValidString(o.Search) || strings.ContainsRune(o.Search, 0) || len(o.Cursor) > 1024 {
+	if !oneOf(o.Kind, "trade", "connection", "monitor", "control") || !oneOf(o.Category, "", "command", "reply", "order", "fill") || o.Limit < 1 || o.Limit > 100 || len(o.Search) > 128 || !utf8.ValidString(o.Search) || strings.ContainsRune(o.Search, 0) || len(o.Cursor) > 1024 {
 		return ErrTerminalLogRequest
 	}
 	if o.Date != "" {
@@ -32,7 +32,7 @@ func (o TerminalLogOptions) Validate() error {
 	if o.Kind == "connection" && o.Category != "" {
 		return ErrTerminalLogRequest
 	}
-	if o.Kind == "monitor" && o.Category != "" {
+	if (o.Kind == "monitor" || o.Kind == "control") && o.Category != "" {
 		return ErrTerminalLogRequest
 	}
 	return nil
@@ -88,6 +88,9 @@ func (r *TerminalReader) Logs(ctx context.Context, account string, o TerminalLog
 		}
 		if a.Scope.validate() != nil || a.Scope.Route.Env != "test" {
 			return TerminalLogPage{}, ErrStreamIdentity
+		}
+		if o.Kind == "control" {
+			return r.tradingControlLogs(ctx, a, o)
 		}
 		if o.Kind == "connection" {
 			return r.connectionLogs(ctx, index, o)

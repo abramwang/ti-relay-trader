@@ -127,6 +127,11 @@ func (s *Server) writeFuturesExecutionError(w http.ResponseWriter, r *http.Reque
 	var details any
 	var tickError *futures.OrderPriceTickError
 	switch {
+	case errors.Is(err, futures.ErrTradingPaused):
+		status, code, message = http.StatusConflict, httpx.CodeConflict, "TEST new order submissions are paused; no new command was registered or published"
+		details = map[string]any{"reason": "trading_paused", "command_published": false}
+	case errors.Is(err, futures.ErrTradingControlUnavailable):
+		message = "TEST trading control unavailable; new order submission blocked"
 	case errors.As(err, &tickError):
 		status, code = http.StatusBadRequest, httpx.CodeBadRequest
 		message = fmt.Sprintf("order rejected: price %s is not a multiple of price tick %s; no command published", tickError.Price, tickError.Tick)

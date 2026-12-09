@@ -117,6 +117,7 @@
   function render() {
     const a=accounts.find(a=>a.account_id===selected);
     window.RelayFuturesMonitor?.update(a,loadError);
+    window.RelayFuturesTradingControl?.update(a,loadError);
     window.RelayFuturesExecution?.update(accounts,selected,loadError);
     renderBrokerRejection(a);
     const q=a && a.queries.find(q=>q.action===action);

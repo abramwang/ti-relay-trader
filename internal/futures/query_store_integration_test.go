@@ -36,6 +36,7 @@ var futuresTestMigrations = []string{
 	"000065_futures_capture_run_transitions",
 	"000066_futures_closed_order_requests",
 	"000067_futures_connection_logs",
+	"000068_futures_trading_control",
 }
 
 func migrateFuturesTest(t *testing.T, db *sql.DB, ctx context.Context, name, direction string) {

@@ -41,7 +41,7 @@
         <h2 id="runtimeRecordTitle">运行与交易记录</h2>
         <div id="futuresLogView" hidden>
           <form id="futuresLogForm" class="futures-log-toolbar">
-            <label>日志<select id="futuresLogKind"><option value="monitor">报撤笔数监测</option><option value="connection">系统运行（连接事件）</option><option value="trade">基础交易</option></select></label>
+            <label>日志<select id="futuresLogKind"><option value="monitor">报撤笔数监测</option><option value="connection">系统运行（连接事件）</option><option value="control">暂停 / 恢复交易</option><option value="trade">基础交易</option></select></label>
             <label>日期（东八区）<input id="futuresLogDate" type="date"></label>
             <label>类型<select id="futuresLogCategory"><option value="">全部</option><option value="command">命令登记</option><option value="reply">命令回执</option><option value="order">委托回报</option><option value="fill">成交回报</option></select></label>
             <label class="futures-log-search">合约 / 消息 / 委托 / 会话<input id="futuresLogSearch" type="search" maxlength="128" placeholder="关键词"></label>
@@ -67,7 +67,7 @@
     <footer class="runtime-footer">TEST · 只读观测<span>连接事件留存 · 非 OC 主机完整日志</span></footer>
   </div>
   <script defer src="{{.TerminalPrefix}}/assets/futures-monitor.js?v=20261209-3"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-logs.js?v=20261209-4"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-logs.js?v=20261209-5"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-runtime-logs.js?v=20261209-1"></script>
 </body>
 </html>

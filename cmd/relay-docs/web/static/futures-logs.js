@@ -1,7 +1,7 @@
 (function(root) {
   "use strict";
-  const kinds={command:"命令登记",reply:"命令回执",order:"委托回报",fill:"成交回报",connection:"系统运行",monitor:"笔数监测"};
-  const actions={"order.submit":"报单","order.batch.submit":"批量报单","order.cancel":"撤单","order.event":"委托","fill.event":"成交","order.cancel.event":"撤单结果",login_success:"连接成功",reconnect_success:"重连成功",front_disconnected:"断开连接"};
+  const kinds={command:"命令登记",reply:"命令回执",order:"委托回报",fill:"成交回报",connection:"系统运行",monitor:"笔数监测",control:"交易控制"};
+  const actions={"order.submit":"报单","order.batch.submit":"批量报单","order.cancel":"撤单","order.event":"委托","fill.event":"成交","order.cancel.event":"撤单结果",login_success:"连接成功",reconnect_success:"重连成功",front_disconnected:"断开连接","trading.pause":"暂停交易","trading.resume":"恢复交易"};
   const states={registered:"已登记 · 未确认发布",attempted:"发布未知",published:"已发至 OC",not_published:"明确未发布",accepted:"已受理（非成交）",failed:"命令失败",working:"已报",partially_filled:"部分成交",filled:"全部成交",cancelled:"已撤单",rejected:"拒单"};
   const day=v=>new Date(v).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
   const text=v=>v==null?"--":String(v);
@@ -16,6 +16,12 @@
   }
   function describe(row,limits) {
     const d=JSON.parse(row.body), p=d.payload||{}, native=p.native_ids||{};
+    if(row.category==="control")return {at:day(row.at),kind:kinds.control,action:actions[row.action]||row.action,
+      result:`${d.previous_paused?"已暂停":"未暂停"} → ${d.state?.paused?"已暂停新报单":"已解除暂停，仍按原准入校验"}`,
+      detail:`操作者（自报）：${text(d.request?.operator)} · 原因：${text(d.request?.reason)}`,
+      symbol:d.routing?.account_id||"--",intent:"仅新报单 · 撤单、查询与回报不受影响",
+      identity:`操作 ${text(d.request?.idempotency_key)}\n修订 ${text(d.state?.revision)}`,
+      produced:d.state?.updated_at||null};
     let result, action=actions[row.action]||row.action;
     if(row.category==="monitor") {
       const m=monitoring(row,limits);result=m.summary+"\n"+m.comparison;
@@ -78,6 +84,7 @@
       const c=page.connection_capture;
       el("futuresLogCoverage").textContent=`已留存连接事件 · 时间为柜台回调观测时间 · ${c?.state==="sampled"?"采集正常":"采集不可用 / 等待采集"} · 最近采集 ${c?.last_sample_at?day(c.last_sample_at):"--"} · 未观测的历史不补造；心跳超时不等于断连`;
     }
+    if(page?.coverage==="persisted_trading_control_changes")el("futuresLogCoverage").textContent="已生效的 Relay TEST 交易控制 · 操作者为填写值，非登录认证身份 · 不撤回已发布订单 · 恢复不跳过原准入";
     el("futuresLogPrev").disabled=busy||index===0;el("futuresLogNext").disabled=busy||!page?.next_cursor;
     el("futuresLogExport").disabled=busy||!page||Boolean(error);el("futuresLogRead").disabled=busy||!account;
     el("futuresLogCount").textContent=page?`第 ${index+1} 页 · ${page.items.length} 条`:"--";

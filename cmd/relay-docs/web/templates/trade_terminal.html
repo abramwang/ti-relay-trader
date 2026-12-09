@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .FuturesOnly}}relay期货量化交易系统{{else}}Relay Trader - 交易终端{{end}}</title>
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261202-1">
-  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261209-1">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261209-2">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
 <body data-terminal-prefix="{{.TerminalPrefix}}" data-futures-test-trading="{{.FuturesTrading}}">
@@ -137,6 +137,15 @@
             <select id="orderAccount"></select>
           </label>
           <label class="futures-only"><span>期货账户</span><select id="futuresAccount" aria-label="期货账户" disabled><option>未配置账户</option></select></label>
+          <fieldset id="futuresTradingControl" class="futures-trading-control" hidden>
+            <legend>交易控制 · TEST</legend>
+            <label class="futures-trading-toggle"><input id="futuresTradingPause" type="checkbox" role="switch" disabled><span>暂停新报单</span></label>
+            <details id="futuresTradingControlDetails"><summary>操作登记</summary>
+              <label><span>操作者（自报）</span><input id="futuresTradingOperator" maxlength="80" autocomplete="off" value="终端操作员"></label>
+              <label><span>操作原因</span><input id="futuresTradingReason" maxlength="200" autocomplete="off" placeholder="本次暂停或恢复的原因"></label>
+            </details>
+            <p id="futuresTradingControlStatus" role="status">交易控制状态不可用</p>
+          </fieldset>
           <label class="symbol-field">
             <span>代码 / 名称</span>
             <input id="symbolInput" value="600000" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="symbolSuggest">
@@ -282,7 +291,7 @@
         </div>
         <div id="futuresLogView" class="futures-log-view" hidden>
           <form id="futuresLogForm" class="futures-log-toolbar">
-            <label>日志<select id="futuresLogKind"><option value="trade">基础交易</option><option value="connection">系统运行（连接事件）</option><option value="monitor">报撤笔数监测</option></select></label>
+            <label>日志<select id="futuresLogKind"><option value="trade">基础交易</option><option value="connection">系统运行（连接事件）</option><option value="control">暂停 / 恢复交易</option><option value="monitor">报撤笔数监测</option></select></label>
             <label>日期（东八区）<input id="futuresLogDate" type="date"></label>
             <label>类型<select id="futuresLogCategory"><option value="">全部</option><option value="command">命令登记</option><option value="reply">命令回执</option><option value="order">委托回报</option><option value="fill">成交回报</option></select></label>
             <label class="futures-log-search">合约 / 消息 / 委托号<input id="futuresLogSearch" type="search" maxlength="128"></label>
@@ -1058,11 +1067,12 @@
   <script defer src="{{.TerminalPrefix}}/assets/echarts.min.js"></script>
   <script defer src="{{.TerminalPrefix}}/assets/research-costs.js?v=20261202-1"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-notices.js?v=20261208-3"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261208-7"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-trading-control.js?v=20261209-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261209-1"></script>
   <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261208-3"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261208-2"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-logs.js?v=20261209-4"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-logs.js?v=20261209-5"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-monitor.js?v=20261209-3"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261209-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261209-2"></script>
 </body>
 </html>
