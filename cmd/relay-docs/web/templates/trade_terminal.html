@@ -62,6 +62,7 @@
         {{if .FuturesOnly}}
         <span class="terminal-nav-label">期货 TEST</span>
         <a class="active" href="/futures-test/"><span>↗</span>行情与账户</a>
+        <a href="/futures-test/logs" id="futuresRuntimeLogsLink"><span>≡</span>系统运行日志</a>
         <a href="/trade"><span>↗</span>返回证券生产</a>
         {{else}}
         <span class="terminal-nav-label">交易</span>
@@ -281,7 +282,7 @@
         </div>
         <div id="futuresLogView" class="futures-log-view" hidden>
           <form id="futuresLogForm" class="futures-log-toolbar">
-            <label>日志<select id="futuresLogKind"><option value="trade">基础交易</option><option value="connection">连接记录</option></select></label>
+            <label>日志<select id="futuresLogKind"><option value="trade">基础交易</option><option value="connection">连接记录</option><option value="monitor">报撤笔数监测</option></select></label>
             <label>日期（东八区）<input id="futuresLogDate" type="date"></label>
             <label>类型<select id="futuresLogCategory"><option value="">全部</option><option value="command">命令登记</option><option value="reply">命令回执</option><option value="order">委托回报</option><option value="fill">成交回报</option></select></label>
             <label class="futures-log-search">合约 / 消息 / 委托号<input id="futuresLogSearch" type="search" maxlength="128"></label>
@@ -1060,8 +1061,8 @@
   <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261208-7"></script>
   <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261208-3"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261208-2"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-logs.js?v=20261208-2"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-monitor.js?v=20261208-3"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-logs.js?v=20261209-3"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-monitor.js?v=20261209-3"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261209-1"></script>
 </body>
 </html>

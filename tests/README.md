@@ -2,6 +2,26 @@
 
 当前测试覆盖 Go 核心模块、Python SDK、交易日任务、临时 PostgreSQL migration/repository、9092 页面/API 轻量冒烟和关键运维页面 Playwright 交互。
 
+## 系统运行日志与笔数监测
+
+`terminal_monitoring_logs_test.go`使用独立PG验证报撤已确认发布的逐笔累计：同交易日跨会话、跨日重置、重复登记、未知/未发布排除、超过100条分页、关键词筛选不重置计数、来源/账户隔离、重开读者与原文损坏拒绝。监测视图不写入业务库或发送命令。连接测试需要本地隔离Redis；缺依赖跳过不算通过。
+
+```bash
+node --test tests/unit/futures*.test.cjs tests/unit/operations_futures.test.cjs
+go test ./internal/futures ./internal/api ./cmd/relay-docs
+RELAY_TEST_PG_BIN="$PWD/.runtime/futures-pg/server/usr/lib/postgresql/17/bin" \
+RELAY_FUTURES_LOCAL_REDIS_SERVER="$PWD/.runtime/redis-isolated-tools/extracted/usr/bin/redis-server" \
+LD_LIBRARY_PATH="$PWD/.runtime/redis-isolated-tools/extracted/usr/lib/x86_64-linux-gnu" \
+  scripts/test-futures-postgres.sh -run 'TestMonitoringLogs|TestTerminalLogs|TestTerminalActivity' -timeout 3m
+.venv/bin/python tests/integration/futures_runtime_logs_smoke.py \
+  --base-url http://127.0.0.1:19207 --output outputs/ui/runtime-logs-new-synthetic
+.venv/bin/python tests/integration/futures_runtime_logs_live_smoke.py \
+  --base-url http://relay-trader.quantstage.com --account 600102001 \
+  --output outputs/ui/runtime-logs-new-live
+```
+
+Python浏览器脚本需要Playwright/Chromium及已运行、启用期货TEST门户的网页服务，输出目录必须不存在。合成脚本拦截全部API，核对等于阈值、同浏览器设置、统计导出、连接/交易切换、未知/阻断/失败、注入文本不执行、五尺寸及刷新；live脚本只GET实际TEST终端和日志，验证逐条原文字节/SHA、导出、无自动轮询与页面重载。两者都拦截写请求，不报撤、不查询柜台。合成截图不能用作真实交易证据。
+
 ## 期货终端实时回报
 
 `terminal_events_test.go`使用隔离PG覆盖成交先到、重复成交、迟到working不回退filled、同成交身份异经济字段冲突，以及未发布/错会话/错来源拒绝；不访问业务Redis。`TestOrderServiceDurableReplayAndUnknown`区分发送前明确未发出与attempted未知，重复请求只读、不再发送，已知未发出释放本地待处理计数。

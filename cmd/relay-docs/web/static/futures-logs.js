@@ -1,14 +1,25 @@
 (function(root) {
   "use strict";
-  const kinds={command:"命令登记",reply:"命令回执",order:"委托回报",fill:"成交回报",connection:"连接回调"};
+  const kinds={command:"命令登记",reply:"命令回执",order:"委托回报",fill:"成交回报",connection:"连接回调",monitor:"笔数监测"};
   const actions={"order.submit":"报单","order.batch.submit":"批量报单","order.cancel":"撤单","order.event":"委托","fill.event":"成交","order.cancel.event":"撤单结果",login_success:"登录成功",front_disconnected:"断开连接"};
   const states={registered:"已登记 · 未确认发布",attempted:"发布未知",published:"已发至 OC",not_published:"明确未发布",accepted:"已受理（非成交）",failed:"命令失败",working:"已报",partially_filled:"部分成交",filled:"全部成交",cancelled:"已撤单",rejected:"拒单"};
   const day=v=>new Date(v).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
   const text=v=>v==null?"--":String(v);
-  function describe(row) {
+  function monitoring(row,limits) {
+    const m=row.monitoring,valid=m?.scope==="relay_published_commands"&&/^\d{8}$/.test(m.trade_date)&&[m.submit_count,m.cancel_count].every(n=>Number.isSafeInteger(n)&&n>=0);
+    if(!valid)return {summary:"统计不可用，不代表零笔",comparison:"",warnings:[],limits:null};
+    const validLimit=n=>Number.isSafeInteger(n)&&n>0&&n<=10000000;
+    const known=validLimit(limits?.submit)&&validLimit(limits?.cancel);
+    const warnings=[];
+    if(known)for(const [kind,label] of [["submit","报单"],["cancel","撤单"]])if(m[kind+"_count"]>=limits[kind])warnings.push(`${label}笔数 ${m[kind+"_count"]} 已达到当前阈值 ${limits[kind]}`);
+    return {summary:`交易日 ${m.trade_date} · 累计报单 ${m.submit_count} 笔 / 撤单 ${m.cancel_count} 笔`,comparison:known?(warnings.join("；")||`未达当前阈值 · 报单 ${limits.submit} / 撤单 ${limits.cancel}`):"当前阈值不可读取",warnings,limits:known?limits:null};
+  }
+  function describe(row,limits) {
     const d=JSON.parse(row.body), p=d.payload||{}, native=p.native_ids||{};
     let result, action=actions[row.action]||row.action;
-    if(row.category==="connection") {
+    if(row.category==="monitor") {
+      const m=monitoring(row,limits);result=m.summary+"\n"+m.comparison;
+    } else if(row.category==="connection") {
       // A successful login with a later generation is not by itself proof of reconnect.
       const c=row.connection, dis=c?.last_front_disconnected, login=c?.last_login_success;
       if(row.action==="login_success" && dis && login && Date.parse(dis.observed_at)<=Date.parse(login.observed_at) && dis.connection_generation!=null && login.connection_generation>dis.connection_generation)action="重连登录成功";
@@ -22,18 +33,19 @@
     const intent=p.symbol?`${p.trade_side==="B"?"买":p.trade_side==="S"?"卖":"--"} / ${{O:"开",C:"平",CT:"平今",CY:"平昨"}[p.offset_type]||p.offset_type||"--"} · ${text(p.order_qty??p.qty??p.fill_qty)} 手 × ${text(p.limit_price??p.price??p.fill_price)}`:"--";
     return {at:day(row.at),kind:kinds[row.category]||row.category,action,result,detail:messages.filter(Boolean).join(" · "),symbol:p.symbol?`${p.symbol}.${p.exchange}`:"--",intent,identity,produced:d.produced_at||d.sent_at||null};
   }
-  function csv(page) {
+  function csv(page,limits) {
     const cell=v=>'"'+String(v??"").replace(/^[\s]*[=+\-@]/,"'$&").replaceAll('"','""')+'"';
-    const rows=[["日志时间(东八区)","类型","操作","结果","合约","委托参数","错误/原因","关联身份","Stream","entry ID","原文SHA256"]];
-    for(const row of page.items){const d=describe(row);rows.push([d.at,d.kind,d.action,d.result,d.symbol,d.intent,d.detail,d.identity,row.stream,row.entry_id,row.body_sha256]);}
+    const rows=[["日志时间(东八区)","类型","操作","结果","合约","委托参数","错误/原因","关联身份","Stream","entry ID","原文SHA256","统计交易日","累计报单笔数","累计撤单笔数","当前报单阈值","当前撤单阈值"]];
+    for(const row of page.items){const d=describe(row,limits),m=row.category==="monitor"?monitoring(row,limits):null;rows.push([d.at,d.kind,d.action,d.result,d.symbol,d.intent,d.detail,d.identity,row.stream,row.entry_id,row.body_sha256,row.monitoring?.trade_date,row.monitoring?.submit_count,row.monitoring?.cancel_count,m?.limits?.submit,m?.limits?.cancel]);}
     return "\uFEFF"+rows.map(r=>r.map(cell).join(",")).join("\r\n");
   }
-  const exports={describe,csv};
+  const exports={describe,csv,monitoring};
   if(typeof module!=="undefined" && module.exports)module.exports=exports;
   if(!root.document)return;
   const el=id=>root.document.getElementById(id),view=el("futuresLogView");if(!view)return;
   const scope=r=>JSON.stringify([r?.env,r?.broker_id,r?.gateway_id,r?.account_id]);
   let account,active=false,request,version=0,busy=false,page=null,filters=null,cursors=[""],index=0,error="";
+  function currentLimits(){const saved=root.RelayFuturesMonitorModel?.thresholdsFor(account);return saved&&!saved.unavailable?saved.limits:null;}
   function currentFilters(){return {kind:el("futuresLogKind").value,date:el("futuresLogDate").value,category:el("futuresLogKind").value==="trade"?el("futuresLogCategory").value:"",search:el("futuresLogSearch").value.trim()};}
   function invalidate(){version++;request?.abort();request=null;busy=false;}
   function reset(){page=null;error="";cursors=[""];index=0;filters=currentFilters();}
@@ -60,17 +72,19 @@
     view.hidden=!active;el("futuresLogCategory").disabled=busy||el("futuresLogKind").value!=="trade";
     el("futuresLogStatus").textContent=error||(busy?"正在读取日志":page?`${page.route.account_id} · ${page.route.broker_id} / ${page.route.gateway_id} · 读取于 ${day(page.read_at)}`:"尚未读取日志");
     el("futuresLogStatus").dataset.failed=String(Boolean(error));
-    el("futuresLogCoverage").textContent=page?.coverage==="latest_256_retained_heartbeats_not_full_connection_history"?`Redis 留存 ${page.heartbeat_samples} 条心跳中的回调记录 · 非完整连接历史 · ${page.window_first||"--"} 至 ${page.window_last||"--"}`:page?"持久命令及原始回报 · 已发布不等于已成交 · 归档时间按东八区检索":"";
+    const limits=currentLimits();
+    el("futuresLogCoverage").textContent=page?.coverage==="latest_256_retained_heartbeats_not_full_connection_history"?`Redis 留存 ${page.heartbeat_samples} 条心跳中的回调记录 · 非完整连接历史 · ${page.window_first||"--"} 至 ${page.window_last||"--"}`:page?.coverage==="durable_publication_running_totals_not_sdk_calls"?`已确认发布笔数 · 按柜台交易日跨会话累计 · 非 SDK 调用数 / 非成交数 · ${limits?`当前阈值：报单 ${limits.submit} / 撤单 ${limits.cancel}`:"当前阈值不可读取"} · 历史阈值未留存，不追溯认定告警`:page?"持久命令及原始回报 · 已发布不等于已成交 · 归档时间按东八区检索":"";
     el("futuresLogPrev").disabled=busy||index===0;el("futuresLogNext").disabled=busy||!page?.next_cursor;
     el("futuresLogExport").disabled=busy||!page||Boolean(error);el("futuresLogRead").disabled=busy||!account;
     el("futuresLogCount").textContent=page?`第 ${index+1} 页 · ${page.items.length} 条`:"--";
     const tbody=el("futuresLogRows");tbody.replaceChildren();
     for(const row of page?.items||[]){
-      const d=describe(row),tr=document.createElement("tr");tr.dataset.logId=row.id;
+      const d=describe(row,limits),tr=document.createElement("tr");tr.dataset.logId=row.id;
+      if(row.category==="monitor")tr.dataset.thresholdReached=String(monitoring(row,limits).warnings.length>0);
       td(tr,d.at);td(tr,d.kind+" / "+d.action);td(tr,d.symbol+"\n"+d.intent);td(tr,[d.result,d.detail].filter(Boolean).join("\n"),"futures-log-result");
       const cell=td(tr,""),details=document.createElement("details"),summary=document.createElement("summary"),pre=document.createElement("pre");
       summary.textContent=row.category==="connection"?`${row.session} · 代次 ${text(row.generation)}`:d.identity.split("\n").find(s=>s.startsWith("Ref "))||row.id;
-      pre.textContent=[d.identity,`柜台/发送时间 ${d.produced||"--"}`,`物理流 ${row.stream}`,`entry ${row.entry_id||"--"}`,`SHA256 ${row.body_sha256}`,`原文 ${row.body_bytes} UTF-8字节`,row.body].join("\n");
+      pre.textContent=[d.identity,row.monitoring?`监测统计 ${JSON.stringify(row.monitoring)}`:"",`柜台/发送时间 ${d.produced||"--"}`,`物理流 ${row.stream}`,`entry ${row.entry_id||"--"}`,`SHA256 ${row.body_sha256}`,`原文 ${row.body_bytes} UTF-8字节`,row.body].filter(Boolean).join("\n");
       details.append(summary,pre);cell.append(details);tbody.append(tr);
     }
     if(!page?.items.length){const tr=document.createElement("tr");td(tr,error?"读取失败，未生成空结果":busy?"正在读取":page?"当前检索范围内无记录":"尚未读取","empty-state").colSpan=5;tbody.append(tr);}
@@ -82,7 +96,8 @@
   el("futuresLogNext").addEventListener("click",()=>{if(!busy&&page?.next_cursor){cursors[++index]=page.next_cursor;load();}});
   el("futuresLogExport").addEventListener("click",()=>{
     if(!page||busy||error)return;const format=el("futuresLogFormat").value;
-    const content=format==="csv"?csv(page):JSON.stringify({schema_version:"relay.terminal_logs.v1",filters,page},null,2);
+    const limits=currentLimits();
+    const content=format==="csv"?csv(page,limits):JSON.stringify({schema_version:"relay.terminal_logs.v1",filters,page,...(filters.kind==="monitor"?{threshold_comparison:{scope:"current_browser_settings_not_historical_alerts",exported_at:new Date().toISOString(),limits}}:{})},null,2);
     const blob=new Blob([content],{type:format==="csv"?"text/csv;charset=utf-8":"application/json;charset=utf-8"}),url=URL.createObjectURL(blob),a=document.createElement("a");
     a.href=url;a.download=`relay-test-logs-${page.route.account_id}-${filters.kind}-${index+1}.${format}`;a.click();root.setTimeout(()=>URL.revokeObjectURL(url),1000);
   });
@@ -93,4 +108,6 @@
     if(changed||!account)render();
     if(active&&!page&&!busy&&!error){filters=filters||currentFilters();load();}
   }};
+  root.addEventListener?.("storage",e=>{if(active&&e.key?.startsWith("relay.futures.monitor.thresholds.v1:"))render();});
+  root.addEventListener?.("relay-futures-thresholds-changed",()=>{if(active)render();});
 })(typeof window!=="undefined"?window:globalThis);

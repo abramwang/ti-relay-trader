@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"html/template"
 	"io"
 	"io/fs"
 	"mime"
@@ -21,6 +22,8 @@ const futuresViewerPrefix = "/futures-test"
 const futuresViewerHeader = "X-Relay-Viewer-Mode"
 const futuresViewerMode = "test-futures-readonly.v1"
 const futuresExecutionMode = "test-futures-execution.v1"
+
+var futuresRuntimeLogsTemplate = template.Must(template.ParseFS(portalAssets, "web/templates/futures_runtime_logs.html"))
 
 func readonlyViewerMarker(next http.Handler) http.Handler {
 	return futuresViewerMarker(next, false)
@@ -126,7 +129,7 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			http.Redirect(w, r, futuresViewerPrefix+"/", http.StatusTemporaryRedirect)
 			return
 		}
-		if r.URL.Path == futuresViewerPrefix+"/" {
+		if r.URL.Path == futuresViewerPrefix+"/" || r.URL.Path == futuresViewerPrefix+"/logs" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			data := map[string]string{
 				"Environment": "test", "EnvironmentClass": "test", "EnvironmentLabel": "期货 TEST · 只读",
@@ -135,12 +138,18 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			if execution {
 				data["FuturesTrading"], data["EnvironmentLabel"] = "true", "期货 TEST"
 			}
-			_ = tradeTerminalTemplate.Execute(w, data)
+			if r.URL.Path == futuresViewerPrefix+"/logs" {
+				_ = futuresRuntimeLogsTemplate.Execute(w, data)
+			} else {
+				_ = tradeTerminalTemplate.Execute(w, data)
+			}
 			return
 		}
 		path := strings.TrimPrefix(r.URL.Path, futuresViewerPrefix)
 		switch path {
 		case "/assets/trade-terminal.css", "/assets/futures-account.css", "/assets/research-costs.css",
+			"/assets/futures-runtime-logs.css", "/assets/futures-runtime-logs.js",
+			"/assets/lucide-refresh-cw.svg", "/assets/lucide-download.svg", "/assets/lucide-chevron-left.svg", "/assets/lucide-chevron-right.svg", "/assets/lucide-LICENSE.txt",
 			"/assets/echarts.min.js", "/assets/research-costs.js", "/assets/futures-execution.js",
 			"/assets/trade-terminal.js", "/assets/futures-command-history.js", "/assets/futures-account.js", "/assets/futures-monitor.js", "/assets/futures-notices.js", "/assets/futures-logs.js":
 			files.ServeHTTP(w, r)

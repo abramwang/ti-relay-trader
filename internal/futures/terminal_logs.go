@@ -21,7 +21,7 @@ type TerminalLogOptions struct {
 }
 
 func (o TerminalLogOptions) Validate() error {
-	if !oneOf(o.Kind, "trade", "connection") || !oneOf(o.Category, "", "command", "reply", "order", "fill") || o.Limit < 1 || o.Limit > 100 || len(o.Search) > 128 || !utf8.ValidString(o.Search) || strings.ContainsRune(o.Search, 0) || len(o.Cursor) > 1024 {
+	if !oneOf(o.Kind, "trade", "connection", "monitor") || !oneOf(o.Category, "", "command", "reply", "order", "fill") || o.Limit < 1 || o.Limit > 100 || len(o.Search) > 128 || !utf8.ValidString(o.Search) || strings.ContainsRune(o.Search, 0) || len(o.Cursor) > 1024 {
 		return ErrTerminalLogRequest
 	}
 	if o.Date != "" {
@@ -30,6 +30,9 @@ func (o TerminalLogOptions) Validate() error {
 		}
 	}
 	if o.Kind == "connection" && (o.Category != "" || o.Cursor != "") {
+		return ErrTerminalLogRequest
+	}
+	if o.Kind == "monitor" && o.Category != "" {
 		return ErrTerminalLogRequest
 	}
 	return nil
@@ -53,6 +56,7 @@ type TerminalLogRow struct {
 	Connection *ConnectionObservation   `json:"connection,omitempty"`
 	Session    string                   `json:"session,omitempty"`
 	Generation *int64                   `json:"generation,omitempty"`
+	Monitoring *TerminalMonitoringCount `json:"monitoring,omitempty"`
 }
 
 type TerminalLogPage struct {
@@ -86,6 +90,9 @@ func (r *TerminalReader) Logs(ctx context.Context, account string, o TerminalLog
 		}
 		if o.Kind == "connection" {
 			return r.connectionLogs(ctx, index, o)
+		}
+		if o.Kind == "monitor" {
+			return r.monitoringLogs(ctx, a, o)
 		}
 		return r.tradeLogs(ctx, a, o)
 	}

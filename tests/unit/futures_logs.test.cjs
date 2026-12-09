@@ -1,5 +1,5 @@
 const test=require("node:test"),assert=require("node:assert/strict");
-const {describe,csv}=require("../../cmd/relay-docs/web/static/futures-logs.js");
+const {describe,csv,monitoring}=require("../../cmd/relay-docs/web/static/futures-logs.js");
 const base={at:"2026-12-08T06:45:59Z",id:"inbox:1",category:"order",action:"order.event",state:"delivered",stream:"test:event",entry_id:"1-0",body_sha256:"a".repeat(64)};
 test("log preserves error text, exact price, IDs and separates receipt from fill",()=>{
   const p={symbol:"m2701",exchange:"DCE",trade_side:"S",offset_type:"C",order_qty:4,limit_price:"3158.00",gateway_status:"rejected",reject_code:"0030",reject_message:"CTP ErrorID=30",native_ids:{order_ref:"000000010052"}};
@@ -16,4 +16,16 @@ test("reconnect label needs actual earlier disconnect and success, never generat
 test("CSV summary escapes formulas, quotes and preserves separate raw JSON export responsibility",()=>{
   const row={...base,body:JSON.stringify({payload:{reject_message:'=HYPERLINK("bad")\ntext'}})};
   const s=csv({items:[row]});assert.ok(s.startsWith("\uFEFF"));assert.ok(s.includes(`"'=HYPERLINK(""bad"")\ntext"`));assert.ok(s.includes("原文SHA256"));
+});
+test("monitoring log records daily counts and reaches current thresholds at equality",()=>{
+ const row={...base,category:"monitor",action:"order.submit",monitoring:{scope:"relay_published_commands",trade_date:"20261209",submit_count:2,cancel_count:1},body:JSON.stringify({payload:{symbol:"a2701",exchange:"DCE"}})};
+ const limits={submit:2,cancel:1};assert.equal(monitoring(row,limits).warnings.length,2);
+ assert.match(describe(row,limits).result,/累计报单 2 笔 \/ 撤单 1 笔/);
+ assert.match(describe(row,limits).result,/报单笔数 2 已达到当前阈值 2/);
+ assert.match(describe(row,limits).result,/撤单笔数 1 已达到当前阈值 1/);
+ assert.equal(monitoring(row,{submit:3,cancel:2}).warnings.length,0);
+ row.monitoring.submit_count=4;assert.equal(monitoring(row,limits).warnings.length,2);
+ assert.equal(monitoring(row,null).warnings.length,0);
+ assert.match(csv({items:[row]},limits),/统计交易日.*累计报单笔数.*当前报单阈值/);
+ row.monitoring.cancel_count=null;assert.match(monitoring(row,limits).summary,/统计不可用/);
 });

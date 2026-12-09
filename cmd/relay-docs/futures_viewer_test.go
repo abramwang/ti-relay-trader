@@ -182,6 +182,46 @@ func TestFuturesViewerTitleAndBrandDoNotRenameProductionTerminal(t *testing.T) {
 	}
 }
 
+func TestFuturesRuntimeLogsPageIsReadOnlyAndIndependent(t *testing.T) {
+	s, h := viewerFixture(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("runtime log HTML/assets must not call backend")
+	}))
+	for _, path := range []string{"/futures-test/logs", "/futures-test/assets/futures-runtime-logs.js", "/futures-test/assets/futures-runtime-logs.css", "/futures-test/assets/lucide-refresh-cw.svg", "/futures-test/assets/lucide-download.svg", "/futures-test/assets/lucide-chevron-left.svg", "/futures-test/assets/lucide-chevron-right.svg", "/futures-test/assets/lucide-LICENSE.txt"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(path, w.Code)
+		}
+		if path == "/futures-test/logs" {
+			for _, value := range []string{`<title>系统运行日志 - relay期货量化交易系统</title>`, `data-terminal-prefix="/futures-test"`, `aria-current="page"`, `id="runtimeRefresh"`, `id="runtimeQueryRows"`, `id="futuresLogView"`, `非 OC 主机完整日志`} {
+				if !strings.Contains(w.Body.String(), value) {
+					t.Fatal("missing", value)
+				}
+			}
+			for _, value := range []string{`/assets/trade-terminal.js`, `/assets/futures-execution.js`, `id="orderForm"`, `data-futures-test-trading="true"`} {
+				if strings.Contains(w.Body.String(), value) {
+					t.Fatal("runtime page must not load trading or market polling", value)
+				}
+			}
+		}
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/futures-test/logs", nil))
+	if w.Code != 405 {
+		t.Fatal(w.Code)
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/futures-test/", nil))
+	if !strings.Contains(w.Body.String(), `id="futuresRuntimeLogsLink"`) {
+		t.Fatal("missing TEST navigation")
+	}
+	w = httptest.NewRecorder()
+	s.handleTradeTerminal(w, httptest.NewRequest("GET", "/trade", nil))
+	if strings.Contains(w.Body.String(), `id="futuresRuntimeLogsLink"`) {
+		t.Fatal("TEST navigation leaked into production securities sidebar")
+	}
+}
+
 func TestFuturesViewerLogsStayReadOnlyAndScopedToTestBackend(t *testing.T) {
 	calls := 0
 	_, h := viewerFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

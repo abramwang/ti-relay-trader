@@ -4,6 +4,12 @@
   const integer = v => Number.isSafeInteger(v) && v >= 0;
   const threshold = v => typeof v === "number" && integer(v) && v > 0 && v <= 10000000;
   const routeKey = a => JSON.stringify([a?.route?.env,a?.route?.broker_id,a?.route?.gateway_id,a?.account_id]);
+  const storageKey=k=>"relay.futures.monitor.thresholds.v1:"+k;
+  function thresholdsFor(account,storage) {
+    const limits={...defaults};let unavailable=false;
+    try{const stored=JSON.parse((storage||root.localStorage).getItem(storageKey(routeKey(account))));for(const k of ["submit","cancel"])if(threshold(stored?.[k]))limits[k]=stored[k];}catch{unavailable=true;}
+    return {limits,unavailable};
+  }
   const decimal = v => typeof v === "string" && /^(0|[1-9][0-9]*)(\.[0-9]{1,9})?$/.test(v) ? (v.includes(".") ? v.replace(/0+$/, "").replace(/\.$/, "") : v) : null;
   function closeRepetitionView(activity, readError) {
     const data=activity?.close_repetition;
@@ -147,15 +153,15 @@
       return next;
     }
   }
-  const exports={activityView,captureView,ConnectionObserver,threshold,routeKey,closeRepetitionView,closeWarning,cancelRepetitionView,targetCancels,cancelWarning};
+  const exports={activityView,captureView,ConnectionObserver,threshold,routeKey,thresholdsFor,closeRepetitionView,closeWarning,cancelRepetitionView,targetCancels,cancelWarning};
   if(typeof module!=="undefined" && module.exports)module.exports=exports;
   if(!root.document)return;
+  root.RelayFuturesMonitorModel=exports;
   const el=id=>root.document.getElementById(id);
   if(!el("futuresMonitor"))return;
   const observers=new Map();
   let active=null,readError="",key="",limits={...defaults},saveError=false;
   const setText=(id,value)=>{if(el(id).textContent!==value)el(id).textContent=value;};
-  const storageKey=k=>"relay.futures.monitor.thresholds.v1:"+k;
   let closeSignature="";
   let blockKey="", blocks=[], blockError=false, cancelSignature="";
   function loadCancelBlocks() {
@@ -272,14 +278,14 @@
       el(id).setCustomValidity("");limits[kind]=value;
       try{root.localStorage.setItem(storageKey(key),JSON.stringify(limits));saveError=false;}catch{saveError=true;}
       render();
+      root.dispatchEvent(new Event("relay-futures-thresholds-changed"));
     });
     el(id).addEventListener("input",()=>el(id).setCustomValidity(""));
   }
   root.RelayFuturesMonitor={closeWarning,cancelWarning,targetCancels,noteCancelBlocked,update(account,error=""){
     const nextKey=routeKey(account);
     if(nextKey!==key){
-      key=nextKey;limits={...defaults};saveError=false;
-      try{const stored=JSON.parse(root.localStorage.getItem(storageKey(key)));for(const k of ["submit","cancel"])if(threshold(stored?.[k]))limits[k]=stored[k];}catch{saveError=true;}
+      key=nextKey;const saved=thresholdsFor(account);limits=saved.limits;saveError=saved.unavailable;
       el("futuresSubmitThreshold").value=limits.submit;el("futuresCancelThreshold").value=limits.cancel;
     }
     active=account;readError=error;render();

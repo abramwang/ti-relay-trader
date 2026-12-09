@@ -32,6 +32,7 @@ func TestFuturesLogsReadOnlyFiltersAndIsolation(t *testing.T) {
 	}{
 		{"GET", "account_id=300052141", false, 200}, {"GET", "account_id=300052141&kind=trade&date=2026-12-08&category=fill&search=001&limit=2", false, 200},
 		{"GET", "account_id=300052141&kind=connection", false, 200}, {"POST", "account_id=300052141", false, 405},
+		{"GET", "account_id=300052141&kind=monitor", false, 200}, {"GET", "account_id=300052141&kind=monitor&category=order", false, 400},
 		{"GET", "account_id=300052141", true, 503}, {"GET", "account_id=300052141&account_id=600102001", false, 400},
 		{"GET", "account_id=300052141&kind=connection&cursor=abc", false, 400}, {"GET", "account_id=300052141&date=2026-02-30", false, 400},
 		{"GET", "account_id=300052141&limit=101", false, 400}, {"GET", "account_id=300052141&unknown=x", false, 400},
