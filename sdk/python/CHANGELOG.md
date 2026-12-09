@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+The draft current-account readers below remain capability-gated and unavailable
+on the server, including when installing the newer local SDK source.
+
 - Add draft capability-gated current-account strict readers for latest-once and
   explicit fixed-ID reads. Preserve manifest, every response's original bytes,
   all declared resources and final validity; validate scope, string versions,
@@ -19,6 +22,20 @@
   `missing_security_means_zero` properties without changing request behavior.
 - Current-account baseline publication is still planned, not an advertised
   capability. Historical close baselines and SDK 0.1.43 remain unchanged.
+
+## 0.1.44 - 2026-12-09 (Local Source, Not Published)
+
+- Add GET-only `get_futures_terminal()` and `get_futures_account()` for actual
+  session/readiness, local order/fill projections and original diagnostics.
+  Preserve nullable fields and errors; reject missing/ambiguous account identity.
+- Complete the local TEST SDK usage path around existing preview, submit,
+  cancel, original-key lookup and command-history methods. Keep exact decimal
+  prices and the `/futures-test` URL prefix; never retry a write automatically.
+- Add repository `demo/futures_orders.py` with default preview, explicit single
+  submission, submit/cancel-remainder, known-order cancellation and read-only
+  inspection. Broker cancellation is checked through actual order events.
+- No public archive, server deployment, broker command or production permission
+  change is included in this source update. Public download remains 0.1.43.
 
 ## 0.1.43 - 2026-10-13
 

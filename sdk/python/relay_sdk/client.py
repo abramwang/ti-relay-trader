@@ -60,7 +60,7 @@ from .account_baseline import AccountBaselineSnapshot, MAX_BYTES as BASELINE_MAX
 
 
 TERMINAL_STATUSES = {"filled", "cancelled", "rejected"}
-SDK_VERSION = "0.1.43"
+SDK_VERSION = "0.1.44"
 TRADING_SCHEMA_VERSION = "relay.trading.v1alpha1"
 JOB_STATUS_ALIASES = {"completed": "succeeded"}
 OrderStatusCallback = Callable[[Order, RelayEvent], object]
@@ -1433,6 +1433,37 @@ class RelayClient:
         }
         query.update(extra_query)
         return self._request("GET", "/v1/meridian/market/bars", query=query)
+
+    def get_futures_terminal(self) -> Mapping[str, Any]:
+        """Read the configured futures terminal, without querying the broker.
+
+        Local orders/fills are retained event projections, not a complete
+        counter snapshot. Preserve ledger errors, diagnostics and nullable
+        heartbeat fields. Market-specific eligibility is in execution.markets;
+        neither a command receipt nor a historical heartbeat proves readiness.
+        Use a base URL ending in /futures-test for the isolated TEST terminal.
+        """
+        return self._request("GET", "/v1/futures/terminal")
+
+    def get_futures_account(self, account_id: str | None = None) -> Mapping[str, Any]:
+        """Select exactly one account from the read-only terminal response.
+
+        Missing, ambiguous or inconsistent account identity raises, rather
+        than returning an empty position/order list or falling back to stocks.
+        Execution permissions are not inferred or modified by this reader.
+        """
+        account_id = account_id or self.account_id
+        if not isinstance(account_id, str) or not account_id.strip():
+            raise ValueError("account_id is required")
+        data = self.get_futures_terminal()
+        accounts = data.get("accounts")
+        if not isinstance(accounts, list) or any(not isinstance(a, Mapping) for a in accounts):
+            raise RelayError("invalid futures terminal accounts", code="FUTURES_TERMINAL_INVALID", raw_response=data)
+        matches = [a for a in accounts if a.get("account_id") == account_id]
+        if (len(matches) != 1 or not isinstance(matches[0].get("route"), Mapping)
+                or matches[0]["route"].get("account_id") != account_id):
+            raise RelayError("futures account missing or ambiguous", code="FUTURES_ACCOUNT_UNRESOLVED", raw_response=data)
+        return matches[0]
 
     def get_futures_price_preview(
         self, *, security_id: str, trade_date: str,

@@ -212,6 +212,26 @@ The planned current-account contract is documented in
 it is not yet an advertised capability or a replacement for the accepted
 historical close baseline.
 
+### Futures TEST Demos (Local SDK 0.1.44)
+
+本地安装最新版源码：`python3 -m pip install ./sdk/python`。公网下载仍为0.1.43，
+本轮不发布包、不切环境、不下单。期货示例见 [demo 使用说明](../../demo/README.md)，
+默认仅预检，显式 `--execute` 才发布 TEST 报撤。
+
+```python
+from relay_sdk import RelayClient
+
+test = RelayClient("http://relay-trader.quantstage.com/futures-test")
+account = test.get_futures_account("600102001")
+print(account["heartbeat"])
+print(account["local_orders"], account["local_fills"])
+```
+
+`get_futures_terminal()` 返回现有终端全部账户观测；`get_futures_account()`严格选取唯一账户，
+缺失/重复/路由身份不符抛错，不回退证券接口。保留原始诊断、null、查询/账本错误和市场级权限；
+`local_orders/local_fills`是已收回报投影，不是全柜台完整查询。不要仅看顶层`submit_enabled`判断DCE，
+应读取`execution.markets`。旧心跳和published回执均不是成交或撤成证明。
+
 ### Current Account Baseline Readers (Unreleased)
 
 The working tree now includes two draft strict readers. **They are not in the
@@ -457,12 +477,12 @@ P8 helper methods are available for strategy and research tooling:
 - `get_meridian_bars(security_id=..., trade_date=...)`
 - `get_meridian_futures_status()`
 - `get_futures_price_preview(security_id="RB2701.SHFE", trade_date="20261119")`（源码新增，待API/wheel发布；能力`futures.price_preview.v1`）：由Relay从Meridian解析正式目录、tick和当前行情，返回短期报价证据；不允许传入来源/权限或旧快照覆盖，不轮询、不重试、不下单。返回`business_authorized/command_published/publication_supported`均为false，不能据此认定账户可交易。503异常的`raw_response["error"]["detail"]["stage"]`保留失败阶段。生产期货发送仍未开放。
-- `preview_futures_order(account_id="300052141", security_id="RB2701.SHFE", trade_date="20261119", trade_side="B", offset_type="O", qty=1, price="3000.000")`（源码新增，待API/wheel发布；`futures.order_preview.v1`）：TEST观察账户的只读委托预检，price必须是十进制字符串。Relay权限、OC接单状态、价位和blockers分别返回；`can_submit/command_published`始终false，不登记订单、不取得授权、不自动改价/重试。生产环境不接TEST观察数据，普通期货报撤仍未开放。
-- `submit_futures_order(idempotency_key=..., account_id=..., security_id=..., trade_date=..., trade_side="B", offset_type="O", qty=1, price="3000.000")`（源码新增，默认关闭，未发布wheel/API）：一次显式TEST发送意图；返回202仅表示登记，不表示柜台受理。检查`publication.state/command_published`；registered/attempted均保留未知，不自动续发，SDK不重试或生成替代key。价格必须是字符串，来源/会话/权限由服务端提供。目前HTTP只接Meridian，东吴不同源测评继续使用显式原生报价CLI，不能静默回退。
-- `get_futures_order_command(account_id=..., idempotency_key=...)`（源码新增，待部署）：只读原始命令及发布状态，无行情请求或重新发送；超时后用原key核对。全局发送关闭但保留服务配置时仍可读。生产期货发送及终端提交未开放，详见[发送边界](../../docs/TRADING_API_SCHEMA.md#期货test发送编排源码新增默认关闭)。
+- `preview_futures_order(account_id=..., security_id=..., trade_date=..., trade_side="B", offset_type="O", qty=1, price="5199")`：TEST只读预检，price为十进制字符串。返回权限、OC接单状态、价位和blockers；`can_submit/command_published`始终false，不登记订单或取得授权。飞泰独立TEST支持人工限价，不要求新鲜Meridian报价，仍检查真实合约/tick。
+- `submit_futures_order(idempotency_key=..., account_id=..., security_id=..., trade_date=..., trade_side="B", offset_type="O", qty=1, price="5199")`：一次显式TEST发送意图，202仅表示登记。检查`publication.state/command_published`；registered/attempted保留未知，不续发、不重试、不改价、不生成替代key。来源/会话/权限由服务端核验，飞泰使用`/futures-test`前缀，生产期货交易不因此开放。
+- `get_futures_order_command(account_id=..., idempotency_key=...)`：按原key只读登记和发布结果，不重新发送。真实委托状态、成交和拒单诊断使用`get_futures_account()`，不能用发布状态代替。
 - `list_futures_commands(account_id="300052141", limit=50, before_id=None)`（TEST API/终端已部署，SDK wheel待发布；`futures.command_history.v1`）：读取已配置TEST当前路由的持久报撤意图，包含CLI/HTTP；不依赖执行权限或OC在线。响应含`route`，空页也保留；按`command_id`倒序，使用`next_before_id`翻页（每页1..100），不自动翻页/发查询。published不是柜台受理，registered/attempted保留未知，不授权重发；损坏或未配置不会伪装成无订单。终端“报撤命令”已接入，不替代真实委托/成交和独立拒撤结果。
-- `cancel_futures_order(idempotency_key=..., account_id=..., gateway_order_id=..., trade_date=...)`（源码新增，默认关闭，未发布API/wheel）：一次显式TEST撤单意图；使用与报单不同的key。服务端选取原委托及回报，不接受调用方指定receipt/session，无行情依赖。202/published不等于撤成；保持未知，不自动重试。仅本服务同会话且1分钟内有可撤回报的本地单，当前每单一次发布尝试，跨会话/外部订单/明确拒撤后重撤未开放，详见[撤单边界](../../docs/TRADING_API_SCHEMA.md#期货test撤单编排源码新增默认关闭)。
-- `get_futures_cancel_command(account_id=..., idempotency_key=...)`（源码新增，待部署）：按撤单key只读原命令及发布状态，超时后核对，不续发。真实撤单结果仍看订单回报；配置保留时全局发送关闭也可读取。
+- `cancel_futures_order(idempotency_key=..., account_id=..., gateway_order_id=..., trade_date=...)`：一次显式TEST撤单意图，key与报单不同。服务端选取原本地委托/真实可撤回报并重新核验身份、会话及接收状态，不接受客户端伪造receipt/session，不依赖行情。202/published不是撤成；不自动重试、不批量撤单、不补单或平仓。
+- `get_futures_cancel_command(account_id=..., idempotency_key=...)`：按原撤单key只读发布状态，不续发。真实`cancelled`、成交抢先或拒撤仍看订单及命令回报，示例保留这些区别。
 - `get_meridian_futures_instruments(security_id=... | source_instrument_id=..., exchange_id=..., limit=..., cursor=...)`（源码新增，待随下一版 wheel/API 部署发布）：返回 Meridian `futures_instrument.v1` 原始目录和 publication/coverage，不自行生成标准代码；409 游标失效及 503 未发布通过异常保留在 `raw_response["error"]["detail"]`，不自动重新分页。
 - `get_meridian_futures_snapshots(security_id=... | product_ids=...)`
 - `get_meridian_futures_bars(security_id=..., trade_date=...)`

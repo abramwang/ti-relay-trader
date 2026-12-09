@@ -32,6 +32,8 @@ relay 是量化研究系统的交易基础数据项目，负责标准化实盘�
 
 ## 当前工作
 
+- **12-09 SDK与期货示例源码更新**：本地Python SDK为0.1.44，补终端/单账户只读观测；[demo](demo/README.md)提供单笔报单、报单后撤余、按ID撤单及原key查询。默认预检，显式执行才发TEST命令，不直连Redis/柜台，不重试未知报撤；96项SDK及19项示例回归、本地包构建安装通过。公网只读预检A2701/5199价位通过，OC仍broker_not_ready，零真实报撤；未发布公网包、未部署或切环境，当前下载仍0.1.43。
+
 - **12-08 23:34 UTC正常重启自动接续已启用**：按用户要求，不再让OC人工确认匹配的正常重启。普通OC换session继续自动识别；Redis实例变化时，TEST托管收件器自动核对原来源/epoch/组、全部已收原文、已发布命令及owner/cursor，匹配才提交绑定并续读。终端、报撤目标和连接日志读取已核验转换，无需每天改配置；丢失、冲突、未知发布继续阻断。全量Go/vet及隔离PG/真实Redis重启race回归通过，仅更新TEST双进程。当前OC结算/查询异常仍在，不将自动接续当成报撤ready，详见[运行边界](docs/OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#12月8日utc正常重启自动接续已启用)。
 
 - **12-08 23:19 UTC重启后不可报单已定位**：不是TEST授权被关闭，也不是Meridian行情。Redis自身重启使Relay旧来源绑定失效，收件器22:51:47 UTC停止；备份独立TEST库并核对115条原文、42条已发布命令后，已沿原位点恢复，公网`capture.ready=true`、报撤持续授权仍true。OC新a9ad会话登录成功，实际TradingDay20261208，但持续`settlement_not_confirmed/query_scheduler_busy`、报撤false；已请OC只读查当前占用请求及结算状态结果，不重复确认或重启取证。本轮零新增柜台命令，不清状态/平仓，不改变生产。见[恢复及交接](docs/OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md#12月8日utc重启后不可报单排查)。
