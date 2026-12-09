@@ -12,6 +12,10 @@ import (
 
 var ErrCloseReservation = errors.New("futures close reservation unavailable")
 
+// No potentially published position query matches this source/session/day and
+// generation. This says nothing about actual positions or prior trade outcomes.
+var ErrCloseBaselineMissing = fmt.Errorf("%w: current-session position query required", ErrCloseReservation)
+
 // CloseReservation records capacity at registration, NOT current available
 // quantity or permission to publish. Terminal facts are applied on the next
 // calculation; the original reservation/evidence is never erased or rewritten.

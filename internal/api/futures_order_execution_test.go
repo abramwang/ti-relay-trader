@@ -62,7 +62,7 @@ func TestFuturesExecutionTickRejection(t *testing.T) {
 }
 
 func TestFuturesExecutionHTTP(t *testing.T) {
-	for _, scenario := range []string{"published", "unknown", "registered", "status", "status_switch_off", "conflict", "missing", "unavailable", "command_backlog", "capture_unavailable", "close_unavailable", "production", "disabled", "switch_off", "injected_permission", "injected_cffex", "injected_position", "query_override", "duplicate_key", "number_price", "bad_method", "cross_origin", "form_body", "bad_status_query", "extra_status_query", "duplicate_status_query"} {
+	for _, scenario := range []string{"published", "unknown", "registered", "status", "status_switch_off", "conflict", "missing", "unavailable", "command_backlog", "capture_unavailable", "close_unavailable", "close_baseline_missing", "production", "disabled", "switch_off", "injected_permission", "injected_cffex", "injected_position", "query_override", "duplicate_key", "number_price", "bad_method", "cross_origin", "form_body", "bad_status_query", "extra_status_query", "duplicate_status_query"} {
 		t.Run(scenario, func(t *testing.T) {
 			cfg := config.Default()
 			cfg.Service.Environment = config.EnvironmentTest
@@ -97,6 +97,8 @@ func TestFuturesExecutionHTTP(t *testing.T) {
 				stub.result, stub.err, want = futures.OrderExecutionResult{}, futures.ErrCommandBacklog, 503
 			case "close_unavailable":
 				stub.result, stub.err, want = futures.OrderExecutionResult{}, futures.ErrCloseReservation, 503
+			case "close_baseline_missing":
+				stub.result, stub.err, want = futures.OrderExecutionResult{}, futures.ErrCloseBaselineMissing, 503
 			case "production":
 				cfg.Service.Environment = config.EnvironmentProduction
 				want, submits = 503, 0
@@ -161,6 +163,9 @@ func TestFuturesExecutionHTTP(t *testing.T) {
 				t.Fatal(w.Body.String())
 			}
 			if scenario == "close_unavailable" && !strings.Contains(w.Body.String(), "position baseline requires reconciliation") {
+				t.Fatal(w.Body.String())
+			}
+			if scenario == "close_baseline_missing" && (!strings.Contains(w.Body.String(), "current_session_position_query_required") || !strings.Contains(w.Body.String(), `"command_published":false`) || !strings.Contains(w.Body.String(), "connection generation and trading day")) {
 				t.Fatal(w.Body.String())
 			}
 			if w.Code != 405 && w.Header().Get("Cache-Control") != "no-store" {

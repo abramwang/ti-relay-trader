@@ -133,6 +133,9 @@ func (s *Server) writeFuturesExecutionError(w http.ResponseWriter, r *http.Reque
 		details = map[string]any{"reason": "price_off_tick", "price": tickError.Price, "price_tick": tickError.Tick, "command_published": false}
 	case errors.Is(err, futures.ErrCommandBacklog):
 		message = "futures command response backlog is full; no new command was registered or published"
+	case errors.Is(err, futures.ErrCloseBaselineMissing):
+		message = "current-session position baseline is missing; complete a new account.positions.query for the current session, connection generation and trading day before closing; no new command was registered or published"
+		details = map[string]any{"reason": "current_session_position_query_required", "command_published": false}
 	case errors.Is(err, futures.ErrCloseReservation):
 		message = "futures close capacity or position baseline requires reconciliation; no new command was published"
 	case errors.Is(err, futures.ErrCaptureUnavailable):

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"time"
 
@@ -93,6 +94,9 @@ func (s *TestOrderService) registerOrder(ctx context.Context, scope CommandScope
 				WHERE c.scope_json=$1::jsonb AND p.target_json=$2::jsonb AND p.state<>'not_published'
 				AND convert_from(c.body,'UTF8')::jsonb->>'action'='account.positions.query'
 				ORDER BY p.attempted_at DESC,p.command_id DESC LIMIT 1`, scopeRaw, targetRaw).Scan(&positionID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrCloseBaselineMissing
+			}
 			if err != nil {
 				return ErrCloseReservation
 			}
