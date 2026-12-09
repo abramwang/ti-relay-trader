@@ -1,6 +1,15 @@
 const test=require("node:test"),assert=require("node:assert/strict");
 const {summarize,queryDescription,validAccounts}=require("../../cmd/relay-docs/web/static/futures-runtime-logs.js");
 const now="2026-12-09T03:00:00Z";
+test("runtime logs inherit terminal theme tokens and shared navigation instead of a private palette",()=>{
+ const fs=require("node:fs"),path=require("node:path");
+ const css=fs.readFileSync(path.join(__dirname,"../../cmd/relay-docs/web/static/futures-runtime-logs.css"),"utf8");
+ const html=fs.readFileSync(path.join(__dirname,"../../cmd/relay-docs/web/templates/futures_runtime_logs.html"),"utf8");
+ assert.doesNotMatch(css,/#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\s*\(|--[\w-]+\s*:/i);
+ for(const token of ["line","panel","text","muted","primary","sell","warning","buy","buy-soft"])assert.ok(css.includes(`var(--${token})`),token);
+ for(const name of ["terminal-topbar runtime-topbar","terminal-sidebar runtime-sidebar","terminal-brand runtime-brand","terminal-nav","brand-product","env-badge test runtime-badge"])assert.ok(html.includes(`class="${name}"`),name);
+ assert.ok(html.indexOf("assets/trade-terminal.css")<html.indexOf("assets/futures-runtime-logs.css"));
+});
 test("log page uses the exact existing terminal threshold storage scope",()=>{
  const {thresholdsFor,routeKey}=require("../../cmd/relay-docs/web/static/futures-monitor.js");
  const a=account(),storage={getItem(k){assert.equal(k,"relay.futures.monitor.thresholds.v1:"+routeKey(a));return JSON.stringify({submit:13,cancel:1});}};

@@ -5,22 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>系统运行日志 - relay期货量化交易系统</title>
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261202-1">
-  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-runtime-logs.css?v=20261209-1">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-runtime-logs.css?v=20261209-2">
 </head>
 <body data-terminal-prefix="{{.TerminalPrefix}}">
   <div class="runtime-shell">
-    <header class="runtime-topbar">
-      <a class="runtime-brand" href="{{.TerminalPrefix}}/">
-        <span class="brand-mark">RT</span><span><strong>relay期货量化交易系统</strong><small>TEST</small></span>
+    <header class="terminal-topbar runtime-topbar">
+      <a class="terminal-brand runtime-brand" href="{{.TerminalPrefix}}/">
+        <span class="brand-mark">RT</span><span class="brand-product"><strong>relay期货量化交易系统</strong><small>TEST</small></span>
       </a>
-      <nav aria-label="全局导航"><a href="/trade">证券生产</a><a href="{{.TerminalPrefix}}/">期货 TEST</a></nav>
-      <span class="runtime-badge">只读日志</span>
+      <nav class="terminal-global-nav" aria-label="全局导航"><a href="/trade">证券生产</a><a class="active" href="{{.TerminalPrefix}}/">期货 TEST</a></nav>
+      <span class="env-badge test runtime-badge">只读日志</span>
     </header>
-    <aside class="runtime-sidebar">
-      <div>期货 TEST</div>
-      <nav aria-label="期货导航">
+    <aside class="terminal-sidebar runtime-sidebar">
+      <div class="terminal-nav-label">期货 TEST</div>
+      <nav class="terminal-nav" aria-label="期货导航">
         <a href="{{.TerminalPrefix}}/">行情与账户</a>
-        <a href="{{.TerminalPrefix}}/logs" aria-current="page">系统运行日志</a>
+        <a class="active" href="{{.TerminalPrefix}}/logs" aria-current="page">系统运行日志</a>
       </nav>
     </aside>
     <main class="runtime-main">
