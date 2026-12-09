@@ -84,7 +84,19 @@ var (
 			Slug:        "readme",
 			Title:       "README",
 			Path:        "README.md",
-			Description: "精简的线程恢复卡片、运行边界、当前阻塞、下一步和核心里程碑。",
+			Description: "新进程接手、运行摘要、职责边界、只读检查和按需文档入口。",
+		},
+		{
+			Slug:        "readme-history-20261209",
+			Title:       "README 历史归档（2026-12-09）",
+			Path:        "docs/README_HISTORY_20261209.md",
+			Description: "本轮精简前的完整记录，仅供追溯，不代表当前权限或待办。",
+		},
+		{
+			Slug:        "roadmap-history-20261209",
+			Title:       "路线图历史归档（2026-12-09）",
+			Path:        "docs/ROADMAP_HISTORY_20261209.md",
+			Description: "旧阶段清单和联调流水；当前优先级以开发路线图为准。",
 		},
 		{
 			Slug:        "readme-history-20260826",
@@ -108,7 +120,7 @@ var (
 			Slug:        "roadmap",
 			Title:       "开发路线图",
 			Path:        "docs/ROADMAP.md",
-			Description: "整体开发步骤、阶段状态、当前优先级和里程碑任务。",
+			Description: "当前工作线、建议优先级、真实缺项、外部依赖和完成标准。",
 		},
 		{
 			Slug:        "data-model",
