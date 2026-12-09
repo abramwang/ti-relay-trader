@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -50,10 +51,12 @@ type TerminalReview struct {
 }
 
 type TerminalReader struct {
-	db       *sql.DB
-	manifest TerminalManifest
-	sources  []*TestStreamSource
-	reviews  map[int64]QueryRequestReview
+	db                  *sql.DB
+	manifest            TerminalManifest
+	sources             []*TestStreamSource
+	reviews             map[int64]QueryRequestReview
+	connectionLogMu     sync.RWMutex
+	connectionLogStatus map[int]ConnectionLogCaptureStatus
 }
 
 type TerminalAccount struct {

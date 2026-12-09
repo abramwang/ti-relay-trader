@@ -55,7 +55,7 @@ def main():
         page.screenshot(path=str(out/"monitoring-desktop.png"),full_page=True)
         page.locator("#futuresLogKind").select_option("connection")
         page.wait_for_function("()=>!document.getElementById('futuresLogExport').disabled")
-        assert "非完整连接历史" in page.locator("#futuresLogCoverage").inner_text()
+        assert "已留存连接事件" in page.locator("#futuresLogCoverage").inner_text()
         connections=export("connection.json")
         page.screenshot(path=str(out/"connection-desktop.png"),full_page=True)
         page.locator("#futuresLogKind").select_option("trade")

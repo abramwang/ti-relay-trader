@@ -28,6 +28,11 @@ def main():
     disconnect = dict(observed_at=(now-timedelta(seconds=5)).isoformat(), reason_code=4097, connection_generation=1)
     login = dict(observed_at=now.isoformat(), connection_generation=2, sdk_request_id=2, trade_date="20261209")
     connection = row("connection", "login_success", {}, connection=dict(last_front_disconnected=disconnect, last_login_success=login), session="synthetic-session", generation=2)
+    connected = row("connection", "login_success", {}, connection=dict(last_front_disconnected=None, last_login_success={**login,"connection_generation":1}), session="synthetic-session", generation=1)
+    connected.update(id="connected-fixture",at=(now-timedelta(seconds=10)).isoformat())
+    disconnected = row("connection", "front_disconnected", {}, connection=dict(last_front_disconnected=disconnect,last_login_success=None), session="synthetic-session",generation=1,reason="4097")
+    disconnected.update(id="disconnected-fixture",at=disconnect["observed_at"])
+    connection["action"]="reconnect_success"
     order = row("order", "order.event", dict(symbol="a2701", exchange="DCE", trade_side="B", offset_type="C", order_qty=4, limit_price="5199", gateway_status="rejected", reject_code="30", reject_message="CTP:平仓量超过持仓量 <img src=x onerror=alert(1)>"))
     monitor = row("monitor", "order.submit", dict(symbol="a2701",exchange="DCE",trade_side="B",offset_type="O",order_qty=1,limit_price="5199"), monitoring=dict(scope="relay_published_commands",trade_date="20261209",submit_count=2,cancel_count=1))
     with sync_playwright() as p:
@@ -58,7 +63,7 @@ def main():
                 elif url.path.endswith("/logs"):
                     q=parse_qs(url.query); log_reads.append(q)
                     if q.get("search")==["failure"]: route.fulfill(status=503,json=dict(ok=False)); return
-                    data=dict(route=scope,items=[connection] if q.get("kind")==["connection"] else [order],read_at=now.isoformat(),coverage="latest_256_retained_heartbeats_not_full_connection_history" if q.get("kind")==["connection"] else "persisted_route_trade_records_page",heartbeat_samples=256,window_first="1-0",window_last="256-0")
+                    data=dict(route=scope,items=[connection,disconnected,connected] if q.get("kind")==["connection"] else [order],read_at=now.isoformat(),coverage="persisted_connection_observations_not_full_spi_history" if q.get("kind")==["connection"] else "persisted_route_trade_records_page",connection_capture=dict(state="sampled",last_sample_at=now.isoformat()))
                     if q.get("kind")==["monitor"]: data.update(items=[monitor],coverage="durable_publication_running_totals_not_sdk_calls")
                     if q.get("search")==["none"]: data["items"]=[]
                 else: raise AssertionError("unexpected API "+url.path)
@@ -86,7 +91,13 @@ def main():
             assert "未达当前阈值" in page.locator("#futuresLogRows").inner_text()
             assert len(reads)==2,"threshold edits must not refetch or send commands"
             page.locator("#futuresLogKind").select_option("connection")
-            page.wait_for_function("()=>document.getElementById('futuresLogRows').textContent.includes('重连登录成功')")
+            page.wait_for_function("()=>document.getElementById('futuresLogRows').textContent.includes('重连成功')")
+            for label in ["连接成功","断开连接","原因码 4097","重连成功"]:assert label in page.locator("#futuresLogRows").inner_text()
+            assert "已留存连接事件" in page.locator("#futuresLogCoverage").inner_text()
+            page.screenshot(path=str(out/f"connection-{width}.png"),full_page=True)
+            with page.expect_download() as download:page.locator("#futuresLogExport").click()
+            download.value.save_as(str(out/f"connection-{width}.json"))
+            assert len(json.loads((out/f"connection-{width}.json").read_text())["page"]["items"])==3
             page.locator("#futuresLogKind").select_option("trade")
             page.wait_for_function("()=>document.getElementById('futuresLogRows').textContent.includes('平仓量超过持仓量')")
             assert page.locator("#futuresLogRows img").count()==0

@@ -29,7 +29,7 @@ func (o TerminalLogOptions) Validate() error {
 			return ErrTerminalLogRequest
 		}
 	}
-	if o.Kind == "connection" && (o.Category != "" || o.Cursor != "") {
+	if o.Kind == "connection" && o.Category != "" {
 		return ErrTerminalLogRequest
 	}
 	if o.Kind == "monitor" && o.Category != "" {
@@ -60,14 +60,15 @@ type TerminalLogRow struct {
 }
 
 type TerminalLogPage struct {
-	Route            QueryRoute       `json:"route"`
-	Items            []TerminalLogRow `json:"items"`
-	ReadAt           time.Time        `json:"read_at"`
-	NextCursor       string           `json:"next_cursor,omitempty"`
-	Coverage         string           `json:"coverage"`
-	HeartbeatSamples int              `json:"heartbeat_samples,omitempty"`
-	WindowFirst      string           `json:"window_first,omitempty"`
-	WindowLast       string           `json:"window_last,omitempty"`
+	Route             QueryRoute                  `json:"route"`
+	Items             []TerminalLogRow            `json:"items"`
+	ReadAt            time.Time                   `json:"read_at"`
+	NextCursor        string                      `json:"next_cursor,omitempty"`
+	Coverage          string                      `json:"coverage"`
+	HeartbeatSamples  int                         `json:"heartbeat_samples,omitempty"`
+	WindowFirst       string                      `json:"window_first,omitempty"`
+	WindowLast        string                      `json:"window_last,omitempty"`
+	ConnectionCapture *ConnectionLogCaptureStatus `json:"connection_capture,omitempty"`
 }
 
 type terminalLogCursor struct {
@@ -213,7 +214,7 @@ func (r *TerminalReader) tradeLogs(ctx context.Context, a TerminalAccountConfig,
 	return out, nil
 }
 
-func (r *TerminalReader) connectionLogs(ctx context.Context, index int, o TerminalLogOptions) (TerminalLogPage, error) {
+func (r *TerminalReader) retainedConnectionLogs(ctx context.Context, index int, o TerminalLogOptions) (TerminalLogPage, error) {
 	a := r.manifest.Accounts[index]
 	out := TerminalLogPage{Route: a.Scope.Route, Items: []TerminalLogRow{}, ReadAt: time.Now(), Coverage: "latest_256_retained_heartbeats_not_full_connection_history"}
 	if index >= len(r.sources) {
@@ -250,7 +251,7 @@ func (r *TerminalReader) connectionLogs(ctx context.Context, index int, o Termin
 	if err = check(); err != nil {
 		return out, err
 	}
-	seen := map[string]bool{}
+	seen := map[string]string{}
 	for _, entry := range rows {
 		raw, ok := entry.Values["body"].(string)
 		if !ok || len(entry.Values) != 1 {
@@ -268,12 +269,16 @@ func (r *TerminalReader) connectionLogs(ctx context.Context, index int, o Termin
 		if h.ConnectionObservation == nil {
 			continue
 		}
+		var conflict bool
 		add := func(action, at string, generation *int64, reason string) {
-			id := commandDigest([]byte(h.CounterSessionID + "/" + action + "/" + at + "/" + reason + "/" + string(mustLogJSON(generation))))
-			if seen[id] {
+			id := commandDigest(mustLogJSON([]any{h.CounterSessionID, action, at, generation}))
+			fact := TerminalLogRow{Session: h.CounterSessionID, Action: action, Connection: h.ConnectionObservation}
+			digest := connectionFactDigest(fact)
+			if previous, ok := seen[id]; ok {
+				conflict = conflict || previous != digest
 				return
 			}
-			seen[id] = true
+			seen[id] = digest
 			t, _ := time.Parse(time.RFC3339Nano, at)
 			if o.Date != "" && t.In(time.FixedZone("Asia/Shanghai", 8*3600)).Format("2006-01-02") != o.Date {
 				return
@@ -288,6 +293,9 @@ func (r *TerminalReader) connectionLogs(ctx context.Context, index int, o Termin
 		}
 		if l := h.ConnectionObservation.LastLoginSuccess; l != nil {
 			add("login_success", l.ObservedAt, &l.ConnectionGeneration, "")
+		}
+		if conflict {
+			return out, ErrStreamIdentity
 		}
 	}
 	sort.Slice(out.Items, func(i, j int) bool {

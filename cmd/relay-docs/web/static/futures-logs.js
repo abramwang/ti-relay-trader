@@ -1,7 +1,7 @@
 (function(root) {
   "use strict";
-  const kinds={command:"命令登记",reply:"命令回执",order:"委托回报",fill:"成交回报",connection:"连接回调",monitor:"笔数监测"};
-  const actions={"order.submit":"报单","order.batch.submit":"批量报单","order.cancel":"撤单","order.event":"委托","fill.event":"成交","order.cancel.event":"撤单结果",login_success:"登录成功",front_disconnected:"断开连接"};
+  const kinds={command:"命令登记",reply:"命令回执",order:"委托回报",fill:"成交回报",connection:"系统运行",monitor:"笔数监测"};
+  const actions={"order.submit":"报单","order.batch.submit":"批量报单","order.cancel":"撤单","order.event":"委托","fill.event":"成交","order.cancel.event":"撤单结果",login_success:"连接成功",reconnect_success:"重连成功",front_disconnected:"断开连接"};
   const states={registered:"已登记 · 未确认发布",attempted:"发布未知",published:"已发至 OC",not_published:"明确未发布",accepted:"已受理（非成交）",failed:"命令失败",working:"已报",partially_filled:"部分成交",filled:"全部成交",cancelled:"已撤单",rejected:"拒单"};
   const day=v=>new Date(v).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
   const text=v=>v==null?"--":String(v);
@@ -22,13 +22,13 @@
     } else if(row.category==="connection") {
       // A successful login with a later generation is not by itself proof of reconnect.
       const c=row.connection, dis=c?.last_front_disconnected, login=c?.last_login_success;
-      if(row.action==="login_success" && dis && login && Date.parse(dis.observed_at)<=Date.parse(login.observed_at) && dis.connection_generation!=null && login.connection_generation>dis.connection_generation)action="重连登录成功";
-      result=row.action==="front_disconnected"?`原因码 ${row.reason}`:`登录成功 · 代次 ${text(row.generation)}`;
+      if(row.action==="login_success" && dis && login && Date.parse(row.at)===Date.parse(login.observed_at) && Date.parse(dis.observed_at)<Date.parse(login.observed_at) && dis.connection_generation!=null && login.connection_generation>dis.connection_generation && row.generation===login.connection_generation)action="重连成功";
+      result=row.action==="front_disconnected"?`柜台断连 · 原因码 ${text(row.reason)} · 代次 ${text(row.generation)}`:`柜台登录成功 · 代次 ${text(row.generation)} · 交易日 ${text(login?.trade_date)}`;
     } else if(row.category==="command")result=states[row.state]||row.state;
     else if(row.category==="fill")result=`成交 ${text(p.qty ?? p.fill_qty)} 手 × ${text(p.price ?? p.fill_price)}`;
     else result=states[p.gateway_status||p.cancel_status||d.status]||p.gateway_status||p.cancel_status||d.status||row.state;
     const code=p.reject_code??p.code??(d.code!=="OK"?d.code:null), msg=p.reject_message||p.message||d.message;
-    const messages=[code!=null?`错误码 ${code}`:"",msg||"",row.diagnostic?.message && row.diagnostic.message!==msg?row.diagnostic.message:"",row.reason||""];
+    const messages=row.category==="connection"?[]:[code!=null?`错误码 ${code}`:"",msg||"",row.diagnostic?.message && row.diagnostic.message!==msg?row.diagnostic.message:"",row.reason||""];
     const identity=[p.gateway_order_id?`委托 ${p.gateway_order_id}`:"",native.order_ref?`Ref ${native.order_ref}`:"",native.order_sys_id?`SysID ${native.order_sys_id}`:"",p.fill_id?`成交 ${p.fill_id}`:"",d.message_id?`消息 ${d.message_id}`:"",d.origin_message_id?`原命令 ${d.origin_message_id}`:"",(row.session||p.counter_session_id)?`会话 ${row.session||p.counter_session_id}`:""].filter(Boolean).join("\n");
     const intent=p.symbol?`${p.trade_side==="B"?"买":p.trade_side==="S"?"卖":"--"} / ${{O:"开",C:"平",CT:"平今",CY:"平昨"}[p.offset_type]||p.offset_type||"--"} · ${text(p.order_qty??p.qty??p.fill_qty)} 手 × ${text(p.limit_price??p.price??p.fill_price)}`:"--";
     return {at:day(row.at),kind:kinds[row.category]||row.category,action,result,detail:messages.filter(Boolean).join(" · "),symbol:p.symbol?`${p.symbol}.${p.exchange}`:"--",intent,identity,produced:d.produced_at||d.sent_at||null};
@@ -74,6 +74,10 @@
     el("futuresLogStatus").dataset.failed=String(Boolean(error));
     const limits=currentLimits();
     el("futuresLogCoverage").textContent=page?.coverage==="latest_256_retained_heartbeats_not_full_connection_history"?`Redis 留存 ${page.heartbeat_samples} 条心跳中的回调记录 · 非完整连接历史 · ${page.window_first||"--"} 至 ${page.window_last||"--"}`:page?.coverage==="durable_publication_running_totals_not_sdk_calls"?`已确认发布笔数 · 按柜台交易日跨会话累计 · 非 SDK 调用数 / 非成交数 · ${limits?`当前阈值：报单 ${limits.submit} / 撤单 ${limits.cancel}`:"当前阈值不可读取"} · 历史阈值未留存，不追溯认定告警`:page?"持久命令及原始回报 · 已发布不等于已成交 · 归档时间按东八区检索":"";
+    if(page?.coverage==="persisted_connection_observations_not_full_spi_history") {
+      const c=page.connection_capture;
+      el("futuresLogCoverage").textContent=`已留存连接事件 · 时间为柜台回调观测时间 · ${c?.state==="sampled"?"采集正常":"采集不可用 / 等待采集"} · 最近采集 ${c?.last_sample_at?day(c.last_sample_at):"--"} · 未观测的历史不补造；心跳超时不等于断连`;
+    }
     el("futuresLogPrev").disabled=busy||index===0;el("futuresLogNext").disabled=busy||!page?.next_cursor;
     el("futuresLogExport").disabled=busy||!page||Boolean(error);el("futuresLogRead").disabled=busy||!account;
     el("futuresLogCount").textContent=page?`第 ${index+1} 页 · ${page.items.length} 条`:"--";
@@ -81,7 +85,7 @@
     for(const row of page?.items||[]){
       const d=describe(row,limits),tr=document.createElement("tr");tr.dataset.logId=row.id;
       if(row.category==="monitor")tr.dataset.thresholdReached=String(monitoring(row,limits).warnings.length>0);
-      td(tr,d.at);td(tr,d.kind+" / "+d.action);td(tr,d.symbol+"\n"+d.intent);td(tr,[d.result,d.detail].filter(Boolean).join("\n"),"futures-log-result");
+      td(tr,d.at);td(tr,d.kind+(row.category==="connection"?"\n":" / ")+d.action);td(tr,row.category==="connection"?`${page.route.account_id}\n${page.route.broker_id} / ${page.route.gateway_id}`:d.symbol+"\n"+d.intent);td(tr,[d.result,d.detail].filter(Boolean).join("\n"),"futures-log-result");
       const cell=td(tr,""),details=document.createElement("details"),summary=document.createElement("summary"),pre=document.createElement("pre");
       summary.textContent=row.category==="connection"?`${row.session} · 代次 ${text(row.generation)}`:d.identity.split("\n").find(s=>s.startsWith("Ref "))||row.id;
       pre.textContent=[d.identity,row.monitoring?`监测统计 ${JSON.stringify(row.monitoring)}`:"",`柜台/发送时间 ${d.produced||"--"}`,`物理流 ${row.stream}`,`entry ${row.entry_id||"--"}`,`SHA256 ${row.body_sha256}`,`原文 ${row.body_bytes} UTF-8字节`,row.body].filter(Boolean).join("\n");

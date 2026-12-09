@@ -9,9 +9,12 @@ test("log preserves error text, exact price, IDs and separates receipt from fill
   assert.match(describe({...base,category:"fill",body:JSON.stringify({payload:{qty:1,price:"3158.00"}})}).result,/成交 1 手/);
 });
 test("reconnect label needs actual earlier disconnect and success, never generation alone",()=>{
-  const row={...base,category:"connection",action:"login_success",generation:4,body:"{}"};assert.equal(describe(row).action,"登录成功");
+  const row={...base,category:"connection",action:"login_success",generation:4,at:"2026-12-08T01:00:01Z",body:"{}"};assert.equal(describe(row).action,"连接成功");
   row.connection={last_front_disconnected:{observed_at:"2026-12-08T01:00:00Z",connection_generation:3},last_login_success:{observed_at:"2026-12-08T01:00:01Z",connection_generation:4}};
-  assert.equal(describe(row).action,"重连登录成功");row.connection.last_front_disconnected.connection_generation=null;assert.equal(describe(row).action,"登录成功");
+  assert.equal(describe(row).action,"重连成功");row.connection.last_front_disconnected.connection_generation=null;assert.equal(describe(row).action,"连接成功");
+  assert.equal(describe({...row,action:"reconnect_success"}).action,"重连成功");
+  const dis=describe({...row,action:"front_disconnected",reason:"4097",generation:null});assert.equal(dis.action,"断开连接");assert.match(dis.result,/原因码 4097.*代次 --/);
+  assert.match(csv({items:[{...row,action:"reconnect_success"},{...row,action:"front_disconnected",reason:"4097"}]}),/重连成功/);
 });
 test("CSV summary escapes formulas, quotes and preserves separate raw JSON export responsibility",()=>{
   const row={...base,body:JSON.stringify({payload:{reject_message:'=HYPERLINK("bad")\ntext'}})};

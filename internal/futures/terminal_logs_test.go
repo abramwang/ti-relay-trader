@@ -141,7 +141,7 @@ func TestTerminalLogsConnectionRetainedWindowAndSource(t *testing.T) {
 		}
 	}
 	o := TerminalLogOptions{Kind: "connection", Limit: 50}
-	p, err := r.Logs(ctx, scope.Route.AccountID, o)
+	p, err := r.retainedConnectionLogs(ctx, 0, o)
 	if err != nil || p.HeartbeatSamples != 256 || len(p.Items) != 2 || !strings.Contains(p.Coverage, "not_full") {
 		t.Fatal(p, err)
 	}
@@ -151,7 +151,7 @@ func TestTerminalLogsConnectionRetainedWindowAndSource(t *testing.T) {
 		}
 	}
 	o.Date = "2000-01-01"
-	p, err = r.Logs(ctx, scope.Route.AccountID, o)
+	p, err = r.retainedConnectionLogs(ctx, 0, o)
 	if err != nil || len(p.Items) != 0 || p.HeartbeatSamples != 256 {
 		t.Fatal(p, err)
 	}
@@ -159,7 +159,7 @@ func TestTerminalLogsConnectionRetainedWindowAndSource(t *testing.T) {
 		t.Fatal("reader wrote Redis", err)
 	}
 	r.manifest.Accounts[0].ServerRunID = "wrong"
-	if _, err = r.Logs(ctx, scope.Route.AccountID, o); err == nil {
+	if _, err = r.retainedConnectionLogs(ctx, 0, o); err == nil {
 		t.Fatal("wrong run allowed")
 	}
 }

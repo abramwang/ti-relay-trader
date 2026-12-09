@@ -67,7 +67,8 @@ func buildStandaloneFuturesDependencies(cfg relayconfig.Config) (api.Dependencie
 		return fail()
 	}
 	deps.FuturesTerminal, deps.FuturesOrders, deps.Market, deps.DatabasePing = terminal, execution, client, db.PingContext
-	return deps, cleanup, nil
+	stopConnectionLogs := terminal.StartConnectionLogCapture()
+	return deps, func() { stopConnectionLogs(); cleanup() }, nil
 }
 
 // A futures-only viewer must not acquire command authority from a manifest.

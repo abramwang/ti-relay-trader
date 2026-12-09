@@ -32,6 +32,7 @@ def main():
     disconnect = dict(observed_at="2026-12-08T06:00:00Z", reason_code=4097, connection_generation=1)
     login = dict(observed_at="2026-12-08T06:00:01Z", connection_generation=2, sdk_request_id=2, trade_date="20261208")
     connection = row("connection", "login_success", {}, connection=dict(last_front_disconnected=disconnect,last_login_success=login), session="synthetic-only",generation=2)
+    connection["at"]=login["observed_at"]
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         for width,height in [(1920,1200),(1440,900),(1024,768),(390,844),(360,740)]:
@@ -89,7 +90,7 @@ def main():
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+2")
             page.locator("#futuresLogView").screenshot(path=str(out/f"trade-{width}.png"))
             page.locator("#futuresLogKind").select_option("connection")
-            page.wait_for_function("()=>document.getElementById('futuresLogRows').textContent.includes('重连登录成功')")
+            page.wait_for_function("()=>document.getElementById('futuresLogRows').textContent.includes('重连成功')")
             assert "非完整连接历史" in page.locator("#futuresLogCoverage").inner_text()
             page.locator("#futuresLogView").screenshot(path=str(out/f"connection-{width}.png"))
             page.locator("#futuresLogSearch").fill("failure");page.locator("#futuresLogRead").click()

@@ -6,13 +6,15 @@
 
 `terminal_monitoring_logs_test.go`使用独立PG验证报撤已确认发布的逐笔累计：同交易日跨会话、跨日重置、重复登记、未知/未发布排除、超过100条分页、关键词筛选不重置计数、来源/账户隔离、重开读者与原文损坏拒绝。监测视图不写入业务库或发送命令。连接测试需要本地隔离Redis；缺依赖跳过不算通过。
 
+`terminal_connection_logs_test.go`覆盖连接事件PG持久留存、重复心跳去重、同会话断连后成功重连、未知代次/新进程不推定重连、日期/中文关键词/游标、来源隔离、旧心跳离开256条窗口后仍可查、无Redis只读历史、原文/字段篡改拒绝、事务失败回滚及无浏览器后台采集。migration 000067拒绝带数据回滚。采样不是完整SPI抓包，不为测试操作真实OC。合成页面展示三种状态，公网脚本只验证实际存在的事件，不人为生成断连。
+
 ```bash
 node --test tests/unit/futures*.test.cjs tests/unit/operations_futures.test.cjs
 go test ./internal/futures ./internal/api ./cmd/relay-docs
 RELAY_TEST_PG_BIN="$PWD/.runtime/futures-pg/server/usr/lib/postgresql/17/bin" \
 RELAY_FUTURES_LOCAL_REDIS_SERVER="$PWD/.runtime/redis-isolated-tools/extracted/usr/bin/redis-server" \
 LD_LIBRARY_PATH="$PWD/.runtime/redis-isolated-tools/extracted/usr/lib/x86_64-linux-gnu" \
-  scripts/test-futures-postgres.sh -run 'TestMonitoringLogs|TestTerminalLogs|TestTerminalActivity' -timeout 3m
+  scripts/test-futures-postgres.sh -run 'TestMonitoringLogs|TestTerminalLogs|TestConnectionLog|TestTerminalActivity' -timeout 3m
 .venv/bin/python tests/integration/futures_runtime_logs_smoke.py \
   --base-url http://127.0.0.1:19207 --output outputs/ui/runtime-logs-new-synthetic
 .venv/bin/python tests/integration/futures_runtime_logs_live_smoke.py \
