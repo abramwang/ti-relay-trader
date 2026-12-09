@@ -67,8 +67,8 @@
     if (!valid) return {submit:"--",cancel:"--",status:"统计不可用，不代表零笔",warnings:[]};
     const warnings = [];
     for(const [kind,label] of [["submit","报单"],["cancel","撤单"]]) {
-      if(threshold(limits[kind]) && activity[kind+"_count"] > limits[kind])
-        warnings.push(`${label}笔数 ${activity[kind+"_count"]} 已超过提示阈值 ${limits[kind]}`);
+      if(threshold(limits[kind]) && activity[kind+"_count"] >= limits[kind])
+        warnings.push(`${label}笔数 ${activity[kind+"_count"]} 已达到提示阈值 ${limits[kind]}`);
     }
     return {submit:String(activity.submit_count),cancel:String(activity.cancel_count),warnings,
       status:activity.publication_unknown ? `另有 ${activity.publication_unknown} 笔发送结果未知（未计入）` : "已确认发布 · 按命令去重"};

@@ -70,15 +70,31 @@ test("capture readiness is separate from broker login and expires without a new 
     assert.equal(captureView(bad,"",now).level,"warning");
   assert.match(captureView(healthy,"api_error",now).label,/状态未知/);
 });
-test("strictly exceeding thresholds warns; never invent zero or count unknown",()=>{
-  assert.equal(activityView(stats,{submit:6,cancel:1}).warnings.length,0);
-  assert.equal(activityView(stats,{submit:5,cancel:1}).warnings.length,1);
+test("reaching either threshold warns, including equality and later counts",()=>{
+  for(const [kind,label] of [["submit","报单"],["cancel","撤单"]]) {
+    for(const count of [0,1,2,3]) {
+      const activity={...stats,submit_count:0,cancel_count:0,[kind+"_count"]:count};
+      const warnings=activityView(activity,{submit:2,cancel:2}).warnings;
+      assert.deepEqual(warnings,count>=2?[`${label}笔数 ${count} 已达到提示阈值 2`]:[]);
+    }
+  }
+  assert.equal(activityView(stats,{submit:7,cancel:2}).warnings.length,0);
+  assert.deepEqual(activityView(stats,{submit:6,cancel:1}).warnings,["报单笔数 6 已达到提示阈值 6","撤单笔数 1 已达到提示阈值 1"]);
+  assert.equal(activityView(stats,{submit:6,cancel:2}).warnings.length,1);
+  assert.equal(activityView(stats,{submit:7,cancel:1}).warnings.length,1);
   assert.equal(activityView({...stats,cancel_count:3},{submit:5,cancel:2}).warnings.length,2);
-  assert.match(activityView({...stats,publication_unknown:2},{submit:6,cancel:1}).status,/2 笔发送结果未知/);
+});
+test("threshold warnings never invent zero or count unknown publications",()=>{
+  const unknown=activityView({...stats,publication_unknown:2},{submit:7,cancel:2});
+  assert.match(unknown.status,/2 笔发送结果未知/);
+  assert.deepEqual(unknown.warnings,[]);
   for(const bad of [null,{...stats,error:"db_error"},{...stats,submit_count:null},{...stats,scope:"sdk_calls"},{...stats,cancel_count:-1}]){
     const v=activityView(bad,{submit:1,cancel:1});assert.equal(v.submit,"--");assert.equal(v.cancel,"--");
+    assert.deepEqual(v.warnings,[]);
   }
   assert.equal(activityView(stats,{submit:1,cancel:1},"read_error").submit,"--");
+  for(const invalid of [0,-1,1.5,NaN,Infinity,10000001,"1",null])
+    assert.deepEqual(activityView(stats,{submit:invalid,cancel:invalid}).warnings,[]);
 });
 test("thresholds are finite positive integer preferences, scoped to full route",()=>{
   for(const x of [0,-1,1.5,NaN,Infinity,10000001,"10",null])assert.equal(threshold(x),false);

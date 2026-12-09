@@ -167,11 +167,31 @@ def main():
             page.clock.resume()
             page.evaluate("window.dispatchEvent(new CustomEvent('relay-futures-refresh'))")
             page.wait_for_function("document.getElementById('futuresCaptureStatus').textContent==='回报收件正常'")
-            for ident, value in [("futuresSubmitThreshold", "5"), ("futuresCancelThreshold", "1")]:
+            for ident, value in [("futuresSubmitThreshold", "7"), ("futuresCancelThreshold", "2")]:
                 page.locator("#" + ident).fill(value)
                 page.locator("#" + ident).press("Tab")
-            assert "报单笔数 6 已超过" in page.locator("#futuresActivityAlert").inner_text()
-            assert "撤单笔数" not in page.locator("#futuresActivityAlert").inner_text()
+            assert page.locator("#futuresActivityAlert").is_hidden()
+            for ident, value in [("futuresSubmitThreshold", "6"), ("futuresCancelThreshold", "1")]:
+                page.locator("#" + ident).fill(value)
+                page.locator("#" + ident).press("Tab")
+            alert = page.locator("#futuresActivityAlert")
+            assert alert.is_visible()
+            assert "报单笔数 6 已达到提示阈值 6" in alert.inner_text()
+            assert "撤单笔数 1 已达到提示阈值 1" in alert.inner_text()
+            if not args.local_assets:
+                assert "报撤笔数达到阈值" in alert.locator("summary").inner_text()
+            alert.screenshot(path=str(out / f"threshold-equality-{width}.png"))
+            alert.locator("summary").click()
+            assert not alert.evaluate("e => e.open")
+            alert.locator("[data-futures-notice-clear]").click()
+            assert alert.is_hidden()
+            page.evaluate("window.dispatchEvent(new CustomEvent('relay-futures-refresh'))")
+            page.wait_for_load_state("networkidle")
+            assert alert.is_hidden()  # Same threshold/count stays dismissed.
+            page.locator("#futuresSubmitThreshold").fill("5")
+            page.locator("#futuresSubmitThreshold").press("Tab")
+            assert alert.is_visible()
+            assert "报单笔数 6 已达到提示阈值 5" in page.locator("#futuresActivityMessage").text_content()
             a["activity"]["cancel_count"] = 2
             page.evaluate("window.dispatchEvent(new CustomEvent('relay-futures-refresh'))")
             page.wait_for_function("document.getElementById('futuresActivityAlert').textContent.includes('撤单笔数 2')")
@@ -209,6 +229,7 @@ def main():
             assert page.locator("#futuresCaptureStatus").inner_text() == "回报收件状态未知"
             oc_cases = review_oc_display(page, args.oc_review_directory, out, width) if args.oc_review_directory else []
             results.append({"width": width, "api_reads": state["reads"], "synthetic_only": True,
+                            "threshold_equality_checked": True, "threshold_dismissal_checked": True,
                             "capture_states_checked": True, "lease_expiry_without_response_checked": True,
                             "local_assets": args.local_assets, "oc_display_cases": oc_cases})
             context.close()
