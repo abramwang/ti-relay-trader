@@ -87,13 +87,55 @@ class DemoTests(unittest.TestCase):
         self.client.submit_futures_order.assert_not_called()
 
     def test_requires_explicit_distinct_keys_before_network(self):
-        variants = [self.argv + ["--execute"],
-                    ["submit-cancel"] + self.argv[1:] + ["--execute", "--request-id", "same", "--cancel-request-id", "same"],
-                    self.argv + ["--execute", "--request-id", "bad key"]]
-        for argv in variants:
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                self.run_cli(argv)
+        submit_cancel = ["submit-cancel"] + self.argv[1:] + ["--execute"]
+        cancel = ["cancel", "--gateway-order-id", "synthetic-order", "--execute"]
+        variants = [(self.argv + ["--execute"], "submit --execute requires --request-id"),
+                    (cancel, "cancel --execute requires --request-id"),
+                    (submit_cancel, "submit-cancel --execute requires --request-id"),
+                    (submit_cancel + ["--request-id", "open"], "submit-cancel --execute requires --cancel-request-id"),
+                    (submit_cancel + ["--request-id", "same", "--cancel-request-id", "same"], "requires different --request-id and --cancel-request-id"),
+                    (self.argv + ["--execute", "--request-id", "bad key"], "--request-id must be 1..128 ASCII characters"),
+                    (submit_cancel + ["--request-id", "open", "--cancel-request-id", "bad key"], "--cancel-request-id must be 1..128 ASCII characters")]
+        for argv, message in variants:
+            with self.subTest(argv=argv), patch.object(demo, "RelayClient") as constructor:
+                output = io.StringIO()
+                with contextlib.redirect_stderr(output), self.assertRaises(SystemExit) as stopped:
+                    demo.main(argv)
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn(message, output.getvalue())
+                self.assertIn("no request was sent", output.getvalue())
+                if argv[0] in {"submit", "cancel"}:
+                    self.assertNotIn("cancel-request-id", output.getvalue())
+                constructor.assert_not_called()
         self.client.get_futures_account.assert_not_called()
+
+    def test_key_format_boundaries_before_network(self):
+        for key in ("", "_invalid", "invalid/key", "a" * 129, "non-ascii-\u4e00"):
+            with self.subTest(key=key), patch.object(demo, "RelayClient") as constructor:
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    demo.main(self.argv + ["--execute", "--request-id", key])
+                constructor.assert_not_called()
+        for key in ("1", "a" * 128, "sdk.A_1:open-001"):
+            with self.subTest(key=key):
+                result, _ = self.run_cli(self.argv + ["--execute", "--request-id", key])
+                self.assertEqual(result, 0)
+                self.assertEqual(self.client.submit_futures_order.call_args.kwargs["idempotency_key"], key)
+        self.client.cancel_futures_order.assert_not_called()
+
+    def test_case_help_distinguishes_preview_and_cancel_keys(self):
+        for case in ("submit", "submit-cancel", "cancel", "inspect"):
+            with self.subTest(case=case), patch.object(demo, "RelayClient") as constructor:
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
+                    demo.main([case, "--help"])
+                self.assertEqual(stopped.exception.code, 0)
+                help_text = " ".join(output.getvalue().split())
+                if case == "inspect":
+                    self.assertIn("does not send a command", help_text)
+                else:
+                    self.assertIn("required with --execute, optional for preview", help_text)
+                self.assertEqual("--cancel-request-id" in help_text, case == "submit-cancel")
+                constructor.assert_not_called()
 
     def test_submit_timeout_never_retries_or_cancels(self):
         self.client.submit_futures_order.side_effect = RelayTimeoutError("lost response")

@@ -189,7 +189,8 @@ def parser() -> argparse.ArgumentParser:
     for name in ("submit", "submit-cancel", "cancel", "inspect"):
         c = sub.add_parser(name)
         c.add_argument("--base-url", default=os.getenv("RELAY_FUTURES_TEST_URL", "http://relay-trader.quantstage.com/futures-test"))
-        c.add_argument("--request-id", help="Explicit stable idempotency key; required for execution")
+        c.add_argument("--request-id", help=("Original request key to inspect; does not send a command"
+                       if name == "inspect" else "Stable idempotency key; required with --execute, optional for preview"))
         c.add_argument("--gateway-order-id", required=name == "cancel")
         if name == "inspect":
             c.add_argument("--kind", choices=("order", "cancel"), default="order")
@@ -204,7 +205,7 @@ def parser() -> argparse.ArgumentParser:
             c.add_argument("--side", choices=("B", "S"), default="B")
             c.add_argument("--offset", choices=("O", "C", "CT", "CY"), default="O")
         if name == "submit-cancel":
-            c.add_argument("--cancel-request-id", help="Separate stable key for the one cancel attempt")
+            c.add_argument("--cancel-request-id", help="Separate cancel key; required with --execute and must differ from --request-id")
     return p
 
 
@@ -215,11 +216,18 @@ def main(argv: list[str] | None = None) -> int:
         if not 0 < args.wait_seconds <= 300 or not 0.5 <= args.poll_seconds <= 30:
             p.error("wait-seconds must be in (0, 300], poll-seconds in [0.5, 30]")
         if args.execute:
-            keys = [args.request_id]
+            keys = [("--request-id", args.request_id)]
             if args.case == "submit-cancel":
-                keys.append(args.cancel_request_id)
-            if any(not key or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", key) for key in keys) or len(set(keys)) != len(keys):
-                p.error("execution requires explicit, distinct request-id/cancel-request-id keys (1..128 characters)")
+                keys.append(("--cancel-request-id", args.cancel_request_id))
+            for option, key in keys:
+                if not key:
+                    example = "sdk-cancel-001" if args.case == "cancel" or option == "--cancel-request-id" else "sdk-open-001"
+                    p.error(f"{args.case} --execute requires {option} (e.g. {option} {example}); no request was sent")
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", key):
+                    p.error(f"{option} must be 1..128 ASCII characters, start with a letter or digit, "
+                            "and contain only letters, digits, _, ., :, -; no request was sent")
+            if len({key for _, key in keys}) != len(keys):
+                p.error("submit-cancel requires different --request-id and --cancel-request-id values; no request was sent")
         if args.case.startswith("submit") and (not 1 <= args.qty <= 10 or not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,9})?", args.price)):
             p.error("Feitai demo requires 1..10 lots and a decimal price string")
     client = RelayClient(base_url=args.base_url, account_id=ACCOUNT)
