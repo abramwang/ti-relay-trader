@@ -33,7 +33,7 @@ TEST account is rejected, even when an incorrect URL was supplied.
 
 ```bash
 python3 demo/futures_orders.py inspect
-python3 demo/futures_orders.py submit --security-id A2701.DCE --price 5199 --qty 1
+python3 demo/futures_orders.py submit --security-id A2701.DCE --price 5199 --qty 1 --execute
 python3 demo/futures_orders.py submit-cancel --security-id A2701.DCE --price 5199 --qty 2
 ```
 
