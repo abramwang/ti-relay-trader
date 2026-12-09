@@ -35,6 +35,10 @@ body[data-terminal-prefix="/futures-test"] .brand-product small { padding-left: 
 .futures-query-tabs button[aria-selected="true"] { border-bottom-color: #e5484d; color: #ef777b; }
 .futures-query-status { padding: 7px 14px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; flex-shrink: 0; }
 .futures-query-status[data-failed="true"] { color: #efa66d; }
+.futures-order-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 4px 14px 8px; flex-shrink: 0; font-size: 12px; }
+.futures-order-filter label { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; cursor: pointer; }
+.futures-order-filter input { width: 16px; height: 16px; margin: 0; accent-color: #e5484d; flex-shrink: 0; }
+.futures-order-filter span { color: var(--muted); overflow-wrap: anywhere; }
 .futures-query-view { display: flex; gap: 0; padding: 0 14px 6px; flex-shrink: 0; }
 .futures-query-view button { min-height: 30px; padding: 4px 10px; border-radius: 0; font-size: 12px; }
 .futures-query-view button:first-child { border-radius: 4px 0 0 4px; }

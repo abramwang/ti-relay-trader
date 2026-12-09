@@ -6,6 +6,9 @@
   let accounts = [], selected = "", action = "account.positions.query", page = 0, sort = 0, ascending = true, loading = false, loadError = "";
   let queryView = "local", factFilter = "all", renderedFactsMessage = "";
   let renderedTable = "";
+  const orderFilterStorageKey = "relay.futures.orders.system-only.v1:"+(document.body?.dataset?.terminalPrefix||"/trade");
+  let onlySystemOrders = true;
+  try { onlySystemOrders = window.localStorage.getItem(orderFilterStorageKey) !== "false"; } catch {}
   const size = 20;
   const names = {"account.asset.query":"资金", "account.positions.query":"持仓", "order.list.query":"委托", "fill.list.query":"成交", commands:"报撤命令",logs:"日志中心"};
   const states = {not_queried:"尚未查询", publication_unknown:"查询发送结果未知", not_published:"查询未发出", awaiting_reply:"等待回复", pending_review:"回复已收 · 待独立核验", collecting:"分页未完整", failed:"查询失败", invalid:"证据校验失败", ready:"历史查询已核验", response_ready:"柜台查询快照 · 回包校验通过", facts_ready:"查询事实已收齐 · 非业务快照"};
@@ -77,6 +80,18 @@
   function localViewAvailable(a) {
     return localRows(a).length>0;
   }
+  function systemOrderKey(a, row) {
+    if(!a?.account_id || row?.account_id!==a.account_id || !row.trade_date || !row.gateway_order_id)return null;
+    return JSON.stringify([row.account_id,row.trade_date,row.gateway_order_id]);
+  }
+  function filterSystemOrders(a, rows) {
+    // local_orders is backed by Relay's published submit commands and verified events.
+    const local=new Set((a?.local_order_error?[]:a?.local_orders||[]).map(r=>systemOrderKey(a,r)).filter(Boolean));
+    return rows.filter(row=>{
+      const key=systemOrderKey(a,row.fact?row.fact.values:row.cancelTarget);
+      return key!==null && local.has(key);
+    });
+  }
   function sortRows(rows, column, asc) {
     rows.sort((a,b)=>{
       if(column===-1) return (Date.parse(b.observedAt)||0)-(Date.parse(a.observedAt)||0) || text(a[0]?.raw).localeCompare(text(b[0]?.raw));
@@ -125,6 +140,8 @@
       b.textContent=names[b.dataset.futuresQuery]+(n?` · ${n} 实时`:factsDisplayable(query)?` · ${query.row_count} 查询`:query && query.row_count!==null && query.row_count!==undefined?` · ${query.row_count}`:query && query.state==="failed"?" · 失败":"");
     }
     const logView=action==="logs",commandView=action==="commands"||logView;
+    el("futuresOrderFilter").hidden=action!=="order.list.query";
+    el("futuresOnlySystemOrders").checked=onlySystemOrders;
     for(const id of ["futuresQueryStatus","futuresQueryWrap","futuresQueryPager","futuresQuerySource"])el(id).hidden=commandView;
     const factsAvailable=!loadError && !a?.ledger_error && factsDisplayable(q);
     const splitView=factsAvailable && localViewAvailable(a);
@@ -160,13 +177,20 @@
       const originals=action==="order.list.query"?observation?.orders:observation?.fills;
       data.rows.forEach((row,i)=>{row.observedAt=originals?.[i]?.captured_at;});
     }
+    const totalRows=data.rows.length;
+    const orderFilterActive=action==="order.list.query" && onlySystemOrders;
+    if(orderFilterActive)data.rows=filterSystemOrders(a,data.rows);
+    const hiddenOrders=totalRows-data.rows.length;
+    el("futuresOrderFilterCount").textContent=loadError || a?.ledger_error?"读取失败":orderFilterActive
+      ? `本系统 ${data.rows.length} 条 · 已隐藏 ${hiddenOrders} 条外部或未关联记录`
+      : `当前视图全部 ${totalRows} 条`;
     sortRows(data.rows,sort,ascending);
     const pages=Math.max(1,Math.ceil(data.rows.length/size));page=Math.min(page,pages-1);
-    const empty=loadError || a?.ledger_error?"查询读取失败，不代表空仓":factMode?(factFilter==="unresolved"?"本次查询无待核验记录":"完整查询事实：0 条记录"):displayable(q)?"完整查询：0 条记录":q && q.state==="failed"?"持仓或查询读取失败，不代表空仓":q && q.state==="collecting"?"查询尚未完整，不代表空仓":"尚无完整可展示的查询快照，不代表空仓";
+    const empty=loadError || a?.ledger_error?"查询读取失败，不代表空仓":orderFilterActive && hiddenOrders>0?"当前筛选无本系统委托，外部或未关联记录已隐藏":factMode?(factFilter==="unresolved"?"本次查询无待核验记录":"完整查询事实：0 条记录"):displayable(q)?"完整查询：0 条记录":q && q.state==="failed"?"持仓或查询读取失败，不代表空仓":q && q.state==="collecting"?"查询尚未完整，不代表空仓":"尚无完整可展示的查询快照，不代表空仓";
     const visible=data.rows.slice(page*size,(page+1)*size);
     for(const row of visible)if(row.cancelTarget)row.cancelAction=window.RelayFuturesExecution?.cancelAction?.(row.cancelTarget)||{enabled:false,label:"撤单",title:"撤单不可用"};
     const factsMessage=factMode?JSON.stringify([selected,q.gateway_id,q.message_id]):"";
-    const tableSignature=JSON.stringify([selected,a?.route,action,queryView,factFilter,sort,ascending,page,factsMessage,data.columns,empty,visible.map(row=>[row,row.fact,row.cancelTarget,row.cancelAction])]);
+    const tableSignature=JSON.stringify([selected,a?.route,action,queryView,factFilter,onlySystemOrders,sort,ascending,page,factsMessage,data.columns,empty,visible.map(row=>[row,row.fact,row.cancelTarget,row.cancelAction])]);
     if(tableSignature!==renderedTable){
       renderedTable=tableSignature;
       el("futuresQueryTable").querySelector("thead").innerHTML=`<tr>${data.columns.map((c,i)=>`<th><button type="button" data-sort="${i}" title="排序">${escape(c)}${i===sort?(ascending?" ↑":" ↓"):""}</button></th>`).join("")}</tr>`;
@@ -175,7 +199,7 @@
       el("futuresQueryTable").querySelector("tbody").innerHTML=visible.map((row,i)=>`<tr>${row.map((c,j)=>row.fact && j===row.length-1?`<td><details class="futures-fact-source" data-fact-id="${escape(row.fact.observation_id)}"${openFacts.has(row.fact.observation_id)?" open":""}><summary title="查询观测原文与命名原生字段">原文</summary><pre>${escape(JSON.stringify(row.fact,null,2))}</pre></details></td>`:row.cancelTarget && j===row.length-1?`<td><button type="button" data-futures-cancel="${i}" ${row.cancelAction.enabled?"":"disabled"} title="${escape(row.cancelAction.title)}">${escape(row.cancelAction.label)}</button></td>`:`<td${c.issue?' class="futures-fact-issues"':""} title="${escape(c.raw)}">${escape(c.display)}</td>`).join("")}</tr>`).join("")||`<tr><td class="empty-state" colspan="${data.columns.length||1}">${empty}</td></tr>`;
       for(const button of el("futuresQueryTable").querySelectorAll("button[data-futures-cancel]"))button.addEventListener("click",()=>window.RelayFuturesExecution?.cancel(visible[Number(button.dataset.futuresCancel)].cancelTarget));
     }
-    el("futuresQueryCount").textContent=factMode?`${data.rows.length} / ${q.facts.items.length} 条 · 每页 ${size} 条`:data.rows.length?`${data.rows.length} 条 · 每页 ${size} 条`:!loadError && !a?.ledger_error && displayable(q) && q.row_count===0?"0 条":"--";
+    el("futuresQueryCount").textContent=factMode?`${data.rows.length} / ${q.facts.items.length} 条 · 每页 ${size} 条`:orderFilterActive && totalRows>0?`${data.rows.length} / ${totalRows} 条 · 每页 ${size} 条`:data.rows.length?`${data.rows.length} 条 · 每页 ${size} 条`:!loadError && !a?.ledger_error && displayable(q) && q.row_count===0?"0 条":"--";
     el("futuresQueryPage").textContent=`${page+1} / ${pages}`;
     el("futuresQueryPrev").disabled=page===0;el("futuresQueryNext").disabled=page+1>=pages;
     el("futuresQueryAudit").textContent=q?JSON.stringify({message_id:q.message_id,gateway_id:q.gateway_id,counter_session_id:q.counter_session_id,trade_date:q.trade_date,requested_at:q.requested_at,produced_at:q.produced_at,reviewed:q.reviewed,response_validated:q.response_validated,response_persisted:q.response_persisted,business_published:q.business_published,...(q.facts?{facts:{...q.facts,items:undefined}}:{})},null,2):"--";
@@ -200,6 +224,11 @@
   el("futuresQueryTabs").addEventListener("click",e=>{const b=e.target.closest("button[data-futures-query]");if(!b)return;action=b.dataset.futuresQuery;page=0;sort=["order.list.query","fill.list.query"].includes(action)?-1:0;ascending=true;queryView="local";factFilter="all";render();});
   el("futuresQueryView").addEventListener("click",e=>{const b=e.target.closest("button[data-query-view]");if(!b)return;queryView=b.dataset.queryView;page=sort=0;ascending=true;render();});
   el("futuresFactsFilter").addEventListener("change",()=>{factFilter=el("futuresFactsFilter").value;page=0;render();});
+  el("futuresOnlySystemOrders").addEventListener("change",()=>{
+    onlySystemOrders=el("futuresOnlySystemOrders").checked;page=0;
+    try { window.localStorage.setItem(orderFilterStorageKey,String(onlySystemOrders)); } catch {}
+    render();
+  });
   el("futuresQueryTable").addEventListener("click",e=>{const b=e.target.closest("button[data-sort]");if(!b)return;const next=Number(b.dataset.sort);ascending=sort===next?!ascending:true;sort=next;render();});
   el("futuresQueryPrev").addEventListener("click",()=>{page=Math.max(0,page-1);render();});
   el("futuresQueryNext").addEventListener("click",()=>{page++;render();});

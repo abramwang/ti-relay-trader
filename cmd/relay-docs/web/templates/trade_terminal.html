@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .FuturesOnly}}relay期货量化交易系统{{else}}Relay Trader - 交易终端{{end}}</title>
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261202-1">
-  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261208-10">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261209-1">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
 <body data-terminal-prefix="{{.TerminalPrefix}}" data-futures-test-trading="{{.FuturesTrading}}">
@@ -260,6 +260,10 @@
           <button type="button" data-futures-query="logs" role="tab" aria-controls="futuresLogView">日志中心</button>
         </div>
         <div id="futuresQueryStatus" class="futures-query-status" role="status">等待读取</div>
+        <div id="futuresOrderFilter" class="futures-order-filter" hidden>
+          <label><input id="futuresOnlySystemOrders" type="checkbox" checked aria-controls="futuresQueryTable">仅显示本系统订单</label>
+          <span id="futuresOrderFilterCount" role="status"></span>
+        </div>
         <div id="futuresQueryView" class="futures-query-view" role="group" aria-label="交易记录来源" hidden>
           <button type="button" data-query-view="local" aria-pressed="true">实时回报</button><button type="button" data-query-view="facts" aria-pressed="false">查询事实</button>
         </div>
@@ -1058,6 +1062,6 @@
   <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261208-2"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-logs.js?v=20261208-2"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-monitor.js?v=20261208-3"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261208-6"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-account.js?v=20261209-1"></script>
 </body>
 </html>

@@ -18,6 +18,26 @@
 
 ## 当前入口
 
+### 委托来源筛选
+
+2026-12-09：期货终端的“委托”页新增“仅显示本系统订单”，默认勾选；取消勾选恢复当前视图的全部记录。实时回报和查询事实均应用该开关，并显示隐藏数量。选择按页面入口保存在浏览器本地，刷新及账户/页签切换不会重置；浏览器禁用存储时仍可在当前页面使用。
+
+本系统身份取自后端已核验的 `local_orders`（原报单登记、发布及关联事件），按账户、交易日、`gateway_order_id` 精确匹配；不靠编号前缀、当前会话、柜台 SysID 或事实“已映射”状态猜测。未证明属于本系统的外部/待关联记录可隐藏，未获得委托回报的请求继续在“报撤命令”查看，不补造订单。
+
+仅过滤显示，不修改查询覆盖计数、原始回包、日志、持仓、成交、告警统计或交易权限；筛选后为空不表示柜台无委托。先保留原委托的操作目标，再筛选/排序/分页，避免撤错单；查询事实仍没有撤单入口、不升级为业务快照。
+
+126项JS回归（含110项期货）、当前源码及线上基线的网页Go测试和当前网页 `go vet` 通过。合成混合来源和公网真实数据分别完成1600/1024/390/320宽度的筛选、分页、刷新保持与无横向页面溢出验证；公网31条本系统委托保留，历史查询事实30条在开启时隐藏、关闭时完整显示，覆盖计数不变，全部浏览器写请求为0。截图与结果在忽略目录 `outputs/ui/futures-order-filter-20261209/`；可复跑：
+
+```bash
+node --test tests/unit/futures*.test.cjs
+python3 tests/integration/futures_order_filter_smoke.py --url http://127.0.0.1:19309/trade
+python3 tests/integration/futures_order_filter_smoke.py --url http://relay-trader.quantstage.com/futures-test/ --live
+```
+
+浏览器脚本需安装Playwright，第一条浏览器命令要求已运行隔离网页服务（使用 `tests/fixtures/futures_terminal_ui.yaml`，所有API为浏览器合成响应）；`--live`只读实际API，两种方式均拦截所有写请求。上线仅沿既有生产API基线替换三份网页文件并重载API（PID2877741），生产worker、TEST执行/收件器及OC未动；无环境切换、迁移、结算或报撤。生产仍为6配置/3启用/2可交易，既有degraded状态未因本次页面验收消除。
+
+### 访问地址
+
 ```text
 http://relay-trader.quantstage.com/trade
 ```
