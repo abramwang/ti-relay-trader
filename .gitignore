@@ -22,6 +22,7 @@ outputs/jobs/
 outputs/recovery/
 outputs/restore-drills/
 outputs/ui/
+logs/futures-test/
 .runtime/
 
 # Broker delivery statements contain account transaction details and stay local.
