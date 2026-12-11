@@ -1,6 +1,17 @@
 # relay 统一交易接口 Schema
 
-更新时间：`2026-11-19`
+更新时间：`2026-12-11`
+
+## 账户启停历史（源码增量，待部署）
+
+`GET /v1/accounts/{account_id}/performance/lifecycle` 返回 `account_id/environment/timezone/events`。
+只读元数据，不改变交易权限、持仓或绩效公式；包括已停用的配置账户，不要求已有可用 NAV。
+事件字段为 `event_id/account_id/environment/effective_date/effective_time/action/reason/evidence_ref/recorded_by/recorded_at`。
+`effective_date` 为 YYYY-MM-DD；北京时间 `effective_time` 为 HH:MM、HH:MM:SS 或 null，null 不解释为午夜。
+action 为 `account_disabled/account_enabled/trading_paused/trading_resumed`；账户启停与仅暂停交易分开。
+补录时间 `recorded_at` 不冒充历史生效时间。`history_complete=false`，空事件不证明从未暂停；读取失败返回503，未知配置账户404。
+没有公开写接口；维护方使用默认 dry-run 的 `relayctl account-lifecycle-record`，显式 `-persist` 只写迁移69的历史表。
+详见[核对结果和上线边界](PERFORMANCE_BLOCK_REVIEW_20261211.md)。
 
 ## 当前状态
 

@@ -1807,6 +1807,12 @@ func (s *Server) handleAccountPath(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.handlePerformanceSeries(w, r, accountID)
+		case "lifecycle":
+			if len(parts) != 3 || r.Method != http.MethodGet {
+				httpx.WriteMethodNotAllowed(w, r, http.MethodGet)
+				return
+			}
+			s.handleAccountLifecycle(w, r, accountID)
 		case "default-range":
 			if len(parts) != 3 || r.Method != http.MethodGet {
 				httpx.WriteMethodNotAllowed(w, r, http.MethodGet)

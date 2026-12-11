@@ -312,6 +312,8 @@
     performanceQualityBlocked: byID("performanceQualityBlocked"),
     performanceQualityList: byID("performanceQualityList"),
     performanceStatus: byID("performanceStatus"),
+    performanceLifecycleStatus: byID("performanceLifecycleStatus"),
+    performanceLifecycleBody: byID("performanceLifecycleBody"),
     performanceSeriesBody: byID("performanceSeriesBody"),
     performanceCashImpactBody: byID("performanceCashImpactBody"),
     performanceContributionBody: byID("performanceContributionBody"),
@@ -4105,6 +4107,21 @@
     const controller = new AbortController();
     state.performanceAbortController = controller;
     const performanceRequest = (path) => request(path, { signal: controller.signal });
+    // History remains visible even when the NAV range/valuation is unavailable.
+    if (els.performanceLifecycleBody && els.performanceLifecycleStatus) {
+      els.performanceLifecycleBody.innerHTML = "";
+      els.performanceLifecycleStatus.textContent = "查询中...";
+      performanceRequest("/v1/accounts/" + accountID + "/performance/lifecycle").then((history) => {
+        if (!isCurrentLoad()) return;
+        els.performanceLifecycleBody.innerHTML = performanceLifecycleRows(history.events || []);
+        els.performanceLifecycleStatus.textContent = history.events && history.events.length
+          ? "已留存记录 · 暂停不代表清仓或零收益，启用不补齐历史净值"
+          : "尚无已留存启停记录，不代表从未暂停";
+      }).catch((err) => {
+        if (!isCurrentLoad() || err.name === "AbortError") return;
+        els.performanceLifecycleStatus.textContent = "启停记录暂不可用";
+      });
+    }
     const useDefaultRange = options.defaultRange !== false && state.performanceRangeMode === "default";
     els.performanceStatus.textContent = "查询中...";
     els.loadPerformanceButton.disabled = true;
@@ -5604,6 +5621,15 @@
   function resizeTerminalCharts() {
     resizeMinuteChart();
     resizePerformanceChart();
+  }
+
+  function performanceLifecycleRows(events) {
+    const labels = { account_disabled: "停用账户", account_enabled: "启用账户", trading_paused: "暂停交易", trading_resumed: "恢复交易" };
+    return events.map((event) => {
+      const when = event.effective_date + (event.effective_time ? " " + event.effective_time : "（具体时刻未留存）");
+      return "<tr><td>" + escapeHTML(when) + "</td><td>" + escapeHTML(labels[event.action] || event.action) +
+        "</td><td>" + escapeHTML(event.reason) + "</td><td>" + escapeHTML(event.evidence_ref) + "</td></tr>";
+    }).join("");
   }
 
   function renderPerformance() {

@@ -178,6 +178,11 @@ func main() {
 			_, _ = fmt.Fprintf(os.Stderr, "relayctl performance-rebuild: %v\n", err)
 			os.Exit(1)
 		}
+	case "account-lifecycle-record":
+		if err := runAccountLifecycleRecord(os.Args[2:]); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "relayctl account-lifecycle-record: %v\n", err)
+			os.Exit(1)
+		}
 	case "performance-gold-import":
 		if err := runPerformanceGoldImport(os.Args[2:]); err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "relayctl performance-gold-import: %v\n", err)
@@ -698,6 +703,7 @@ func loadConfig(path string) (*config.Config, error) {
 
 func usage() {
 	_, _ = fmt.Fprintln(os.Stderr, `relayctl commands:
+  account-lifecycle-record  Record evidence-backed operating dates (dry-run default; no permission or NAV change)
   checkpoint-reconcile  Audit and recover a TEST reply checkpoint with four read-only queries
   ledger-sync    Archive Redis reply/event streams into PostgreSQL ledger
   ledger-receipts  Plan or explicitly apply a TEST-only atomic receiver handoff
