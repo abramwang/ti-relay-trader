@@ -326,7 +326,7 @@ func (routes *AccountRoutes) securitiesConfig(name, healthAddr string, mode Mode
 		a, _, _ := routes.Resolve(id)
 		if a.RedisProfile == name {
 			a.AccountRouteConfig.NativeAccountID = a.BrokerAccountID
-			// The registered publication journal is currently TEST-only.
+			// The staged production journal does not authorize profile trading.
 			if mode == ModeAPI && p.Environment == EnvironmentProduction {
 				a.TradingEnabled = false
 			}

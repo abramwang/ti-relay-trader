@@ -25,6 +25,14 @@ type singleAttemptPublisher interface {
 	PublishCommandBodyOnce(context.Context, string, []byte) (redisstream.CommandPublishResult, error)
 }
 
+func (s *Service) registeredProduction() bool {
+	return s.commandJournal != nil && s.cfg.Service.Environment == config.EnvironmentProduction
+}
+
+func explicitCommandIDs(key, id string) bool {
+	return key != "" && key == strings.TrimSpace(key) && id != "" && id == strings.TrimSpace(id)
+}
+
 func configuredCommandJournal(opts Options) (SecuritiesCommandJournal, error) {
 	if !opts.Config.Service.SecuritiesCommandRegistration {
 		if opts.CommandJournal != nil {
@@ -32,11 +40,28 @@ func configuredCommandJournal(opts Options) (SecuritiesCommandJournal, error) {
 		}
 		return nil, nil
 	}
-	if opts.Config.Service.Environment != config.EnvironmentTest || opts.Config.Redis.Env != "test" || !strings.HasSuffix(opts.Config.Database.ExpectedName, "_test") {
-		return nil, errors.New("registered securities publication requires TEST")
+	if !opts.Config.ValidSecuritiesRegistrationScope() {
+		return nil, errors.New("invalid registered securities publication scope")
 	}
 	if _, ok := opts.Publisher.(singleAttemptPublisher); !ok {
 		return nil, errors.New("single-attempt original-body publisher required")
+	}
+	if opts.Config.Service.Environment == config.EnvironmentProduction {
+		if err := opts.Config.Validate(); err != nil {
+			return nil, err
+		}
+		publisher, guarded := opts.Publisher.(interface {
+			ProductionPublicationRoutes(config.Config) (map[string]ledger.SecuritiesProductionRoute, error)
+		})
+		repo, durable := opts.Ledger.(*ledger.Repository)
+		if !guarded || !durable || opts.CommandJournal != nil {
+			return nil, errors.New("production registration requires the bound publisher and ledger")
+		}
+		routes, err := publisher.ProductionPublicationRoutes(opts.Config)
+		if err != nil {
+			return nil, err
+		}
+		return repo.ProductionSecuritiesCommandStore(opts.Config.Database.ExpectedName, routes)
 	}
 	if opts.CommandJournal != nil {
 		return opts.CommandJournal, nil
@@ -52,24 +77,31 @@ func configuredCommandJournal(opts Options) (SecuritiesCommandJournal, error) {
 
 func (s *Service) publishTradeCommand(ctx context.Context, stream string, envelope redisstream.CommandEnvelope, account, gatewayOrder string) (redisstream.CommandPublishResult, error) {
 	if s.commandJournal == nil {
-		if guard, ok := s.ledger.(interface {
-			CheckLegacySecuritiesPublication(context.Context, string) error
-		}); ok {
-			if err := guard.CheckLegacySecuritiesPublication(ctx, account); err != nil {
-				return redisstream.CommandPublishResult{}, err
+		var p redisstream.CommandPublishResult
+		send := func(writer LedgerWriter) error {
+			var err error
+			p, err = s.publisher.PublishCommand(ctx, stream, envelope)
+			if err != nil {
+				return err
 			}
+			return s.archiveCommand(ctx, writer, p, envelope, redisstream.SuffixCmdTrade, account, gatewayOrder)
 		}
-		p, err := s.publisher.PublishCommand(ctx, stream, envelope)
-		if err != nil {
+		if repo, ok := s.ledger.(interface {
+			WithLegacySecuritiesPublication(context.Context, string, func(*ledger.Repository) error) error
+		}); ok {
+			err := repo.WithLegacySecuritiesPublication(ctx, account, func(tx *ledger.Repository) error {
+				return send(tx)
+			})
 			return p, err
 		}
-		return p, s.archiveCommand(ctx, p, envelope, redisstream.SuffixCmdTrade, account, gatewayOrder)
+		err := send(s.ledger)
+		return p, err
 	}
 	body, err := json.Marshal(envelope)
 	if err != nil {
 		return redisstream.CommandPublishResult{}, err
 	}
-	in := ledger.SecuritiesCommandIntent{Environment: "test", AccountID: account, StreamKey: stream, Action: envelope.Action, MessageID: envelope.MessageID, IdempotencyKey: envelope.IdempotencyKey, Body: string(body)}
+	in := ledger.SecuritiesCommandIntent{Environment: string(s.cfg.Service.Environment), AccountID: account, StreamKey: stream, Action: envelope.Action, MessageID: envelope.MessageID, IdempotencyKey: envelope.IdempotencyKey, Body: string(body)}
 	r, created, err := s.commandJournal.Register(ctx, in)
 	if errors.Is(err, ledger.ErrSecuritiesCommandConflict) {
 		return redisstream.CommandPublishResult{}, fmt.Errorf("%w: registered command differs", ErrIdempotencyConflict)

@@ -328,8 +328,8 @@ func (cfg Config) Validate() error {
 			}
 		}
 	}
-	if cfg.Service.SecuritiesCommandRegistration && (cfg.Service.Environment != EnvironmentTest || cfg.Redis.Env != "test" || !strings.HasSuffix(cfg.Database.ExpectedName, "_test")) {
-		return errors.New("securities command registration currently requires TEST and a named _test database")
+	if cfg.Service.SecuritiesCommandRegistration && !cfg.ValidSecuritiesRegistrationScope() {
+		return errors.New("securities registration requires a matching TEST database or a dedicated production API profile")
 	}
 	if cfg.FuturesTerminal.ExecutionEnabled && (cfg.FuturesTerminal.ManifestFile == "" || !strings.HasSuffix(cfg.FuturesTerminal.Database.ExpectedName, "_test")) {
 		return errors.New("futures execution requires an explicit TEST manifest and an independent _test database")
@@ -452,6 +452,18 @@ func (cfg Config) Validate() error {
 	}
 
 	return nil
+}
+
+// A legacy YAML file cannot set accountProfile. Production registration is
+// staged internally only; the catalog does not enable it or grant trading.
+func (cfg Config) ValidSecuritiesRegistrationScope() bool {
+	name := cfg.Database.ExpectedName
+	if cfg.Service.Environment == EnvironmentTest {
+		return cfg.Redis.Env == "test" && strings.HasSuffix(name, "_test")
+	}
+	return cfg.Service.Environment == EnvironmentProduction && cfg.Service.Mode == ModeAPI &&
+		cfg.accountProfile != "" && cfg.Redis.ProfileSourceID != "" && cfg.Redis.Env == "prod" &&
+		name != "" && !strings.HasSuffix(strings.ToLower(name), "_test")
 }
 
 func validateAccountRoute(i int, account AccountRouteConfig, environment Environment, redisEnv string) error {

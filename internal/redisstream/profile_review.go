@@ -149,7 +149,7 @@ func ReviewProfileHandoff(ctx context.Context, old, next config.Config) HandoffR
 		view = snapshot
 	}
 	for i, a := range next.Accounts {
-		r.Accounts[i].inspect(ctx, view, next, a)
+		r.Accounts[i].inspect(ctx, view, next, a, targetRedis.DB)
 	}
 	for _, prefix := range PrefixesFromConfig(next) {
 		binding := profileBinding(next, targetRedis.DB, prefix)
@@ -196,7 +196,20 @@ func (r *HandoffReview) finish() {
 	r.Decision = decision
 }
 
-func (a *AccountReview) inspect(ctx context.Context, view *ledger.ProfileReview, cfg config.Config, route config.AccountRouteConfig) {
+func (a *AccountReview) inspect(ctx context.Context, view *ledger.ProfileReview, cfg config.Config, route config.AccountRouteConfig, db int) {
+	bound, busy, err := view.Publisher(ctx, a.AccountID)
+	if err != nil {
+		a.Problems = append(a.Problems, "publisher_unverified")
+	} else if busy {
+		a.Problems = append(a.Problems, "publisher_busy")
+	}
+	if bound.StreamKey != "" {
+		if bound.StreamKey != route.StreamPrefix+":"+SuffixCmdTrade || bound.BindingSHA256 != profileBinding(cfg, db, route.StreamPrefix) {
+			a.Problems = append(a.Problems, "publisher_binding_mismatch")
+		} else {
+			a.Problems = append(a.Problems, "publisher_already_assigned")
+		}
+	}
 	n, err := view.Unpublished(ctx, a.AccountID)
 	if err != nil {
 		a.Problems = append(a.Problems, "command_history_unverified")

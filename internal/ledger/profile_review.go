@@ -46,15 +46,41 @@ type ProfileBoundary struct {
 	ParseFailed                                 bool
 }
 
-// postgres represents a bigint advisory lock as two unsigned 32-bit parts.
-// Observe the lock used by AcquireStreamWriter without contending with it.
-func (r *ProfileReview) Boundary(ctx context.Context, key string) (ProfileBoundary, error) {
-	var b ProfileBoundary
-	err := r.tx.QueryRowContext(ctx, `WITH target AS (SELECT hashtextextended('relay.ledger-writer:' || $1,0) AS h)
+// PostgreSQL represents a bigint advisory lock as two unsigned 32-bit parts.
+func (r *ProfileReview) lockHeld(ctx context.Context, name string) (bool, error) {
+	var held bool
+	err := r.tx.QueryRowContext(ctx, `WITH target AS (SELECT hashtextextended($1,0) AS h)
 		SELECT EXISTS(SELECT 1 FROM pg_locks,target WHERE locktype='advisory' AND granted AND objsubid=1
 		  AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
-		  AND classid::bigint=((h >> 32) & 4294967295) AND objid::bigint=(h & 4294967295)),
-		  EXISTS(SELECT 1 FROM ledger_stream_receivers WHERE stream_key=$1)`, key).Scan(&b.WriterActive, &b.Dedicated)
+		  AND classid::bigint=((h >> 32) & 4294967295) AND objid::bigint=(h & 4294967295))`, name).Scan(&held)
+	return held, err
+}
+
+func (r *ProfileReview) Publisher(ctx context.Context, account string) (SecuritiesProductionRoute, bool, error) {
+	var route SecuritiesProductionRoute
+	held, err := r.lockHeld(ctx, "relay.securities-publisher:"+account)
+	if err != nil {
+		return route, false, err
+	}
+	installed, err := productionPublisherInstalled(ctx, r.tx)
+	if err != nil || !installed {
+		return route, held, err
+	}
+	err = r.tx.QueryRowContext(ctx, `SELECT stream_key,binding_sha256 FROM securities_production_publishers WHERE account_id=$1`, account).Scan(&route.StreamKey, &route.BindingSHA256)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return route, held, err
+}
+
+func (r *ProfileReview) Boundary(ctx context.Context, key string) (ProfileBoundary, error) {
+	var b ProfileBoundary
+	var err error
+	b.WriterActive, err = r.lockHeld(ctx, "relay.ledger-writer:"+key)
+	if err != nil {
+		return b, err
+	}
+	err = r.tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ledger_stream_receivers WHERE stream_key=$1)`, key).Scan(&b.Dedicated)
 	if err != nil {
 		return b, err
 	}

@@ -85,6 +85,14 @@ relayctl account-handoff-check -config /private/account-routes.yaml \
 
 报告的 `cutover_authorized` 始终为 false。不占写锁、不创建来源标识、不补发或改写命令。跨库和 Redis 的观察并非原子快照，末条吻合不能证明历史无缺口。登记后未发布数不涵盖旧未登记命令、柜台结果或消费组积压。真实交接须另行授权，在停写后重新核对。
 
+### 证券发布交接
+
+[迁移 000070](../migrations/postgres/000070_securities_publication_binding.up.sql) 仅增加数据库约束，不写入任何账户绑定。实盘登记实现目前只在隔离演练中启用；旧 YAML 不能借 `securities_command_registration` 开启实盘登记，分组入口仍不开放实盘报撤。来源核对通过、数据库存在绑定、交易授权是不同条件。
+
+- **先停写再交接。** 本版旧入口在同一个 PG 事务中持有账户共享锁，复查接管记录、发送并归档。插入或撤回发布绑定须取得该账户排他锁，冲突直接失败。只读检查会报告 `publisher_busy`、`publisher_already_assigned` 或 `publisher_binding_mismatch`。旧二进制不遵循新锁，必须另行停用。锁不能证明 Redis 没有在途命令，也不保护跨库写入或数据库断连后的网络结果。
+- **登记后单次发送。** 仅按逻辑账户、`prod` 物理命令流及该网关的稳定来源摘要精确匹配。实盘登记要求明确幂等键、报单及批量子单的网关单号或撤单号。先记录原文、再持久领取唯一发送资格；Redis 响应丢失或发布凭证与原文未共同提交时保留未知，不自动再发。已确认的同一请求返回原凭证，冲突意图拒绝。未登记的历史命令仍须独立核对。
+- **回滚边界。** 尚无登记时可在停写核对后撤回未使用的绑定；有绑定时禁止数据库降级。首次登记后外键禁止删除绑定，即使从未发出或已经收到回包也不能退回旧入口。故障时应停止新发布、留存原账本并用兼容版本核对，不能删记录、换键重发或用旧程序绕过保护。
+
 ## 交易与收件
 
 ### 编号与幂等边界
@@ -99,7 +107,7 @@ relayctl account-handoff-check -config /private/account-routes.yaml \
 | `fill_id` / `matched_at` | 识别逐笔成交及真实成交时刻。汇总行不替代逐笔；CTP v2 区分原生订单与方向，不按 TradeID 单独去重 |
 | Stream entry ID | 物理收件位点，不是成交号。原文重复投递可能产生不同位点 |
 
-1. **发出。** 证券 [SubmitOrder](../internal/orderflow/service.go) 校验路由和意图，先做幂等预检和订单草稿占位。常规交易路径发布后归档命令；[发送前登记](../internal/orderflow/command_registration.go) 是显式 TEST 分支。普通查询走 `publishAccountQuery`。草稿、发送登记、Redis 发布及回包不是一个事务。
+1. **发出。** 证券 [SubmitOrder](../internal/orderflow/service.go) 校验路由和意图，先做幂等预检和订单草稿占位。常规交易路径发布后归档命令；[发送前登记](../internal/orderflow/command_registration.go) 目前仅对 TEST 提供配置入口。普通查询走 `publishAccountQuery`。草稿、发送登记、Redis 发布及回包不是一个事务。
 2. **执行。** Relay 决定权限、时段、价格、数量、风险和结算。OC 做协议转换、原生身份保护、调用和结果投递。执行未知不换 ID 重报。OC 收到目标 Stream 的 XADD 成功响应和 entry ID 并持久保存后结束该条投递，不等待 Relay 确认。命令 ACK 由 OC 负责。
 3. **续收。** 证券独立 worker 对 `reply/event/hb/dlq` 使用 XREAD、原文归档、业务合并与位点。常规路径见[同步循环](../internal/redisstream/ledger_sync_loop.go)；[持久收件模式](../internal/redisstream/ledger_receipt_loop.go) 仅供配置清单约束下的独立 TEST worker。不得让两个写入方同时管理同一路由。
 4. **读结果。** accepted 不是成交或撤成。用订单和成交事件、匹配的查询事实核对；查询要查命令关联、结果类型、分页完整性和唯一成功末页。字段未知与查询不完整分别保留。DLQ 原文不是业务事件。

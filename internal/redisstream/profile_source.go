@@ -80,6 +80,24 @@ func readProfileInstance(ctx context.Context, conn *redis.Conn) (string, string,
 
 type ConnectionGuard func(context.Context, *redis.Conn) error
 
+// The journal and receiver use the same stable identity. A restart changes
+// the live connection proof, not the account's durable publishing route.
+func (p *RedisCommandPublisher) ProductionPublicationRoutes(cfg config.Config) (map[string]ledger.SecuritiesProductionRoute, error) {
+	if p == nil || p.guard == nil || p.onceClient == nil || cfg.Service.Environment != config.EnvironmentProduction || !cfg.ValidSecuritiesRegistrationScope() {
+		return nil, ledger.ErrLedgerCaptureBinding
+	}
+	opt, err := redis.ParseURL(cfg.Redis.URL)
+	actual := p.onceClient.Options()
+	if err != nil || actual.Addr != opt.Addr || actual.DB != opt.DB || (actual.TLSConfig == nil) != (opt.TLSConfig == nil) || actual.MaxRetries != 0 {
+		return nil, ledger.ErrLedgerCaptureBinding
+	}
+	routes := make(map[string]ledger.SecuritiesProductionRoute, len(cfg.Accounts))
+	for _, a := range cfg.Accounts {
+		routes[a.AccountID] = ledger.SecuritiesProductionRoute{StreamKey: a.StreamPrefix + ":" + SuffixCmdTrade, BindingSHA256: profileBinding(cfg, actual.DB, a.StreamPrefix)}
+	}
+	return routes, nil
+}
+
 // ProfileGuard verifies the actual connection, not a second Redis lookup
 // through the same hostname. The worker exposes only a digest of its binding.
 func ProfileGuard(cfg config.Config, verify func(context.Context, string) error) (ConnectionGuard, error) {

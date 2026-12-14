@@ -222,10 +222,13 @@ func (service *Service) SubmitOrder(ctx context.Context, req trading.SubmitOrder
 	if err := req.Validate(); err != nil {
 		return SubmitOrderResult{}, err
 	}
+	if service.registeredProduction() && !explicitCommandIDs(req.IdempotencyKey, req.GatewayOrderID) {
+		return SubmitOrderResult{}, fmt.Errorf("%w: explicit idempotency_key and gateway_order_id required", trading.ErrInvalidSchema)
+	}
 	if err := validateSupportedSubmitOrder(req); err != nil {
 		return SubmitOrderResult{}, err
 	}
-	route, err := service.routeForAccount(req.AccountID)
+	route, err := service.routeForAccount(ctx, req.AccountID)
 	if err != nil {
 		return SubmitOrderResult{}, err
 	}
@@ -326,7 +329,14 @@ func (service *Service) BatchSubmitOrders(ctx context.Context, req trading.Batch
 	if err := req.Validate(); err != nil {
 		return BatchSubmitOrderResult{}, err
 	}
-	route, err := service.routeForAccount(req.AccountID)
+	if service.registeredProduction() {
+		for _, order := range req.Orders {
+			if !explicitCommandIDs(req.IdempotencyKey, order.GatewayOrderID) {
+				return BatchSubmitOrderResult{}, fmt.Errorf("%w: explicit batch idempotency_key and child gateway_order_id required", trading.ErrInvalidSchema)
+			}
+		}
+	}
+	route, err := service.routeForAccount(ctx, req.AccountID)
 	if err != nil {
 		return BatchSubmitOrderResult{}, err
 	}
@@ -398,11 +408,13 @@ func (service *Service) BatchSubmitOrders(ctx context.Context, req trading.Batch
 		order.AdapterContext["batch_index"] = i
 		orders = append(orders, order)
 	}
+	// A reused batch key with entirely different children must fail before
+	// reserving any of their local IDs.
+	if err := service.checkRegisteredBatch(ctx, normalized); err != nil {
+		return BatchSubmitOrderResult{}, err
+	}
 	if len(replayedOrders) > 0 {
 		if len(orders) == 0 {
-			if err := service.checkRegisteredBatch(ctx, normalized); err != nil {
-				return BatchSubmitOrderResult{}, err
-			}
 			return service.replayedBatchSubmitResult(ctx, normalized.AccountID, replayedOrders, normalized.IdempotencyKey, requestID)
 		}
 		return BatchSubmitOrderResult{}, fmt.Errorf("%w: batch contains both replayed and new gateway_order_id values", ErrDuplicateGatewayOrder)
@@ -468,7 +480,10 @@ func (service *Service) CancelOrder(ctx context.Context, req trading.CancelOrder
 	if err := req.Validate(); err != nil {
 		return CancelOrderResult{}, err
 	}
-	route, err := service.routeForAccount(req.AccountID)
+	if service.registeredProduction() && !explicitCommandIDs(req.IdempotencyKey, req.CancelID) {
+		return CancelOrderResult{}, fmt.Errorf("%w: explicit idempotency_key and cancel_id required", trading.ErrInvalidSchema)
+	}
+	route, err := service.routeForAccount(ctx, req.AccountID)
 	if err != nil {
 		return CancelOrderResult{}, err
 	}
@@ -916,7 +931,7 @@ func (service *Service) publishAccountQuery(ctx context.Context, accountID strin
 	if err != nil {
 		return RefreshQueryResult{}, err
 	}
-	if err := service.archiveCommand(ctx, published, envelope, redisstream.SuffixCmdQuery, accountID, ""); err != nil {
+	if err := service.archiveCommand(ctx, service.ledger, published, envelope, redisstream.SuffixCmdQuery, accountID, ""); err != nil {
 		return RefreshQueryResult{}, err
 	}
 
@@ -951,7 +966,7 @@ func (service *Service) routeForEnabledAccount(accountID string) (config.Account
 	return route, nil
 }
 
-func (service *Service) routeForAccount(accountID string) (config.AccountRouteConfig, error) {
+func (service *Service) routeForAccount(ctx context.Context, accountID string) (config.AccountRouteConfig, error) {
 	route, ok := service.cfg.AccountRoute(accountID)
 	if !ok {
 		return config.AccountRouteConfig{}, fmt.Errorf("%w: %s", ErrRouteNotFound, accountID)
@@ -962,15 +977,35 @@ func (service *Service) routeForAccount(accountID string) (config.AccountRouteCo
 	if !route.TradingEnabled {
 		return config.AccountRouteConfig{}, fmt.Errorf("%w: %s", ErrTradingDisabled, accountID)
 	}
+	if service.commandJournal == nil {
+		if service.cfg.AccountProfile() != "" {
+			return config.AccountRouteConfig{}, ErrTradingDisabled
+		}
+		if guard, ok := service.ledger.(interface {
+			CheckLegacySecuritiesPublication(context.Context, string) error
+		}); ok {
+			if err := guard.CheckLegacySecuritiesPublication(ctx, accountID); err != nil {
+				return config.AccountRouteConfig{}, err
+			}
+		}
+	} else if service.cfg.Service.Environment == config.EnvironmentProduction {
+		store, ok := service.commandJournal.(*ledger.SecuritiesCommandStore)
+		if !ok {
+			return config.AccountRouteConfig{}, ErrTradingDisabled
+		}
+		if err := store.CheckProductionRoute(ctx, accountID, route.StreamPrefix+":"+redisstream.SuffixCmdTrade); err != nil {
+			return config.AccountRouteConfig{}, err
+		}
+	}
 	return route, nil
 }
 
-func (service *Service) archiveCommand(ctx context.Context, published redisstream.CommandPublishResult, envelope redisstream.CommandEnvelope, role string, accountID string, gatewayOrderID string) error {
+func (service *Service) archiveCommand(ctx context.Context, writer LedgerWriter, published redisstream.CommandPublishResult, envelope redisstream.CommandEnvelope, role string, accountID string, gatewayOrderID string) error {
 	body, err := json.Marshal(envelope)
 	if err != nil {
 		return err
 	}
-	return service.ledger.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{
+	return writer.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{
 		StreamRef: ledger.StreamRef{
 			Key: published.StreamKey,
 			ID:  published.StreamID,

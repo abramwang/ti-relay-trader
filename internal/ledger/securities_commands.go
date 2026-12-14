@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -42,6 +41,8 @@ type SecuritiesCommandRecord struct {
 type SecuritiesCommandStore struct {
 	db               *sql.DB
 	expectedDatabase string
+	environment      string
+	routes           map[string]SecuritiesProductionRoute
 }
 
 // New binaries cannot silently fall back to post-send-only archival after an
@@ -52,18 +53,7 @@ func (repo *Repository) CheckLegacySecuritiesPublication(ctx context.Context, ac
 	if !ok {
 		return ErrInvalidLedgerInput
 	}
-	installed, err := securitiesCommandTracking(ctx, db)
-	if err != nil || !installed {
-		return err
-	}
-	var found bool
-	if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM securities_command_intents WHERE account_id=$1)`, account).Scan(&found); err != nil {
-		return err
-	}
-	if found {
-		return fmt.Errorf("%w: account has registered history; registered publication mode must remain enabled", ErrSecuritiesCommandUncertain)
-	}
-	return nil
+	return checkLegacyPublication(ctx, db, account)
 }
 
 func (repo *Repository) SecuritiesCommandStore(expectedDatabase string) (*SecuritiesCommandStore, error) {
@@ -71,7 +61,7 @@ func (repo *Repository) SecuritiesCommandStore(expectedDatabase string) (*Securi
 	if !ok || expectedDatabase == "" {
 		return nil, ErrInvalidLedgerInput
 	}
-	return &SecuritiesCommandStore{db: db, expectedDatabase: expectedDatabase}, nil
+	return &SecuritiesCommandStore{db: db, expectedDatabase: expectedDatabase, environment: "test"}, nil
 }
 
 var securitiesCommandTables = []string{"securities_command_intents", "securities_command_dispatches", "securities_command_publications"}
@@ -123,17 +113,13 @@ func (s *SecuritiesCommandStore) check(ctx context.Context, q currentBaselineRea
 }
 
 func securitiesCommandHashes(in SecuritiesCommandIntent) (string, string, error) {
-	if in.Environment != "test" || len(in.Body) > 1<<20 || ValidateCurrentBaselineSourceJSON([]byte(in.Body)) != nil {
+	if !validSecuritiesStream(in.Environment, in.StreamKey) || len(in.Body) > 1<<20 || ValidateCurrentBaselineSourceJSON([]byte(in.Body)) != nil {
 		return "", "", ErrInvalidLedgerInput
 	}
 	for _, v := range []string{in.AccountID, in.MessageID, in.IdempotencyKey} {
 		if !validBaselineText(v) {
 			return "", "", ErrInvalidLedgerInput
 		}
-	}
-	p := strings.Split(in.StreamKey, ":")
-	if len(p) != 6 || p[0] != "relay" || p[1] != "test" || p[2] != "v1" || p[3] != "huaxin" || !validBaselineText(p[4]) || p[5] != "cmd.trade" {
-		return "", "", ErrInvalidLedgerInput
 	}
 	if in.Action != "order.submit" && in.Action != "order.batch.submit" && in.Action != "order.cancel" {
 		return "", "", ErrInvalidLedgerInput
@@ -194,21 +180,31 @@ func scanSecuritiesCommand(row interface{ Scan(...any) error }) (SecuritiesComma
 	return r, nil
 }
 
+func (s *SecuritiesCommandStore) checkAccount(ctx context.Context, account string) error {
+	if s.environment == "production" {
+		return s.CheckProductionRoute(ctx, account, s.routes[account].StreamKey)
+	}
+	return s.check(ctx, s.db)
+}
+
 func (s *SecuritiesCommandStore) Get(ctx context.Context, account, action, key string) (SecuritiesCommandRecord, error) {
-	if err := s.check(ctx, s.db); err != nil {
+	if err := s.checkAccount(ctx, account); err != nil {
 		return SecuritiesCommandRecord{}, err
 	}
-	return scanSecuritiesCommand(s.db.QueryRowContext(ctx, securitiesCommandSelect+`WHERE i.environment='test' AND i.account_id=$1 AND i.action=$2 AND i.idempotency_key=$3`, account, action, key))
+	return scanSecuritiesCommand(s.db.QueryRowContext(ctx, securitiesCommandSelect+`WHERE i.environment=$1 AND i.account_id=$2 AND i.action=$3 AND i.idempotency_key=$4`, s.environment, account, action, key))
 }
 
 func (s *SecuritiesCommandStore) GetByMessage(ctx context.Context, account, message string) (SecuritiesCommandRecord, error) {
-	if err := s.check(ctx, s.db); err != nil {
+	if err := s.checkAccount(ctx, account); err != nil {
 		return SecuritiesCommandRecord{}, err
 	}
-	return scanSecuritiesCommand(s.db.QueryRowContext(ctx, securitiesCommandSelect+`WHERE i.account_id=$1 AND i.message_id=$2`, account, message))
+	return scanSecuritiesCommand(s.db.QueryRowContext(ctx, securitiesCommandSelect+`WHERE i.environment=$1 AND i.account_id=$2 AND i.message_id=$3`, s.environment, account, message))
 }
 
 func (s *SecuritiesCommandStore) Register(ctx context.Context, in SecuritiesCommandIntent) (SecuritiesCommandRecord, bool, error) {
+	if in.Environment != s.environment {
+		return SecuritiesCommandRecord{}, false, ErrLedgerCaptureBinding
+	}
 	body, intent, err := securitiesCommandHashes(in)
 	if err != nil {
 		return SecuritiesCommandRecord{}, false, err
@@ -221,8 +217,17 @@ func (s *SecuritiesCommandStore) Register(ctx context.Context, in SecuritiesComm
 	if err = s.check(ctx, tx); err != nil {
 		return SecuritiesCommandRecord{}, false, err
 	}
+	columns, values := "", ""
+	args := []any{in.Environment, in.AccountID, in.StreamKey, in.Action, in.MessageID, in.IdempotencyKey, in.Body, body, intent}
+	if s.environment == "production" {
+		if err := s.matchProductionRoute(ctx, tx, in.AccountID, in.StreamKey); err != nil {
+			return SecuritiesCommandRecord{}, false, err
+		}
+		columns, values = ",production_binding_sha256", ",$10"
+		args = append(args, s.routes[in.AccountID].BindingSHA256)
+	}
 	var id string
-	err = tx.QueryRowContext(ctx, `INSERT INTO securities_command_intents(environment,account_id,stream_key,action,message_id,idempotency_key,body_text,body_sha256,intent_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING command_id::text`, in.Environment, in.AccountID, in.StreamKey, in.Action, in.MessageID, in.IdempotencyKey, in.Body, body, intent).Scan(&id)
+	err = tx.QueryRowContext(ctx, `INSERT INTO securities_command_intents(environment,account_id,stream_key,action,message_id,idempotency_key,body_text,body_sha256,intent_sha256`+columns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9`+values+`) ON CONFLICT DO NOTHING RETURNING command_id::text`, args...).Scan(&id)
 	created := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return SecuritiesCommandRecord{}, false, err
@@ -255,12 +260,16 @@ func (s *SecuritiesCommandStore) Register(ctx context.Context, in SecuritiesComm
 // A successful claim is permission for this invocation to call XADD once, not
 // evidence that Redis or the broker received it. Existing claims never resume.
 func (s *SecuritiesCommandStore) Claim(ctx context.Context, r SecuritiesCommandRecord) error {
-	if err := s.check(ctx, s.db); err != nil {
+	if r.Environment != s.environment {
+		return ErrLedgerCaptureBinding
+	}
+	if err := s.checkAccount(ctx, r.AccountID); err != nil {
 		return err
 	}
 	result, err := s.db.ExecContext(ctx, `INSERT INTO securities_command_dispatches(command_id,account_id)
 SELECT command_id,account_id FROM securities_command_intents WHERE command_id=$1::bigint AND account_id=$2 AND body_sha256=$3
-ON CONFLICT DO NOTHING`, r.ID, r.AccountID, r.BodySHA256)
+ AND environment=$4 AND stream_key=$5 AND body_text=$6
+ON CONFLICT DO NOTHING`, r.ID, r.AccountID, r.BodySHA256, s.environment, r.StreamKey, r.Body)
 	if err != nil {
 		return err
 	}
@@ -275,6 +284,9 @@ ON CONFLICT DO NOTHING`, r.ID, r.AccountID, r.BodySHA256)
 }
 
 func (s *SecuritiesCommandStore) Complete(ctx context.Context, r SecuritiesCommandRecord, streamID string) error {
+	if r.Environment != s.environment {
+		return ErrLedgerCaptureBinding
+	}
 	if n, err := CompareCurrentBaselineStreamIDs(streamID, "0-0"); err != nil || n <= 0 {
 		return ErrInvalidLedgerInput
 	}
@@ -286,11 +298,16 @@ func (s *SecuritiesCommandStore) Complete(ctx context.Context, r SecuritiesComma
 	if err = s.check(ctx, tx); err != nil {
 		return err
 	}
+	if s.environment == "production" {
+		if err := s.matchProductionRoute(ctx, tx, r.AccountID, r.StreamKey); err != nil {
+			return err
+		}
+	}
 	stored, err := scanSecuritiesCommand(tx.QueryRowContext(ctx, securitiesCommandSelect+`WHERE i.command_id=$1::bigint`, r.ID))
 	if err != nil {
 		return err
 	}
-	if stored.BodySHA256 != r.BodySHA256 || stored.AccountID != r.AccountID || stored.DispatchedAt == nil {
+	if stored.Environment != s.environment || stored.StreamKey != r.StreamKey || stored.BodySHA256 != r.BodySHA256 || stored.AccountID != r.AccountID || stored.DispatchedAt == nil {
 		return ErrSecuritiesCommandConflict
 	}
 	if stored.StreamID != nil {
