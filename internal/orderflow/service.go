@@ -883,6 +883,9 @@ func (service *Service) publishAccountQuery(ctx context.Context, accountID strin
 	if service.publisher == nil {
 		return RefreshQueryResult{}, ErrMissingPublisher
 	}
+	if err := service.checkLegacyGateway(ctx, route.StreamPrefix); err != nil {
+		return RefreshQueryResult{}, err
+	}
 
 	now := service.clock.Now().UTC()
 	messageID := service.ids.NewID("msg-" + kind + "-query")
@@ -927,11 +930,8 @@ func (service *Service) publishAccountQuery(ctx context.Context, accountID strin
 		payload,
 		now,
 	)
-	published, err := service.publisher.PublishCommand(ctx, streamKey, envelope)
+	published, err := service.publishAndArchive(ctx, streamKey, envelope, redisstream.SuffixCmdQuery, accountID, "")
 	if err != nil {
-		return RefreshQueryResult{}, err
-	}
-	if err := service.archiveCommand(ctx, service.ledger, published, envelope, redisstream.SuffixCmdQuery, accountID, ""); err != nil {
 		return RefreshQueryResult{}, err
 	}
 
@@ -976,6 +976,9 @@ func (service *Service) routeForAccount(ctx context.Context, accountID string) (
 	}
 	if !route.TradingEnabled {
 		return config.AccountRouteConfig{}, fmt.Errorf("%w: %s", ErrTradingDisabled, accountID)
+	}
+	if err := service.checkLegacyGateway(ctx, route.StreamPrefix); err != nil {
+		return config.AccountRouteConfig{}, err
 	}
 	if service.commandJournal == nil {
 		if service.cfg.AccountProfile() != "" {

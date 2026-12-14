@@ -7,7 +7,7 @@ import (
 	"ti-relay-trader/internal/ledger"
 )
 
-func acquireLegacyLedgerWriter(ctx context.Context, writer LedgerWriter, prefixes, roles []string) (*ledger.LedgerStreamWriter, error) {
+func acquireLegacyLedgerWriter(ctx context.Context, writer LedgerWriter, prefixes, roles []string, scoped bool) (*ledger.LedgerStreamWriter, error) {
 	repo, ok := writer.(*ledger.Repository)
 	if !ok {
 		return nil, errors.New("ledger stream writer requires a PostgreSQL repository")
@@ -20,5 +20,13 @@ func acquireLegacyLedgerWriter(ctx context.Context, writer LedgerWriter, prefixe
 			}
 		}
 	}
-	return repo.AcquireStreamWriter(ctx, keys, false)
+	lease, err := repo.AcquireStreamWriter(ctx, keys, false)
+	if err != nil || scoped {
+		return lease, err
+	}
+	if err := lease.CheckUnboundPrefixes(ctx, prefixes); err != nil {
+		lease.Close()
+		return nil, err
+	}
+	return lease, nil
 }

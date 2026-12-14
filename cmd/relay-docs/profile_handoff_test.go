@@ -58,11 +58,12 @@ accounts:
 	}
 	write(target, catalog)
 	write(previous, legacy)
-	check := func(want, reason string) redisstream.HandoffReview {
+	check := func(want, reason string, flags ...string) redisstream.HandoffReview {
 		t.Helper()
 		limit, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(limit, ctl, "account-handoff-check", "-config", target, "-profile", "paper", "-legacy-config", previous)
+		args := []string{"account-handoff-check", "-config", target, "-profile", "paper", "-legacy-config", previous}
+		cmd := exec.CommandContext(limit, ctl, append(args, flags...)...)
 		out, err := cmd.Output()
 		var exit *exec.ExitError
 		if (want == "blocked" && (!errors.As(err, &exit) || exit.ExitCode() != 1)) || (want != "blocked" && err != nil) {
@@ -118,6 +119,24 @@ accounts:
 	report := check("binding_required", "legacy")
 	if len(report.Streams) != 4 || len(report.Accounts) != 1 || report.Accounts[0].AssetEntryID != "100-0" || report.Streams[0].RedisDigest == "" || report.Streams[0].RedisDigest != report.Streams[0].ArchiveDigest {
 		t.Fatal("incomplete legacy review")
+	}
+	check("blocked", "stream_unavailable", "-verify-history")
+	for _, role := range []string{"cmd.trade", "cmd.query"} {
+		if err := client.XGroupCreateMkStream(ctx, prefix+":"+role, "fixture", "0-0").Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Redis and PG agree at 100-0, but only PG contains 99-0.
+	if r := check("blocked", "history_archive_mismatch", "-verify-history"); r.ReviewSHA256 != "" {
+		t.Fatal("history gap produced a review digest")
+	}
+	if err := client.Del(ctx, key).Err(); err != nil {
+		t.Fatal(err)
+	}
+	add("99-0", missingLast)
+	add("100-0", raw)
+	if r := check("binding_required", "review_sha256", "-verify-history"); len(r.History) != 6 || len(r.ReviewSHA256) != 64 {
+		t.Fatal("incomplete full review")
 	}
 	writer, err := repo.AcquireStreamWriter(ctx, []string{key}, false)
 	if err != nil {
@@ -183,7 +202,7 @@ accounts:
 	if got, err := store.Get(ctx, account, record.Action, record.IdempotencyKey); err != nil || got.State != "dispatch_unknown" {
 		t.Fatal("review changed unknown publication", err)
 	}
-	if n, err := client.DBSize(ctx).Result(); err != nil || n != 2 {
+	if n, err := client.DBSize(ctx).Result(); err != nil || n != 4 {
 		t.Fatal("unexpected Redis writes")
 	}
 }

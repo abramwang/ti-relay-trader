@@ -33,8 +33,9 @@ func runAccountHandoffCheck(args []string, out io.Writer) error {
 	path := fs.String("config", "", "account routing catalog")
 	profile := fs.String("profile", "", "one securities group")
 	legacy := fs.String("legacy-config", "", "existing service configuration")
+	history := fs.Bool("verify-history", false, "compare full retained histories and command groups")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *path == "" || *profile == "" || *legacy == "" {
-		return errors.New("usage: relayctl account-handoff-check -config FILE -profile NAME -legacy-config FILE")
+		return errors.New("usage: relayctl account-handoff-check -config FILE -profile NAME -legacy-config FILE [-verify-history]")
 	}
 	f, err := os.Open(*path)
 	if err != nil {
@@ -55,7 +56,11 @@ func runAccountHandoffCheck(args []string, out io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	report := redisstream.ReviewProfileHandoff(ctx, *old, next)
+	review := redisstream.ReviewProfileHandoff
+	if *history {
+		review = redisstream.VerifyProfileHandoff
+	}
+	report := review(ctx, *old, next)
 	if err := json.NewEncoder(out).Encode(report); err != nil {
 		return err
 	}

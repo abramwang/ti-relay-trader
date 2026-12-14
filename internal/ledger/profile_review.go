@@ -6,11 +6,12 @@ import (
 	"errors"
 )
 
-// ProfileReview only exposes observations from one read-only snapshot. It never
-// takes a writer lock, registers a receiver or upgrades a legacy checkpoint.
+// BeginProfileReview uses a read-only snapshot. Only BeginProfileBinding
+// creates a review with locked cursors that can accept binding metadata.
 type ProfileReview struct {
 	tx                  *sql.Tx
 	name, schema, epoch string
+	locked              map[string]bool
 }
 
 func BeginProfileReview(ctx context.Context, db *sql.DB, expected string) (*ProfileReview, error) {
@@ -18,10 +19,14 @@ func BeginProfileReview(ctx context.Context, db *sql.DB, expected string) (*Prof
 	if err != nil {
 		return nil, err
 	}
-	r := &ProfileReview{tx: tx}
-	err = tx.QueryRowContext(ctx, `SELECT current_database(), current_schema(), epoch
+	return openProfileReview(ctx, tx, expected, nil)
+}
+
+func openProfileReview(ctx context.Context, tx *sql.Tx, expected string, locked map[string]bool) (*ProfileReview, error) {
+	r := &ProfileReview{tx: tx, locked: locked}
+	err := tx.QueryRowContext(ctx, `SELECT current_database(), current_schema(), epoch
 		FROM account_baseline_revision_epoch WHERE singleton AND NOT pg_is_in_recovery()
-		AND current_setting('transaction_read_only')='on'`).Scan(&r.name, &r.schema, &r.epoch)
+		AND current_setting('transaction_read_only')::boolean=$1`, locked == nil).Scan(&r.name, &r.schema, &r.epoch)
 	if err != nil || r.name != expected || r.epoch == "" {
 		tx.Rollback()
 		return nil, ErrLedgerCaptureBinding
@@ -50,7 +55,7 @@ type ProfileBoundary struct {
 func (r *ProfileReview) lockHeld(ctx context.Context, name string) (bool, error) {
 	var held bool
 	err := r.tx.QueryRowContext(ctx, `WITH target AS (SELECT hashtextextended($1,0) AS h)
-		SELECT EXISTS(SELECT 1 FROM pg_locks,target WHERE locktype='advisory' AND granted AND objsubid=1
+		SELECT EXISTS(SELECT 1 FROM pg_locks,target WHERE locktype='advisory' AND granted AND objsubid=1 AND pid<>pg_backend_pid()
 		  AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
 		  AND classid::bigint=((h >> 32) & 4294967295) AND objid::bigint=(h & 4294967295))`, name).Scan(&held)
 	return held, err

@@ -109,10 +109,36 @@ func checkLegacyPublication(ctx context.Context, q currentBaselineReader, accoun
 	return nil
 }
 
+func (repo *Repository) CheckLegacyGateway(ctx context.Context, prefix string) error {
+	q, ok := repo.exec.(currentBaselineReader)
+	if !ok || !validBaselineText(prefix) {
+		return ErrInvalidLedgerInput
+	}
+	return checkUnboundPrefixes(ctx, q, []string{prefix})
+}
+
+func lockLegacyGateway(ctx context.Context, tx *sql.Tx, account, stream string) error {
+	prefix, ok := strings.CutSuffix(stream, ":cmd.trade")
+	if !ok {
+		prefix, ok = strings.CutSuffix(stream, ":cmd.query")
+	}
+	if !ok || !validBaselineText(prefix) {
+		return ErrInvalidLedgerInput
+	}
+	var held bool
+	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock_shared(hashtextextended('relay.securities-publisher:' || $1,0))`, account).Scan(&held); err != nil {
+		return err
+	}
+	if !held {
+		return ErrSecuritiesCommandUncertain
+	}
+	return checkUnboundPrefixes(ctx, tx, []string{prefix})
+}
+
 // A read before sending alone races the first binding. Hold the shared lock
 // until the legacy publish attempt and archive are over, on a single DB slot.
 // A cancelled HTTP request may not release the lock while XADD is in flight.
-func (repo *Repository) WithLegacySecuritiesPublication(ctx context.Context, account string, send func(*Repository) error) error {
+func (repo *Repository) WithLegacySecuritiesPublication(ctx context.Context, account, stream string, send func(*Repository) error) error {
 	db, ok := repo.exec.(*sql.DB)
 	if !ok || send == nil || !validBaselineText(account) {
 		return ErrInvalidLedgerInput
@@ -127,15 +153,13 @@ func (repo *Repository) WithLegacySecuritiesPublication(ctx context.Context, acc
 		return err
 	}
 	defer tx.Rollback()
-	var held bool
-	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock_shared(hashtextextended('relay.securities-publisher:' || $1,0))`, account).Scan(&held); err != nil {
+	if err := lockLegacyGateway(ctx, tx, account, stream); err != nil {
 		return err
 	}
-	if !held {
-		return ErrSecuritiesCommandUncertain
-	}
-	if err := checkLegacyPublication(ctx, tx, account); err != nil {
-		return err
+	if strings.HasSuffix(stream, ":cmd.trade") {
+		if err := checkLegacyPublication(ctx, tx, account); err != nil {
+			return err
+		}
 	}
 	if err := send(NewRepository(tx)); err != nil {
 		return err

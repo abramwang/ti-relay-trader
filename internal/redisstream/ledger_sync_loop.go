@@ -105,7 +105,7 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 	if len(prefixes) == 0 {
 		return errors.New("no stream prefixes configured")
 	}
-	lease, err := acquireLegacyLedgerWriter(ctx, writer, prefixes, opts.Roles)
+	lease, err := acquireLegacyLedgerWriter(ctx, writer, prefixes, opts.Roles, scoped)
 	if err != nil {
 		return err
 	}

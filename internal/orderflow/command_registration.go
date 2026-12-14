@@ -75,34 +75,51 @@ func configuredCommandJournal(opts Options) (SecuritiesCommandJournal, error) {
 	return provider.SecuritiesCommandStore(opts.Config.Database.ExpectedName)
 }
 
+func (s *Service) checkLegacyGateway(ctx context.Context, prefix string) error {
+	if repo, ok := s.ledger.(interface {
+		CheckLegacyGateway(context.Context, string) error
+	}); ok && s.cfg.AccountProfile() == "" {
+		return repo.CheckLegacyGateway(ctx, prefix)
+	}
+	return nil
+}
+
+func (s *Service) publishAndArchive(ctx context.Context, stream string, envelope redisstream.CommandEnvelope, role, account, gatewayOrder string) (redisstream.CommandPublishResult, error) {
+	var p redisstream.CommandPublishResult
+	send := func(writer LedgerWriter) error {
+		var err error
+		p, err = s.publisher.PublishCommand(ctx, stream, envelope)
+		if err != nil {
+			return err
+		}
+		return s.archiveCommand(ctx, writer, p, envelope, role, account, gatewayOrder)
+	}
+	if repo, ok := s.ledger.(interface {
+		WithLegacySecuritiesPublication(context.Context, string, string, func(*ledger.Repository) error) error
+	}); ok && s.cfg.AccountProfile() == "" {
+		err := repo.WithLegacySecuritiesPublication(ctx, account, stream, func(tx *ledger.Repository) error {
+			return send(tx)
+		})
+		return p, err
+	}
+	err := send(s.ledger)
+	return p, err
+}
+
 func (s *Service) publishTradeCommand(ctx context.Context, stream string, envelope redisstream.CommandEnvelope, account, gatewayOrder string) (redisstream.CommandPublishResult, error) {
 	if s.commandJournal == nil {
-		var p redisstream.CommandPublishResult
-		send := func(writer LedgerWriter) error {
-			var err error
-			p, err = s.publisher.PublishCommand(ctx, stream, envelope)
-			if err != nil {
-				return err
-			}
-			return s.archiveCommand(ctx, writer, p, envelope, redisstream.SuffixCmdTrade, account, gatewayOrder)
-		}
-		if repo, ok := s.ledger.(interface {
-			WithLegacySecuritiesPublication(context.Context, string, func(*ledger.Repository) error) error
-		}); ok {
-			err := repo.WithLegacySecuritiesPublication(ctx, account, func(tx *ledger.Repository) error {
-				return send(tx)
-			})
-			return p, err
-		}
-		err := send(s.ledger)
-		return p, err
+		return s.publishAndArchive(ctx, stream, envelope, redisstream.SuffixCmdTrade, account, gatewayOrder)
 	}
 	body, err := json.Marshal(envelope)
 	if err != nil {
 		return redisstream.CommandPublishResult{}, err
 	}
 	in := ledger.SecuritiesCommandIntent{Environment: string(s.cfg.Service.Environment), AccountID: account, StreamKey: stream, Action: envelope.Action, MessageID: envelope.MessageID, IdempotencyKey: envelope.IdempotencyKey, Body: string(body)}
-	r, created, err := s.commandJournal.Register(ctx, in)
+	register := s.commandJournal.Register
+	if store, ok := s.commandJournal.(*ledger.SecuritiesCommandStore); ok && s.cfg.AccountProfile() == "" {
+		register = store.RegisterLegacy
+	}
+	r, created, err := register(ctx, in)
 	if errors.Is(err, ledger.ErrSecuritiesCommandConflict) {
 		return redisstream.CommandPublishResult{}, fmt.Errorf("%w: registered command differs", ErrIdempotencyConflict)
 	}

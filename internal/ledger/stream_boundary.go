@@ -5,11 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // Caller holds the stream transition lock. Operators must first stop any
 // pre-guard binary; a database cursor is not proof of its in-flight work.
 func reviewLedgerStreamBoundary(ctx context.Context, tx *sql.Tx, key, role, initial string) (json.RawMessage, error) {
+	if err := checkUnboundPrefixes(ctx, tx, []string{strings.TrimSuffix(key, ":"+role)}); err != nil {
+		return nil, err
+	}
 	checkpoint, err := NewRepository(tx).GetStreamCheckpoint(ctx, key)
 	found := err == nil
 	if err != nil && !errors.Is(err, ErrStreamCheckpointNotFound) {

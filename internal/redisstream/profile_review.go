@@ -27,6 +27,9 @@ type HandoffReview struct {
 	Problems          []string           `json:"problems,omitempty"`
 	Accounts          []AccountReview    `json:"accounts"`
 	Streams           []StreamReview     `json:"streams"`
+	History           []ProfileHistory   `json:"history,omitempty"`
+	ReviewSHA256      string             `json:"review_sha256,omitempty"`
+	CheckpointsBound  int                `json:"checkpoints_bound,omitempty"`
 }
 
 type AccountReview struct {
@@ -49,6 +52,8 @@ type StreamReview struct {
 }
 
 func (r *HandoffReview) block(reason string) {
+	r.Decision = "blocked"
+	r.ReviewSHA256 = ""
 	r.Problems = append(r.Problems, reason)
 }
 
@@ -84,7 +89,26 @@ func (r *HandoffReview) compareAccounts(old, next config.Config) {
 // ReviewProfileHandoff reads the named old and new endpoints. It is not an
 // activation token: PostgreSQL and Redis are not one atomic snapshot.
 func ReviewProfileHandoff(ctx context.Context, old, next config.Config) HandoffReview {
-	r := HandoffReview{Profile: next.AccountProfile(), Environment: next.Service.Environment, ObservedAt: time.Now().UTC(), ReadOnly: true, Decision: "blocked"}
+	return reviewProfile(ctx, old, next, false, "")
+}
+
+// VerifyProfileHandoff additionally walks both command streams and all four
+// output histories. Like ReviewProfileHandoff it does not acquire a lease.
+func VerifyProfileHandoff(ctx context.Context, old, next config.Config) HandoffReview {
+	return reviewProfile(ctx, old, next, true, "")
+}
+
+// BindReviewedProfile is for the isolated cutover rehearsal. No service or
+// CLI invokes it. A matching digest pins observations, not trading permission.
+func BindReviewedProfile(ctx context.Context, old, next config.Config, expected string) HandoffReview {
+	if len(expected) != 64 {
+		return HandoffReview{Decision: "blocked", ReadOnly: true, Problems: []string{"review_required"}}
+	}
+	return reviewProfile(ctx, old, next, true, expected)
+}
+
+func reviewProfile(ctx context.Context, old, next config.Config, strict bool, expected string) HandoffReview {
+	r := HandoffReview{Profile: next.AccountProfile(), Environment: next.Service.Environment, ObservedAt: time.Now().UTC(), ReadOnly: expected == "", Decision: "blocked"}
 	if old.AccountProfile() != "" || next.AccountProfile() == "" || len(next.Accounts) == 0 ||
 		old.Service.Environment != next.Service.Environment || old.Redis.Env != next.Redis.Env ||
 		old.Worker.LedgerReceiptManifest != "" {
@@ -133,10 +157,25 @@ func ReviewProfileHandoff(ctx context.Context, old, next config.Config) HandoffR
 		return r
 	}
 	var view *ledger.ProfileReview
+	prefixes := PrefixesFromConfig(next)
 	for _, dbConfig := range []*pgx.ConnConfig{legacyDB, targetDB} {
 		db := stdlib.OpenDB(*dbConfig)
 		defer db.Close()
-		snapshot, err := ledger.BeginProfileReview(ctx, db, next.Database.ExpectedName)
+		var snapshot *ledger.ProfileReview
+		var err error
+		if dbConfig == targetDB && expected != "" {
+			var accounts []string
+			for _, a := range next.Accounts {
+				accounts = append(accounts, a.AccountID)
+			}
+			snapshot, err = ledger.BeginProfileBinding(ctx, db, next.Database.ExpectedName, accounts, prefixes)
+			if err != nil {
+				r.block("handoff_lock_or_ledger_unavailable")
+				return r
+			}
+		} else {
+			snapshot, err = ledger.BeginProfileReview(ctx, db, next.Database.ExpectedName)
+		}
 		if err != nil {
 			r.block("ledger_unverified")
 			return r
@@ -150,8 +189,13 @@ func ReviewProfileHandoff(ctx context.Context, old, next config.Config) HandoffR
 	}
 	for i, a := range next.Accounts {
 		r.Accounts[i].inspect(ctx, view, next, a, targetRedis.DB)
+		if strict {
+			if open, err := view.HasOpenOrders(ctx, a.AccountID); err != nil || open {
+				r.Accounts[i].Problems = append(r.Accounts[i].Problems, "open_orders_or_state_unverified")
+			}
+		}
 	}
-	for _, prefix := range PrefixesFromConfig(next) {
+	for _, prefix := range prefixes {
 		binding := profileBinding(next, targetRedis.DB, prefix)
 		for _, role := range []string{SuffixReply, SuffixEvent, SuffixHB, SuffixDLQ} {
 			s := StreamReview{Stream: prefix + ":" + role}
@@ -159,11 +203,27 @@ func ReviewProfileHandoff(ctx context.Context, old, next config.Config) HandoffR
 			r.Streams = append(r.Streams, s)
 		}
 	}
+	r.finish()
+	if strict && r.Decision != "blocked" {
+		r.verifyHistory(ctx, view, current, next, targetRedis.DB, run, expected)
+	}
 	after, value, err := readProfileInstance(ctx, current)
 	if err != nil || run != after || marker != value {
 		r.block("redis_changed_during_review")
 	}
-	r.finish()
+	if expected != "" && r.Decision != "blocked" {
+		if err := view.CommitBinding(); err != nil {
+			r.block("commit_unconfirmed_recheck")
+		} else {
+			for i := range r.Streams {
+				if r.Streams[i].State == "legacy" {
+					r.Streams[i].State = "bound"
+					r.CheckpointsBound++
+				}
+			}
+			r.Decision = "binding_verified"
+		}
+	}
 	return r
 }
 
@@ -287,7 +347,7 @@ func (s *StreamReview) inspect(ctx context.Context, view *ledger.ProfileReview, 
 			return
 		}
 		s.Cursor = cp.LastStreamID
-		if cp.Role != role || cp.LastError != "" || cp.ErrorCount != 0 {
+		if _, active := cp.Metadata["active_error"]; cp.Role != role || cp.LastError != "" || cp.ErrorCount != 0 || active {
 			fail("checkpoint_not_clean")
 		}
 		if s.Cursor != s.ArchiveID {

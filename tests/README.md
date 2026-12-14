@@ -238,7 +238,7 @@ LD_LIBRARY_PATH=/home/ti-relay-trader/.runtime/redis-isolated-tools/extracted/us
 ```bash
 RELAY_TEST_PG_BIN=/absolute/path/to/postgresql/bin \
 RELAY_BASELINE_LOCAL_REDIS_SERVER=/absolute/path/to/redis-server \
-RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated(Handoff|Publication)?$' \
+RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated(Handoff|Publication|Binding|BindingOutcomes)?$' \
   bash scripts/test-position-baseline-postgres.sh
 ```
 
@@ -247,6 +247,8 @@ RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated(Handoff|Publication)?$' 
 来源演练仅在临时 Redis 写入合成标识。验证同标识错实例、同实例错映射、资金号不能作 API 账号、独立 RDB 保存后重启自动续读、原文首尾空白保真、相同 ID 不同正文及有归档无位点拒绝。通过真实 PostgreSQL LISTEN 核对同一批次的两个账户（含已停用者）各自获得独立的变更通知。未验证真实部署、断电持久性或终端 SSE。
 
 [交接检查](../cmd/relay-docs/profile_handoff_test.go)在临时目录编译并调用 `relayctl account-handoff-check`，使用独立合成配置和账本。覆盖来源标识缺失、资金号错配与缺末页、共享网关漏户、权限扩大、写者占用、旧位点缺绑定、同 ID 重复 body 或字节不符、流丢失与未收尾项。检查输出不含凭据或原文、位点未改、发布未知未重发。双组演练还验证已绑定组在写者运行时被阻断，停止后核验通过，不授予接管权限。
+
+[位点交接](../cmd/relay-docs/profile_binding_test.go)使用真实旧收件循环建立两条合成位点。验证命令未读或待 ACK、结果未知、批单少子单终态、旧写者在用、核对摘要过期、删除中间记录等拒绝条件。第二条位点写失败时第一条也回滚；成功后再执行不移动位点，不给空流建位点，旧收发入口被拒绝。两次启动新组只新增一次投影。另以实际 CLI 的 `-verify-history` 区分末条一致但历史缺行与逐条一致。仅测试夹具模拟 OC 管理本地命令组，不操作账户命令。
 
 ## 证券发送前登记
 

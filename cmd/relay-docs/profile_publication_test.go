@@ -177,7 +177,7 @@ accounts:
 	if _, err := tx.ExecContext(ctx, `INSERT INTO securities_production_publishers(account_id,stream_key,binding_sha256) VALUES($1,$2,$3)`, account, stream, hash); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.WithLegacySecuritiesPublication(ctx, account, func(*ledger.Repository) error {
+	if err := repo.WithLegacySecuritiesPublication(ctx, account, stream, func(*ledger.Repository) error {
 		return errors.New("legacy sender entered a pending activation")
 	}); !errors.Is(err, ledger.ErrSecuritiesCommandUncertain) {
 		t.Fatal("no protection during activation", err)
@@ -186,7 +186,7 @@ accounts:
 		t.Fatal(err)
 	}
 	// Interleave on a second DB session while the legacy publication lock is held.
-	if err := repo.WithLegacySecuritiesPublication(ctx, account, func(_ *ledger.Repository) error {
+	if err := repo.WithLegacySecuritiesPublication(ctx, account, stream, func(_ *ledger.Repository) error {
 		review("publisher_busy")
 		if err := insert(hash); err == nil || !strings.Contains(err.Error(), "publisher busy") {
 			return fmt.Errorf("activation raced the live sender: %v", err)

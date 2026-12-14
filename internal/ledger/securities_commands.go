@@ -202,6 +202,19 @@ func (s *SecuritiesCommandStore) GetByMessage(ctx context.Context, account, mess
 }
 
 func (s *SecuritiesCommandStore) Register(ctx context.Context, in SecuritiesCommandIntent) (SecuritiesCommandRecord, bool, error) {
+	return s.register(ctx, in, false)
+}
+
+// Non-profile TEST senders must stop registering when the old cursors
+// change hands. After commit the unpublished intent itself blocks handoff.
+func (s *SecuritiesCommandStore) RegisterLegacy(ctx context.Context, in SecuritiesCommandIntent) (SecuritiesCommandRecord, bool, error) {
+	if s.environment != "test" {
+		return SecuritiesCommandRecord{}, false, ErrLedgerCaptureBinding
+	}
+	return s.register(ctx, in, true)
+}
+
+func (s *SecuritiesCommandStore) register(ctx context.Context, in SecuritiesCommandIntent, legacy bool) (SecuritiesCommandRecord, bool, error) {
 	if in.Environment != s.environment {
 		return SecuritiesCommandRecord{}, false, ErrLedgerCaptureBinding
 	}
@@ -209,11 +222,16 @@ func (s *SecuritiesCommandStore) Register(ctx context.Context, in SecuritiesComm
 	if err != nil {
 		return SecuritiesCommandRecord{}, false, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return SecuritiesCommandRecord{}, false, err
 	}
 	defer tx.Rollback()
+	if legacy {
+		if err := lockLegacyGateway(ctx, tx, in.AccountID, in.StreamKey); err != nil {
+			return SecuritiesCommandRecord{}, false, err
+		}
+	}
 	if err = s.check(ctx, tx); err != nil {
 		return SecuritiesCommandRecord{}, false, err
 	}

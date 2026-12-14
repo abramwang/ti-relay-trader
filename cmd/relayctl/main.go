@@ -719,7 +719,7 @@ func loadConfig(path string) (*config.Config, error) {
 func usage() {
 	_, _ = fmt.Fprintln(os.Stderr, `relayctl commands:
   account-routes-check  Validate account routing offline (-config FILE; no connections or changes)
-  account-handoff-check Compare existing securities receipts read-only (-config FILE -profile NAME -legacy-config FILE)
+  account-handoff-check Compare existing securities receipts read-only (-config FILE -profile NAME -legacy-config FILE [-verify-history])
   account-lifecycle-record  Record evidence-backed operating dates (dry-run default; no permission or NAV change)
   checkpoint-reconcile  Audit and recover a TEST reply checkpoint with four read-only queries
   ledger-sync    Archive Redis reply/event streams into PostgreSQL ledger
