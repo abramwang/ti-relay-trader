@@ -126,6 +126,138 @@ func TestStreamStatusUsesRealLagThresholdsAndSuppressesOffHours(t *testing.T) {
 	}
 }
 
+type pauseMonitorStore struct {
+	ObservabilityStore
+	events        []ledger.AccountLifecycleEvent
+	err           error
+	monitored     []string
+	heartbeatKeys []string
+}
+
+func (s *pauseMonitorStore) ListAccountLifecycleEvents(_ context.Context, env, id string) ([]ledger.AccountLifecycleEvent, error) {
+	if env != "production" || id != "paused" {
+		return nil, nil
+	}
+	return s.events, s.err
+}
+
+func (s *pauseMonitorStore) ListStreamCheckpoints(context.Context) ([]ledger.StreamCheckpoint, error) {
+	return nil, nil
+}
+
+func (s *pauseMonitorStore) DeadLetterStatusCounts(context.Context) (map[string]int64, error) {
+	return nil, nil
+}
+
+func (s *pauseMonitorStore) LatestBrokerNotReady(_ context.Context, _ time.Time, accounts []string) (map[string]ledger.GatewayIssue, error) {
+	s.monitored = accounts
+	return nil, nil
+}
+
+func (s *pauseMonitorStore) DialHook(next redis.DialHook) redis.DialHook          { return next }
+func (s *pauseMonitorStore) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
+func (s *pauseMonitorStore) ProcessPipelineHook(redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(_ context.Context, cmds []redis.Cmder) error {
+		for _, cmd := range cmds {
+			switch c := cmd.(type) {
+			case *redis.XMessageSliceCmd:
+				s.heartbeatKeys = append(s.heartbeatKeys, c.Args()[1].(string))
+			case *redis.XInfoStreamCmd:
+				c.SetVal(&redis.XInfoStream{})
+			}
+		}
+		return nil
+	}
+}
+
+func TestPausedAccountSkipsOnlyLoginProbes(t *testing.T) {
+	resume := "10:30"
+	store := &pauseMonitorStore{events: []ledger.AccountLifecycleEvent{
+		{EffectiveDate: "2026-12-08", Action: "trading_paused"},
+		{EffectiveDate: "2026-12-14", EffectiveTime: &resume, Action: "trading_resumed"},
+	}}
+	client := redis.NewClient(&redis.Options{})
+	defer client.Close()
+	client.AddHook(store)
+	service := &RuntimeObservability{
+		cfg: config.Config{
+			Service: config.ServiceConfig{Environment: config.EnvironmentProduction},
+			Accounts: []config.AccountRouteConfig{
+				{AccountID: "paused", Enabled: true, StreamPrefix: "a"},
+				{AccountID: "readonly", Enabled: true, StreamPrefix: "b"},
+			},
+			Operations: config.OperationsConfig{LagWarningEntries: 10, LagCriticalEntries: 100},
+		},
+		calendar: fakeTradingCalendar{status: market.TradingDayStatus{IsTradingDay: true, IsTradingDayKnown: true}},
+		client:   client,
+		store:    store,
+	}
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, timeutil.Location())
+	snapshot := service.buildSnapshot(context.Background(), now)
+	if len(store.monitored) != 1 || store.monitored[0] != "readonly" || len(store.heartbeatKeys) != 1 || store.heartbeatKeys[0] != "b:hb" {
+		t.Fatalf("login probes: accounts=%v keys=%v", store.monitored, store.heartbeatKeys)
+	}
+	g := snapshot.Gateways[0]
+	if g.Status != "trading_paused" || g.OrderEntryReady || g.OrderEntryBlockReason != "RELAY_TRADING_DISABLED" || g.BrokerReady != nil ||
+		snapshot.Summary.GatewaysPaused != 1 || snapshot.Summary.GatewaysAttention != 1 || snapshot.Summary.GatewaysOnline != 0 || len(snapshot.Streams) != 8 {
+		t.Fatalf("paused gateway=%+v summary=%+v", g, snapshot.Summary)
+	}
+	route := service.cfg.Accounts[0]
+	if paused, err := service.loginCheckPaused(context.Background(), route, now.Add(30*time.Minute).UTC()); err != nil || paused {
+		t.Fatal("an effective resume must restore monitoring")
+	}
+	route.TradingEnabled = true
+	if paused, err := service.loginCheckPaused(context.Background(), route, now); err != nil || paused {
+		t.Fatal("pause history must not hide a trading route")
+	}
+	route.TradingEnabled = false
+	service.cfg.Service.Environment = config.EnvironmentTest
+	if paused, err := service.loginCheckPaused(context.Background(), route, now); err != nil || paused {
+		t.Fatal("production history must not affect test accounts")
+	}
+	service.cfg.Service.Environment = config.EnvironmentProduction
+	store.err = context.DeadlineExceeded
+	snapshot = service.buildSnapshot(context.Background(), now)
+	if len(snapshot.Errors) != 1 || snapshot.Summary.GatewaysPaused != 0 || snapshot.Summary.GatewaysAttention != 2 {
+		t.Fatalf("missing lifecycle evidence must not silence monitoring: %+v", snapshot.Summary)
+	}
+}
+
+func TestPausedLoginErrorRemainsAuditable(t *testing.T) {
+	ctx := context.Background()
+	service := &RuntimeObservability{cfg: config.Config{Operations: config.OperationsConfig{LagWarningEntries: 10, LagCriticalEntries: 100}}}
+	info := redis.NewXInfoStreamCmd(ctx, "test:reply")
+	info.SetVal(&redis.XInfoStream{Length: 1, LastGeneratedID: "1-0"})
+	active := map[string]any{"code": "BROKER_NOT_READY", "action": ActionAccountPositions}
+	cmd := streamProbeCommands{tradingPaused: true, role: SuffixReply, info: info,
+		checkpoint: ledger.StreamCheckpoint{LastStreamID: "1-0", LastError: "original error", Metadata: map[string]any{"active_error": active}}}
+	got := service.streamStatus(true, cmd)
+	if got.Status != "trading_paused" || got.ActiveError["code"] != "BROKER_NOT_READY" || got.LastError != "original error" {
+		t.Fatalf("pause must not clear the checkpoint: %+v", got)
+	}
+	for _, tc := range []struct {
+		paused             bool
+		code, action, role string
+	}{
+		{false, "BROKER_NOT_READY", ActionAccountPositions, SuffixReply},
+		{true, "BROKER_NOT_READY", ActionOrderSubmit, SuffixReply},
+		{true, "BROKER_NOT_READY", ActionAccountPositions, SuffixEvent},
+		{true, "CHECKPOINT_ERROR", ActionAccountPositions, SuffixReply},
+		{true, "MULTIPLE_CHECKPOINT_ERRORS", ActionAccountPositions, SuffixReply},
+	} {
+		cmd.tradingPaused, cmd.role = tc.paused, tc.role
+		active["code"], active["action"] = tc.code, tc.action
+		if got := service.streamStatus(true, cmd); got.Status != "error" {
+			t.Errorf("unexpectedly suppressed %+v", tc)
+		}
+	}
+	active["code"] = "BROKER_NOT_READY"
+	cmd.checkpoint.LastStreamID = ""
+	if got := service.streamStatus(true, cmd); got.Lag != 1 || got.Status != "error" {
+		t.Fatalf("backlog must remain visible: %+v", got)
+	}
+}
+
 func TestGatewayStatusClassifiesHeartbeatAndBrokerNotReady(t *testing.T) {
 	location := timeutil.Location()
 	now := time.Date(2026, 7, 30, 10, 0, 20, 0, location)

@@ -2064,7 +2064,10 @@ func (repo *Repository) ListDeadLetterReviews(ctx context.Context, streamKey, st
 	return reviews, nil
 }
 
-func (repo *Repository) LatestBrokerNotReady(ctx context.Context, since time.Time) (map[string]GatewayIssue, error) {
+func (repo *Repository) LatestBrokerNotReady(ctx context.Context, since time.Time, accounts []string) (map[string]GatewayIssue, error) {
+	if len(accounts) == 0 {
+		return map[string]GatewayIssue{}, nil
+	}
 	if repo == nil || repo.exec == nil {
 		return nil, fmt.Errorf("%w: repository executor is nil", ErrInvalidLedgerInput)
 	}
@@ -2075,7 +2078,7 @@ func (repo *Repository) LatestBrokerNotReady(ctx context.Context, since time.Tim
 	if err != nil {
 		return nil, err
 	}
-	rows, err := queryer.QueryContext(ctx, latestBrokerNotReadySQL, since)
+	rows, err := queryer.QueryContext(ctx, latestBrokerNotReadySQL, since, accounts)
 	if err != nil {
 		return nil, fmt.Errorf("list broker not ready issues: %w", err)
 	}

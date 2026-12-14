@@ -70,3 +70,17 @@ test("resident query-ready account counts as connected, not as trading permissio
   assert.match(ctx.elements.gatewayAttention.textContent, /期货 0 个未就绪/);
   assert.equal(ctx.state.snapshot.futures_accounts[0].trading_enabled, false);
 });
+
+test("paused securities are separate from monitored gateways and do not claim zero pending", () => {
+  const ctx = context({monitoring_active: true, summary: {gateways_online: 1, gateways_paused: 1, gateways_attention: 0},
+    gateways: [{account_id: "active"}, {account_id: "paused", status: "trading_paused", pending_trade_count: 0, pending_query_count: 0}]});
+  ctx.monitoringLabels = {};
+  for (const key of ["monitoringWindow", "monitoringReason", "gatewayOnline", "gatewayAttention", "streamLag", "streamAttention", "pendingDLQ", "updatedAt", "dlqWriteMode"]) ctx.elements[key] = {style: {}};
+  ctx.renderOverview();
+  assert.equal(ctx.elements.gatewayOnline.textContent, "1 / 1");
+  assert.match(ctx.elements.gatewayAttention.textContent, /0 个需关注 · 1 个暂停交易/);
+  ctx.state.accountID = "paused";
+  ctx.renderGateways();
+  assert.match(ctx.elements.gatewayBody.innerHTML, /不检查柜台登录/);
+  assert.doesNotMatch(ctx.elements.gatewayBody.innerHTML, /class="mono-cell">0</);
+});

@@ -1661,8 +1661,7 @@ SELECT DISTINCT ON (account_id)
     received_at
 FROM raw_stream_messages
 WHERE code = 'BROKER_NOT_READY'
-    AND account_id IS NOT NULL
-    AND account_id <> ''
+    AND account_id = ANY($2::text[])
     AND received_at >= $1
 ORDER BY account_id, received_at DESC
 `

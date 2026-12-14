@@ -66,6 +66,7 @@
 
   const statusLabels = {
     online: "在线",
+    trading_paused: "交易已暂停",
     off_hours: "非监控时段",
     broker_not_ready: "柜台未就绪",
     credential_not_ready: "凭据未就绪",
@@ -198,9 +199,10 @@
     elements.monitoringReason.textContent = monitoringLabels[snapshot?.monitoring_reason] || snapshot?.monitoring_reason || "--";
     const futures = snapshot?.futures_accounts || [];
     const futuresOnline = futures.filter((a) => ["read_only", "assessment", "execution"].includes(a.connection_state)).length;
-    elements.gatewayOnline.textContent = `${formatNumber((summary.gateways_online || 0) + futuresOnline)} / ${formatNumber(allGateways().length)}`;
+    const paused = summary.gateways_paused || 0;
+    elements.gatewayOnline.textContent = `${formatNumber((summary.gateways_online || 0) + futuresOnline)} / ${formatNumber(allGateways().length - paused)}`;
     const securitiesAttention = active ? `${formatNumber(summary.gateways_attention)} 个需关注` : `${formatNumber(summary.gateways_off_hours)} 个休市`;
-    elements.gatewayAttention.textContent = securitiesAttention + (futures.length ? ` · 期货 ${futures.length - futuresOnline} 个未就绪` : "") + (snapshot?.futures_error ? " · 期货观察器不可用" : "");
+    elements.gatewayAttention.textContent = securitiesAttention + (paused ? ` · ${formatNumber(paused)} 个暂停交易` : "") + (futures.length ? ` · 期货 ${futures.length - futuresOnline} 个未就绪` : "") + (snapshot?.futures_error ? " · 期货观察器不可用" : "");
     elements.streamLag.textContent = formatNumber(summary.total_lag);
     elements.streamAttention.textContent = `${formatNumber(summary.streams_attention)} 条流需关注`;
     elements.pendingDLQ.textContent = formatNumber(summary.pending_dead_letters);
@@ -279,6 +281,7 @@
       return;
     }
     elements.gatewayBody.innerHTML = gateways.map((gateway) => {
+      const paused = gateway.status === "trading_paused";
       const account = gateway.alias
         ? `<strong>${escapeHTML(gateway.alias)}</strong><br><span class="mono">${escapeHTML(gateway.account_id)}</span>`
         : `<strong class="mono">${escapeHTML(gateway.account_id)}</strong>`;
@@ -296,7 +299,7 @@
             ${gateway.accepting_trade_commands !== undefined
               ? `<br><span>OC交易命令 ${gateway.accepting_trade_commands ? "接收" : "暂停"} · 撤单 ${gateway.accepting_cancel_commands ? "接收" : "暂停"}</span>`
               : ""}
-            ${gateway.broker_session_state
+            ${paused ? "<br><span>不检查柜台登录</span>" : gateway.broker_session_state
               ? `<br><span>下单准入 ${gateway.order_entry_ready ? "就绪" : "关闭"} · ${escapeHTML(gateway.broker_session_state)}${gateway.order_entry_block_reason ? ` · ${escapeHTML(gateway.order_entry_block_reason)}` : ""}</span>`
               : ""}
             ${gateway.next_transition_at
@@ -308,8 +311,8 @@
           </td>
           <td>${formatTime(gateway.last_heartbeat_at, true)}</td>
           <td class="mono-cell">${gateway.last_heartbeat_at ? `${formatNumber(gateway.heartbeat_age_seconds)}s` : "--"}</td>
-          <td class="mono-cell">${gateway.pending_trade_count == null ? "--" : formatNumber(gateway.pending_trade_count)}</td>
-          <td class="mono-cell">${gateway.pending_query_count == null ? "--" : formatNumber(gateway.pending_query_count)}</td>
+          <td class="mono-cell">${paused || gateway.pending_trade_count == null ? "--" : formatNumber(gateway.pending_trade_count)}</td>
+          <td class="mono-cell">${paused || gateway.pending_query_count == null ? "--" : formatNumber(gateway.pending_query_count)}</td>
           <td>${issue}</td>
         </tr>`;
     }).join("");

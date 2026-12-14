@@ -28,7 +28,8 @@ type ObservabilityStore interface {
 	ListDeadLetters(ctx context.Context, query ledger.DeadLetterQuery) (ledger.DeadLetterPage, error)
 	AddDeadLetterReview(ctx context.Context, review ledger.DeadLetterReview) (ledger.DeadLetterReview, error)
 	ListDeadLetterReviews(ctx context.Context, streamKey, streamID string) ([]ledger.DeadLetterReview, error)
-	LatestBrokerNotReady(ctx context.Context, since time.Time) (map[string]ledger.GatewayIssue, error)
+	ListAccountLifecycleEvents(ctx context.Context, environment, account string) ([]ledger.AccountLifecycleEvent, error)
+	LatestBrokerNotReady(ctx context.Context, since time.Time, accounts []string) (map[string]ledger.GatewayIssue, error)
 }
 
 type TradingDayCalendar interface {
@@ -66,9 +67,11 @@ type RuntimeSnapshot struct {
 
 type RuntimeSummary struct {
 	GatewaysOnline     int   `json:"gateways_online"`
+	GatewaysPaused     int   `json:"gateways_paused"`
 	GatewaysAttention  int   `json:"gateways_attention"`
 	GatewaysOffHours   int   `json:"gateways_off_hours"`
 	StreamsHealthy     int   `json:"streams_healthy"`
+	StreamsPaused      int   `json:"streams_paused"`
 	StreamsAttention   int   `json:"streams_attention"`
 	TotalLag           int64 `json:"total_lag"`
 	PendingDeadLetters int64 `json:"pending_dead_letters"`
@@ -157,18 +160,20 @@ type heartbeatPayload struct {
 }
 
 type streamProbeCommands struct {
-	account    config.AccountRouteConfig
-	role       string
-	streamKey  string
-	checkpoint ledger.StreamCheckpoint
-	info       *redis.XInfoStreamCmd
-	lag        *redis.Cmd
+	tradingPaused bool
+	account       config.AccountRouteConfig
+	role          string
+	streamKey     string
+	checkpoint    ledger.StreamCheckpoint
+	info          *redis.XInfoStreamCmd
+	lag           *redis.Cmd
 }
 
 type heartbeatProbeCommand struct {
-	account config.AccountRouteConfig
-	stream  string
-	latest  *redis.XMessageSliceCmd
+	tradingPaused bool
+	account       config.AccountRouteConfig
+	stream        string
+	latest        *redis.XMessageSliceCmd
 }
 
 const streamLagLua = `
@@ -293,7 +298,14 @@ func (service *RuntimeObservability) buildSnapshot(ctx context.Context, now time
 		checkpointByStream[checkpoint.StreamKey] = checkpoint
 	}
 
-	issues, err := service.store.LatestBrokerNotReady(ctx, now.Add(-24*time.Hour))
+	streamCommands, heartbeatCommands := service.queueRedisProbes(ctx, checkpointByStream, &snapshot)
+	var monitored []string
+	for _, command := range heartbeatCommands {
+		if !command.tradingPaused {
+			monitored = append(monitored, command.account.AccountID)
+		}
+	}
+	issues, err := service.store.LatestBrokerNotReady(ctx, now.Add(-24*time.Hour), monitored)
 	if err != nil {
 		snapshot.Errors = append(snapshot.Errors, "broker issue query failed")
 		issues = map[string]ledger.GatewayIssue{}
@@ -307,12 +319,14 @@ func (service *RuntimeObservability) buildSnapshot(ctx context.Context, now time
 		}
 	}
 
-	streamCommands, heartbeatCommands := service.queueRedisProbes(ctx, checkpointByStream)
 	_, _ = service.client.Pipelined(ctx, func(pipe redis.Pipeliner) error {
 		for index := range streamCommands {
 			streamCommands[index].info = pipe.XInfoStream(ctx, streamCommands[index].streamKey)
 		}
 		for index := range heartbeatCommands {
+			if heartbeatCommands[index].tradingPaused {
+				continue
+			}
 			heartbeatCommands[index].latest = pipe.XRevRangeN(ctx, heartbeatCommands[index].stream, "+", "-", 1)
 		}
 		return nil
@@ -322,9 +336,12 @@ func (service *RuntimeObservability) buildSnapshot(ctx context.Context, now time
 	for _, command := range streamCommands {
 		status := service.streamStatus(snapshot.MonitoringActive, command)
 		snapshot.Streams = append(snapshot.Streams, status)
-		if status.Status == "ok" || status.Status == "idle" || status.Status == "off_hours" {
+		switch status.Status {
+		case "ok", "idle", "off_hours":
 			snapshot.Summary.StreamsHealthy++
-		} else {
+		case "trading_paused":
+			snapshot.Summary.StreamsPaused++
+		default:
 			snapshot.Summary.StreamsAttention++
 		}
 		if status.Lag > 0 {
@@ -337,6 +354,8 @@ func (service *RuntimeObservability) buildSnapshot(ctx context.Context, now time
 		switch status.Status {
 		case "online":
 			snapshot.Summary.GatewaysOnline++
+		case "trading_paused":
+			snapshot.Summary.GatewaysPaused++
 		case "off_hours":
 			snapshot.Summary.GatewaysOffHours++
 		default:
@@ -372,9 +391,34 @@ func (service *RuntimeObservability) queueLagProbes(ctx context.Context, command
 	})
 }
 
+// Lifecycle events annotate monitoring only. Read-only access alone does not
+// imply a pause, and history must never override an enabled trading route.
+func (service *RuntimeObservability) loginCheckPaused(ctx context.Context, account config.AccountRouteConfig, now time.Time) (bool, error) {
+	env := service.cfg.Service.Environment
+	if env != config.EnvironmentProduction || account.TradingEnabled {
+		return false, nil
+	}
+	events, err := service.store.ListAccountLifecycleEvents(ctx, string(env), account.AccountID)
+	if err != nil {
+		return false, err
+	}
+	local := timeutil.InBusinessLocation(now)
+	date, clock := local.Format("2006-01-02"), local.Format("15:04:05")
+	// Repository order is effective date/time followed by recording order.
+	for i := len(events) - 1; i >= 0; i-- {
+		e := events[i]
+		if e.EffectiveDate > date || (e.EffectiveDate == date && e.EffectiveTime != nil && *e.EffectiveTime > clock) {
+			continue
+		}
+		return e.Action == "trading_paused", nil
+	}
+	return false, nil
+}
+
 func (service *RuntimeObservability) queueRedisProbes(
-	_ context.Context,
+	ctx context.Context,
 	checkpoints map[string]ledger.StreamCheckpoint,
+	snapshot *RuntimeSnapshot,
 ) ([]streamProbeCommands, []heartbeatProbeCommand) {
 	streamCommands := make([]streamProbeCommands, 0, len(service.cfg.Accounts)*4)
 	heartbeatCommands := make([]heartbeatProbeCommand, 0, len(service.cfg.Accounts))
@@ -382,19 +426,25 @@ func (service *RuntimeObservability) queueRedisProbes(
 		if !account.Enabled {
 			continue
 		}
+		paused, err := service.loginCheckPaused(ctx, account, snapshot.GeneratedAt)
+		if err != nil {
+			snapshot.Errors = append(snapshot.Errors, "account lifecycle query failed: "+account.AccountID)
+		}
 		streams := NewStreams(account.StreamPrefix)
 		for _, role := range []string{SuffixReply, SuffixEvent, SuffixHB, SuffixDLQ} {
 			streamKey := streamNameForRole(streams, role)
 			streamCommands = append(streamCommands, streamProbeCommands{
-				account:    account,
-				role:       role,
-				streamKey:  streamKey,
-				checkpoint: checkpoints[streamKey],
+				tradingPaused: paused,
+				account:       account,
+				role:          role,
+				streamKey:     streamKey,
+				checkpoint:    checkpoints[streamKey],
 			})
 		}
 		heartbeatCommands = append(heartbeatCommands, heartbeatProbeCommand{
-			account: account,
-			stream:  streams.HB,
+			tradingPaused: paused,
+			account:       account,
+			stream:        streams.HB,
 		})
 	}
 	return streamCommands, heartbeatCommands
@@ -517,6 +567,9 @@ func (service *RuntimeObservability) streamStatus(monitoringActive bool, command
 	}
 
 	switch {
+	case command.tradingPaused && status.Lag == 0 && status.readOnlyLoginFailure():
+		// Keep the checkpoint intact; a pause is not evidence of recovery.
+		status.Status = "trading_paused"
 	case status.ActiveError != nil:
 		status.Status = "error"
 	case status.Lag < 0:
@@ -536,6 +589,17 @@ func (service *RuntimeObservability) streamStatus(monitoringActive bool, command
 	return status
 }
 
+func (s StreamRuntimeStatus) readOnlyLoginFailure() bool {
+	if s.Role != SuffixReply || s.ActiveError["code"] != "BROKER_NOT_READY" {
+		return false
+	}
+	switch s.ActiveError["action"] {
+	case ActionAccountAsset, ActionAccountPositions, ActionOrderList, ActionFillList, ActionFeeList:
+		return true
+	}
+	return false
+}
+
 func (service *RuntimeObservability) gatewayStatus(
 	now time.Time,
 	monitoringActive bool,
@@ -548,6 +612,12 @@ func (service *RuntimeObservability) gatewayStatus(
 		BrokerID:  command.account.BrokerID,
 		GatewayID: command.account.GatewayID,
 		Status:    "unknown",
+	}
+	if command.tradingPaused {
+		status.Status = "trading_paused"
+		service.applyOrderEntryReadiness(&status, command.account, now)
+		status.OrderEntrySource = "relay_account_config"
+		return status
 	}
 	if command.latest != nil {
 		messages, err := command.latest.Result()
