@@ -11,6 +11,9 @@ import (
 )
 
 func ApplyProbeEnv(cfg config.Config) config.Config {
+	if cfg.AccountProfile() != "" {
+		return cfg
+	}
 	if strings.TrimSpace(cfg.Redis.URL) == "" {
 		cfg.Redis.URL = redisURLFromEnv()
 	}

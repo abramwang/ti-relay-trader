@@ -1,6 +1,18 @@
 # relay 统一交易接口 Schema
 
-更新时间：`2026-12-11`
+更新时间：`2026-12-14`
+
+## 证券分组入口
+
+仅适用于显式启用的[回环证券 API](ARCHITECTURE.md#按账户组发送)，未部署，不改变现行全站 API。沿用原请求及响应结构，以下列出账户的**唯一**指定位置：
+
+| 账户位置 | 支持的操作 |
+| --- | --- |
+| 路径 `/v1/accounts/{account_id}/` | GET `asset`、`positions`、`positions/history`、`fees`、`readiness`；POST `{asset,positions,orders,fills,fees}/refresh`，请求体为空或 `{}` |
+| 单一查询参数 `account_id` | GET `/v1/orders`、`/v1/fills`、`/v1/transfers` 及对应 `/v1/history/...`，`/v1/command-status/{message_id}`、`/v1/order-cancel-attempts`、`/v1/admin/credentials` |
+| JSON 顶层字符串 `account_id` | POST `/v1/orders`、`/v1/orders/batch`、`/v1/orders/{gateway_order_id}/cancel`（仅已授权仿真）；`/v1/admin/credentials/rotate`、`/v1/admin/credentials/disable`（另需本组管理员令牌） |
+
+缺失、重复、跨位置指定账户或试图指定路由返回 400，未纳入证券服务的账户返回 404。账户标识不是交易授权。新入口禁发实盘交易；查询刷新和报撤在本组依赖预检失败时返回 503，不借用其他组。已进入发布的命令沿用原有结果未知处理，不得据超时或查不到回报自动再发。暂不提供全账户列表、SSE、任务、绩效和期货端点。
 
 ## 账户启停历史（源码增量，待部署）
 

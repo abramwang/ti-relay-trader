@@ -36,10 +36,12 @@ type AccountBinding struct {
 }
 
 type RouteProfile struct {
-	Environment Environment    `yaml:"environment"`
-	AssetClass  AssetClass     `yaml:"asset_class"`
-	URL         string         `yaml:"url" json:"-"`
-	Database    DatabaseConfig `yaml:"database" json:"-"`
+	Environment             Environment    `yaml:"environment"`
+	AssetClass              AssetClass     `yaml:"asset_class"`
+	URL                     string         `yaml:"url" json:"-"`
+	Database                DatabaseConfig `yaml:"database" json:"-"`
+	WorkerHealthAddr        string         `yaml:"worker_health_addr" json:"-"`
+	CredentialAdminTokenEnv string         `yaml:"credential_admin_token_env" json:"-"`
 }
 
 // Keep the mixed catalog separate from Config: single-connection services must
@@ -61,6 +63,7 @@ func (env Environment) ProtocolEnv() (string, error) {
 }
 
 var routeToken = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$`)
+var profileAdminEnv = regexp.MustCompile(`^RELAY_[A-Z0-9_]+_CREDENTIAL_ADMIN_TOKEN$`)
 
 func DecodeAccountRoutes(r io.Reader) (*AccountRoutes, error) {
 	var doc struct {
@@ -123,9 +126,23 @@ func DecodeAccountRoutes(r io.Reader) (*AccountRoutes, error) {
 func validateRouteProfiles(profiles map[string]RouteProfile) error {
 	endpoints := make(map[string]Environment)
 	databases := make(map[string]bool)
+	tokens := make(map[string]bool)
+	workers := make(map[string]bool)
 	for name, p := range profiles {
 		if !routeToken.MatchString(name) || !p.Environment.Valid() || (p.AssetClass != AssetSecurities && p.AssetClass != AssetFutures) {
 			return errors.New("invalid redis_profiles key, environment or asset_class")
+		}
+		if addr := p.WorkerHealthAddr; addr != "" {
+			if p.AssetClass != AssetSecurities || !validProfileAddress(addr) || workers[addr] {
+				return fmt.Errorf("redis_profiles.%s: require a distinct securities worker loopback address", name)
+			}
+			workers[addr] = true
+		}
+		if key := p.CredentialAdminTokenEnv; key != "" {
+			if p.AssetClass != AssetSecurities || !profileAdminEnv.MatchString(key) || tokens[key] {
+				return fmt.Errorf("redis_profiles.%s: require a distinct RELAY_<GROUP>_CREDENTIAL_ADMIN_TOKEN variable", name)
+			}
+			tokens[key] = true
 		}
 		// Compare the Redis instance, not the URL (password, TLS and DB number
 		// cannot isolate two environments on the same instance).
@@ -205,14 +222,46 @@ func (cfg Config) AccountProfile() string { return cfg.accountProfile }
 // SecuritiesWorkerConfig projects exactly one connection and its accounts.
 // Disabled accounts remain in the receiver to collect late broker outputs.
 func (routes *AccountRoutes) SecuritiesWorkerConfig(name, healthAddr string) (Config, error) {
+	return routes.securitiesConfig(name, healthAddr, ModeWorker)
+}
+
+func validProfileAddress(addr string) bool {
+	host, port, err := net.SplitHostPort(addr)
+	n, portErr := strconv.ParseUint(port, 10, 16)
+	return err == nil && isLoopbackHost(host) && portErr == nil && n != 0
+}
+
+// SecuritiesAPIConfigs never projects futures accounts or accepts an implicit
+// default worker. Each group gets its own pool, publisher and health target.
+func (routes *AccountRoutes) SecuritiesAPIConfigs() ([]Config, error) {
+	var configs []Config
+	seen := make(map[string]bool)
+	for _, id := range routes.AccountIDs() {
+		a := routes.accounts[id]
+		if a.AssetClass != AssetSecurities || seen[a.RedisProfile] {
+			continue
+		}
+		seen[a.RedisProfile] = true
+		p := routes.profiles[a.RedisProfile]
+		cfg, err := routes.securitiesConfig(a.RedisProfile, p.WorkerHealthAddr, ModeAPI)
+		if err != nil {
+			return nil, err
+		}
+		configs = append(configs, cfg)
+	}
+	if len(configs) == 0 {
+		return nil, errors.New("no securities accounts in routing catalog")
+	}
+	return configs, nil
+}
+
+func (routes *AccountRoutes) securitiesConfig(name, healthAddr string, mode Mode) (Config, error) {
 	p, ok := routes.profiles[name]
 	if !ok || p.AssetClass != AssetSecurities {
 		return Config{}, errors.New("a known securities profile is required for relay-worker")
 	}
-	host, port, err := net.SplitHostPort(healthAddr)
-	n, portErr := strconv.ParseUint(port, 10, 16)
-	if err != nil || !isLoopbackHost(host) || portErr != nil || n == 0 {
-		return Config{}, errors.New("profile worker requires an explicit loopback health address and port")
+	if !validProfileAddress(healthAddr) || (p.WorkerHealthAddr != "" && healthAddr != p.WorkerHealthAddr) {
+		return Config{}, fmt.Errorf("profile %s requires a matching loopback worker address and port", name)
 	}
 	env, err := p.Environment.ProtocolEnv()
 	if err != nil {
@@ -221,15 +270,24 @@ func (routes *AccountRoutes) SecuritiesWorkerConfig(name, healthAddr string) (Co
 	// Do not inherit a default account, Redis URL, jobs or automatic queries.
 	cfg := Config{
 		accountProfile: name,
-		Service:        ServiceConfig{Mode: ModeWorker, Environment: p.Environment},
+		Service:        ServiceConfig{Mode: mode, Environment: p.Environment},
 		Redis:          RedisConfig{URL: p.URL, Env: env},
 		Database:       p.Database,
 		Worker:         WorkerConfig{HealthAddr: healthAddr, HealthURL: "http://" + healthAddr + "/readyz", EmbeddedLedgerSync: new(bool)},
 		AutoRefresh:    AutoRefreshConfig{Enabled: new(bool)},
 	}
+	if mode == ModeAPI {
+		cfg.Operations.CredentialAdminEnabled = p.CredentialAdminTokenEnv != ""
+		cfg.Operations.CredentialAdminTokenEnv = p.CredentialAdminTokenEnv
+		cfg.Service.SecuritiesCommandRegistration = p.Environment == EnvironmentTest
+	}
 	for _, id := range routes.AccountIDs() {
 		a, _, _ := routes.Resolve(id)
 		if a.RedisProfile == name {
+			// The registered publication journal is currently TEST-only.
+			if mode == ModeAPI && p.Environment == EnvironmentProduction {
+				a.TradingEnabled = false
+			}
 			cfg.Accounts = append(cfg.Accounts, a.AccountRouteConfig)
 		}
 	}

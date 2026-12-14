@@ -2,6 +2,7 @@
 # Every profile owns one ledger. These are synthetic, non-routable examples.
 redis_profiles:
   securities-live:
+    worker_health_addr: "127.0.0.1:19235"
     environment: production
     asset_class: securities
     url: redis://live-redis.invalid:6379/0
@@ -9,6 +10,7 @@ redis_profiles:
       dsn: postgres://live-db.invalid/relay_live
       expected_name: relay_live
   securities-paper:
+    worker_health_addr: "127.0.0.1:19234"
     environment: test
     asset_class: securities
     url: redis://paper-redis.invalid:6379/0

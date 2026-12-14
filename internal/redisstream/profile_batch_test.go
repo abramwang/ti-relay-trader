@@ -19,7 +19,7 @@ func TestProfileMessageRequiresMatchingWireAndPhysicalRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := routes.SecuritiesWorkerConfig("securities-paper", "127.0.0.1:19002")
+	cfg, err := routes.SecuritiesWorkerConfig("securities-paper", "127.0.0.1:19234")
 	if err != nil {
 		t.Fatal(err)
 	}

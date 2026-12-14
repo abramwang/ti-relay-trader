@@ -252,7 +252,7 @@ func New(cfg config.Config, logger *slog.Logger) http.Handler {
 	return NewWithDependencies(cfg, logger, Dependencies{})
 }
 
-func NewWithDependencies(cfg config.Config, logger *slog.Logger, deps Dependencies) http.Handler {
+func newServer(cfg config.Config, logger *slog.Logger, deps Dependencies) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -293,7 +293,11 @@ func NewWithDependencies(cfg config.Config, logger *slog.Logger, deps Dependenci
 	if server.events == nil {
 		server.events = events.NewHub()
 	}
+	return server
+}
 
+func NewWithDependencies(cfg config.Config, logger *slog.Logger, deps Dependencies) http.Handler {
+	server := newServer(cfg, logger, deps)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", server.handleHealthz)
 	mux.HandleFunc("/v1/status", server.handleStatus)
@@ -353,7 +357,7 @@ func NewWithDependencies(cfg config.Config, logger *slog.Logger, deps Dependenci
 	mux.HandleFunc("/v1/transfers", server.handleComponentTransfers)
 	mux.HandleFunc("/", server.handleNotFound)
 
-	return httpx.RequestLogger(logger)(mux)
+	return httpx.RequestLogger(server.logger)(mux)
 }
 
 func (s *Server) handleCommandStatus(w http.ResponseWriter, r *http.Request) {
@@ -374,6 +378,10 @@ func (s *Server) handleCommandStatus(w http.ResponseWriter, r *http.Request) {
 	result, err := store.GetCommandStatus(r.Context(), originMessageID)
 	if err != nil {
 		s.writeOrderError(w, r, err)
+		return
+	}
+	if s.cfg.AccountProfile() != "" && !commandBelongsTo(result, r.URL.Query().Get("account_id")) {
+		httpx.WriteNotFound(w, r)
 		return
 	}
 	httpx.WriteOK(w, r, http.StatusOK, result)

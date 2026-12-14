@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"ti-relay-trader/internal/config"
 )
 
 // Minimal RESP fault peer, not a broker. Drop the XADD response after reading
@@ -70,6 +72,18 @@ func TestCurrentAccountBaselineCommandNoNetworkRetry(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatal("XADD retried", calls.Load())
+	}
+
+	profile, err := OpenProfileCommandPublisher(config.RedisConfig{URL: "redis://" + l.Addr().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = profile.Close() })
+	if _, err = profile.PublishCommand(ctx, "relay:test:v1:huaxin:synthetic:cmd.query", CommandEnvelope{}); err == nil {
+		t.Fatal("lost profile query response reported success")
+	}
+	if calls.Load() != 2 {
+		t.Fatal("expected one additional XADD for the profile query", calls.Load())
 	}
 }
 

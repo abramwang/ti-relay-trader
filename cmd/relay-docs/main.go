@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -22,8 +21,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"ti-relay-trader/internal/api"
 	relayconfig "ti-relay-trader/internal/config"
@@ -72,9 +69,10 @@ var operationsStatusTemplate = template.Must(template.ParseFS(portalAssets, "web
 var portalTemplate = template.Must(template.ParseFS(portalAssets, "web/templates/portal.html"))
 
 var (
-	addr    = flag.String("addr", "0.0.0.0:9092", "HTTP listen address")
-	rootDir = flag.String("root", ".", "project root directory")
-	cfgPath = flag.String("config", os.Getenv(relayconfig.EnvPath), "optional relay config file path")
+	addr              = flag.String("addr", "0.0.0.0:9092", "HTTP listen address")
+	rootDir           = flag.String("root", ".", "project root directory")
+	cfgPath           = flag.String("config", os.Getenv(relayconfig.EnvPath), "optional relay config file path")
+	accountRoutesPath = flag.String("account-routes", "", "dedicated loopback securities API with an account routing catalog")
 
 	publicURL          = "http://relay-trader.quantstage.com"
 	serviceEnvironment = string(relayconfig.EnvironmentTest)
@@ -305,11 +303,26 @@ var (
 func main() {
 	flag.Parse()
 	addrWasSet := false
+	var routesSet, configSet bool
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "addr" {
+		switch f.Name {
+		case "addr":
 			addrWasSet = true
+		case "config":
+			configSet = true
+		case "account-routes":
+			routesSet = true
 		}
 	})
+	if routesSet {
+		if configSet || !addrWasSet || flag.NArg() != 0 {
+			exitError("use -account-routes FILE with an explicit loopback -addr and without -config")
+		}
+		if err := runSecuritiesProfiles(*accountRoutesPath, *addr); err != nil {
+			exitError("securities profiles: %v", err)
+		}
+		return
+	}
 
 	absRoot, err := filepath.Abs(*rootDir)
 	if err != nil {
@@ -454,7 +467,7 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 		return deps, nil, closeTerminal, err
 	}
 
-	db, err := sql.Open("pgx", cfg.Database.DSN)
+	db, err := openAPIDatabase(cfg)
 	if err != nil {
 		return api.Dependencies{}, nil, cleanup, err
 	}
@@ -466,9 +479,13 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		cleanup()
-		return api.Dependencies{}, nil, func() {}, err
+	// Each scoped pool checks its database on connect. An unavailable
+	// database must not prevent unrelated profiles from starting.
+	if cfg.AccountProfile() == "" {
+		if err := db.PingContext(ctx); err != nil {
+			cleanup()
+			return api.Dependencies{}, nil, func() {}, err
+		}
 	}
 
 	var publisher orderflow.CommandPublisher
@@ -476,7 +493,11 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 	if strings.TrimSpace(cfg.Redis.URL) == "" {
 		logger.Warn("relay_api_trade_commands_unavailable", "reason", "redis.url is required")
 	} else {
-		redisPublisher, err = redisstream.OpenRedisCommandPublisher(cfg.Redis)
+		if cfg.AccountProfile() != "" {
+			redisPublisher, err = redisstream.OpenProfileCommandPublisher(cfg.Redis)
+		} else {
+			redisPublisher, err = redisstream.OpenRedisCommandPublisher(cfg.Redis)
+		}
 		if err != nil {
 			cleanup()
 			return api.Dependencies{}, nil, func() {}, err
@@ -544,7 +565,11 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 		if environmentErr == nil {
 			key, keyErr = credentials.LoadKeyMaterial(protocolEnvironment)
 		}
-		credentialAdminToken = strings.TrimSpace(os.Getenv(credentials.AdminTokenEnv))
+		tokenEnv := credentials.AdminTokenEnv
+		if cfg.AccountProfile() != "" {
+			tokenEnv = cfg.Operations.CredentialAdminTokenEnv
+		}
+		credentialAdminToken = strings.TrimSpace(os.Getenv(tokenEnv))
 		switch {
 		case environmentErr != nil:
 			logger.Warn("relay_credential_admin_unavailable", "reason", "unsupported service environment")
@@ -583,11 +608,15 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 		Performance:     perf,
 		ResearchCosts:   &relayperformance.ResearchCostReader{DB: db},
 		CycleReviews:    repo,
-		Operations:      runtimeOperations,
-		CredentialAdmin: credentialAdmin,
 		CredentialToken: credentialAdminToken,
 		Market:          marketClient,
 		DatabasePing:    db.PingContext,
+	}
+	if runtimeOperations != nil {
+		deps.Operations = runtimeOperations
+	}
+	if credentialAdmin != nil {
+		deps.CredentialAdmin = credentialAdmin
 	}
 	if cfg.FuturesTerminal.ManifestFile != "" && cfg.Service.Environment == relayconfig.EnvironmentTest {
 		terminal, _, closeTerminal, openErr := openFuturesTerminal(cfg)
@@ -613,7 +642,7 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 		deps.RedisPing = redisPublisher.Ping
 	}
 	if !cfg.EmbeddedLedgerSyncEnabled() {
-		deps.WorkerPing = worker.HealthCheckURL(cfg.Worker.HealthURL, string(cfg.Service.Environment))
+		deps.WorkerPing = worker.ProfileHealthCheckURL(cfg.Worker.HealthURL, string(cfg.Service.Environment), cfg.AccountProfile())
 	}
 	return deps, repo, cleanup, nil
 }

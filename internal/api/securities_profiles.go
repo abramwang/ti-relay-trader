@@ -1,0 +1,203 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/httpx"
+	"ti-relay-trader/internal/ledger"
+)
+
+// One handler per profile owns its dependencies. Never mutate the active server
+// or dispatch an account-less request into the first available profile.
+type SecuritiesProfile struct {
+	Config       config.Config
+	Dependencies Dependencies
+}
+
+func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (http.Handler, error) {
+	accounts := make(map[string]*Server)
+	seenTokens := make(map[string]bool)
+	for _, p := range profiles {
+		cfg := p.Config
+		if cfg.AccountProfile() == "" || cfg.Service.Mode != config.ModeAPI || cfg.EmbeddedLedgerSyncEnabled() {
+			return nil, errors.New("dedicated securities API profile required")
+		}
+		s := newServer(cfg, logger, p.Dependencies)
+		if s.credentialToken != "" {
+			if seenTokens[s.credentialToken] {
+				return nil, errors.New("credential administration tokens cannot be shared between profiles")
+			}
+			seenTokens[s.credentialToken] = true
+		}
+		for _, a := range cfg.Accounts {
+			if accounts[a.AccountID] != nil {
+				return nil, errors.New("ambiguous account across API profiles")
+			}
+			accounts[a.AccountID] = s
+		}
+	}
+	if len(accounts) == 0 {
+		return nil, errors.New("securities API requires at least one account")
+	}
+
+	mux := http.NewServeMux()
+	bind := func(pattern string, handle func(*Server, http.ResponseWriter, *http.Request)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			id, ok := requestAccountID(w, r)
+			if !ok {
+				httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "one explicit account_id and no routing overrides required", nil)
+				return
+			}
+			s := accounts[id]
+			if s == nil {
+				httpx.WriteNotFound(w, r)
+				return
+			}
+			if r.Method == http.MethodPost && !strings.HasPrefix(r.URL.Path, "/v1/admin/") {
+				a, found := s.cfg.AccountRoute(id)
+				trade := strings.HasPrefix(r.URL.Path, "/v1/orders")
+				if !found || !a.Enabled || (trade && (!a.TradingEnabled || !s.cfg.Service.SecuritiesCommandRegistration || s.cfg.Service.Environment != config.EnvironmentTest)) {
+					httpx.WriteError(w, r, http.StatusForbidden, httpx.CodeForbidden, "command disabled for this account", nil)
+					return
+				}
+				if !s.profileSenderReady(r.Context()) {
+					httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "account services unavailable; command not sent", nil)
+					return
+				}
+			}
+			handle(s, w, r)
+		})
+	}
+	// Expose only operations with explicit account identity. In particular,
+	// no implicit job, aggregate, SSE, performance or futures fallback.
+	for _, path := range []string{"asset", "positions", "positions/history", "fees", "readiness"} {
+		bind("GET /v1/accounts/{account}/"+path, (*Server).handleAccountPath)
+	}
+	for _, path := range []string{"asset", "positions", "orders", "fills", "fees"} {
+		bind("POST /v1/accounts/{account}/"+path+"/refresh", (*Server).handleAccountPath)
+	}
+	bind("GET /v1/orders", (*Server).handleOrders)
+	bind("GET /v1/fills", (*Server).handleFills)
+	bind("GET /v1/transfers", (*Server).handleComponentTransfers)
+	bind("GET /v1/history/orders", (*Server).handleHistoryOrders)
+	bind("GET /v1/history/fills", (*Server).handleHistoryFills)
+	bind("GET /v1/history/transfers", (*Server).handleHistoryComponentTransfers)
+	bind("GET /v1/command-status/{message}", (*Server).handleCommandStatus)
+	bind("GET /v1/order-cancel-attempts", (*Server).handleOrderCancelAttempts)
+	bind("POST /v1/orders", (*Server).handleOrders)
+	bind("POST /v1/orders/batch", (*Server).handleOrderPath)
+	bind("POST /v1/orders/{order}/cancel", (*Server).handleOrderPath)
+	bind("GET /v1/admin/credentials", (*Server).handleCredentialAdmin)
+	bind("POST /v1/admin/credentials/rotate", (*Server).handleCredentialRotate)
+	bind("POST /v1/admin/credentials/disable", (*Server).handleCredentialDisable)
+	mux.HandleFunc("/", httpx.WriteNotFound)
+	return httpx.RequestLogger(logger)(mux), nil
+}
+
+func (s *Server) profileSenderReady(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	for _, check := range []HealthCheckFunc{s.health.Worker, s.health.Database, s.health.Redis} {
+		if check == nil || check(ctx) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func routingOverride(key string) bool {
+	switch strings.ToLower(key) {
+	case "environment", "env", "broker_id", "gateway_id", "redis_profile", "profile", "asset_class", "stream_prefix":
+		return true
+	}
+	return false
+}
+
+func requestAccountID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return "", false
+	}
+	for key := range q {
+		if routingOverride(key) || (strings.EqualFold(key, "account_id") && (key != "account_id" || len(q[key]) != 1)) {
+			return "", false
+		}
+	}
+	if id := r.PathValue("account"); id != "" {
+		if q.Has("account_id") || strings.ContainsAny(id, "/%") {
+			return "", false
+		}
+		// Refresh takes trade_date from the query only. An empty JSON object
+		// is accepted for existing clients but cannot override the path.
+		if r.Method == http.MethodPost {
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
+			if err != nil {
+				return "", false
+			}
+			if len(bytes.TrimSpace(body)) != 0 {
+				var empty map[string]json.RawMessage
+				if json.Unmarshal(body, &empty) != nil || empty == nil || len(empty) != 0 {
+					return "", false
+				}
+			}
+		}
+		return id, true
+	}
+	if r.Method != http.MethodPost {
+		id := q.Get("account_id")
+		return id, id != "" && strings.TrimSpace(id) == id
+	}
+	if q.Has("account_id") {
+		return "", false
+	}
+	limit := int64(1 << 20)
+	if strings.HasPrefix(r.URL.Path, "/v1/admin/") {
+		limit = 16 << 10
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil || ledger.ValidateCurrentBaselineSourceJSON(body) != nil {
+		return "", false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return "", false
+	}
+	for key := range fields {
+		if routingOverride(key) || (strings.EqualFold(key, "account_id") && key != "account_id") {
+			return "", false
+		}
+	}
+	var id string
+	if json.Unmarshal(fields["account_id"], &id) != nil || id == "" || strings.TrimSpace(id) != id {
+		return "", false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return id, true
+}
+
+func commandBelongsTo(result ledger.CommandStatus, id string) bool {
+	if id == "" || (result.AccountID != "" && result.AccountID != id) {
+		return false
+	}
+	for _, reply := range result.Replies {
+		if reply.AccountID != id {
+			return false
+		}
+	}
+	for _, attempt := range result.CancelAttempts {
+		if attempt.AccountID != id {
+			return false
+		}
+	}
+	return true
+}

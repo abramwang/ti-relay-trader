@@ -106,7 +106,9 @@ func HealthCheckURL(rawURL string, expectedEnvironment ...string) func(context.C
 
 func ProfileHealthCheckURL(rawURL, environment, profile string) func(context.Context) error {
 	transport := &http.Transport{Proxy: nil}
-	client := &http.Client{Transport: transport}
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	return func(ctx context.Context) error {
 		parsed, err := url.Parse(rawURL)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {

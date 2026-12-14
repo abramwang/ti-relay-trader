@@ -233,7 +233,7 @@ LD_LIBRARY_PATH=/home/ti-relay-trader/.runtime/redis-isolated-tools/extracted/us
 
 ## 证券账户组隔离
 
-普通回归：`go test ./cmd/relay-worker ./internal/worker ./internal/redisstream ./internal/config`。完整隔离演练需指定本地服务程序，不接收共享 Redis URL：
+普通回归：`go test ./cmd/relay-docs ./cmd/relay-worker ./internal/api ./internal/worker ./internal/redisstream ./internal/config`。完整隔离演练需指定本地服务程序，不接收共享 Redis URL：
 
 ```bash
 RELAY_TEST_PG_BIN=/absolute/path/to/postgresql/bin \
@@ -242,7 +242,7 @@ RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated$' \
   bash scripts/test-position-baseline-postgres.sh
 ```
 
-核对该用例确实 PASS 而非 SKIP。脚本创建临时 Unix socket PostgreSQL，测试在其中创建两库及迁移，启动两个带随机口令的临时回环 Redis；只用合成账户，同一网关号、请求号和 Stream ID 分别验证查询选路、资产回报及独立位点。终止临时仿真实例，验证另一侧继续收件；注入位点写入失败，验证回滚、重启续读与跨组错投停止。不是柜台联调或生产接管演练。
+核对该用例确实 PASS 而非 SKIP。脚本创建临时 Unix socket PostgreSQL，测试在其中创建两库及迁移，启动两个带随机口令的临时回环 Redis。[演练](../cmd/relay-docs/profile_integration_test.go)由同一 HTTP 入口处理两个合成账户，用相同网关号、请求号及 Stream ID 验证查询选路、资产回报及独立位点。覆盖分组凭据与审计、错令牌与缺密钥、仿真报单重放和冲突、禁发实盘交易。终止临时仿真实例，验证该组停止发布但仍能读归档，另一组继续收发；注入位点写入失败，验证回滚、重启续读与跨组错投停止。不是柜台联调或生产接管演练。
 
 ## 证券发送前登记
 

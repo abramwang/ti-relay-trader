@@ -78,6 +78,51 @@ func TestAccountRoutesResolveAndIsolate(t *testing.T) {
 	}
 }
 
+func TestSecuritiesAPIConfigs(t *testing.T) {
+	routes, err := DecodeAccountRoutes(strings.NewReader(routingPlan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := routes.SecuritiesAPIConfigs(); err == nil {
+		t.Fatal("API must not infer worker addresses")
+	}
+	plan := strings.Replace(routingPlan, "  live:", "  live:\n    worker_health_addr: 127.0.0.1:19235\n    credential_admin_token_env: RELAY_LIVE_CREDENTIAL_ADMIN_TOKEN", 1)
+	plan = strings.Replace(plan, "  paper:", "  paper:\n    worker_health_addr: 127.0.0.1:19234", 1)
+	plan = strings.ReplaceAll(plan, "    enabled: true", "    enabled: true\n    trading_enabled: true")
+	routes, err = DecodeAccountRoutes(strings.NewReader(plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgs, err := routes.SecuritiesAPIConfigs()
+	if err != nil || len(cfgs) != 2 {
+		t.Fatalf("API projection: %v", err)
+	}
+	live, paper := cfgs[0], cfgs[1]
+	if live.AccountProfile() != "live" || live.Service.Mode != ModeAPI || live.EmbeddedLedgerSyncEnabled() ||
+		len(live.Accounts) != 1 || live.Accounts[0].TradingEnabled || live.Service.SecuritiesCommandRegistration ||
+		!live.Operations.CredentialAdminEnabled || live.Operations.CredentialAdminTokenEnv != "RELAY_LIVE_CREDENTIAL_ADMIN_TOKEN" {
+		t.Fatal("unexpected live capabilities")
+	}
+	if paper.AccountProfile() != "paper" || len(paper.Accounts) != 1 || !paper.Accounts[0].TradingEnabled ||
+		!paper.Service.SecuritiesCommandRegistration || paper.Operations.CredentialAdminEnabled ||
+		paper.Worker.HealthURL != "http://127.0.0.1:19234/readyz" {
+		t.Fatal("unexpected paper capabilities")
+	}
+	if _, err := routes.SecuritiesWorkerConfig("live", paper.Worker.HealthAddr); err == nil {
+		t.Fatal("worker bound to another group's health endpoint")
+	}
+	for _, bad := range []string{
+		strings.Replace(plan, "19235", "19234", 1),
+		strings.Replace(plan, "127.0.0.1", "0.0.0.0", 1),
+		strings.Replace(plan, "RELAY_LIVE_", "RELAY_", 1),
+		strings.Replace(plan, "  paper:", "  paper:\n    credential_admin_token_env: RELAY_LIVE_CREDENTIAL_ADMIN_TOKEN", 1),
+	} {
+		if _, err := DecodeAccountRoutes(strings.NewReader(bad)); err == nil {
+			t.Fatal("accepted ambiguous worker or token binding")
+		}
+	}
+}
+
 func TestAccountRoutesDisabledBindingKeepsIdentityOnly(t *testing.T) {
 	plan := strings.Replace(routingPlan, "enabled: true\n    performance_enabled: true", "enabled: false", 1)
 	routes, err := DecodeAccountRoutes(strings.NewReader(plan))

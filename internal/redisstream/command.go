@@ -73,12 +73,24 @@ func (publisher *RedisCommandPublisher) PublishCommandBodyOnce(ctx context.Conte
 }
 
 func OpenRedisCommandPublisher(cfg config.RedisConfig) (*RedisCommandPublisher, error) {
+	return openRedisCommandPublisher(cfg, false)
+}
+
+// Profile queries, like registered trades, must not retry an ambiguous XADD.
+func OpenProfileCommandPublisher(cfg config.RedisConfig) (*RedisCommandPublisher, error) {
+	return openRedisCommandPublisher(cfg, true)
+}
+
+func openRedisCommandPublisher(cfg config.RedisConfig, singleAttempt bool) (*RedisCommandPublisher, error) {
 	if strings.TrimSpace(cfg.URL) == "" {
 		return nil, fmt.Errorf("redis.url is required")
 	}
 	options, err := redis.ParseURL(cfg.URL)
 	if err != nil {
 		return nil, err
+	}
+	if singleAttempt {
+		options.MaxRetries = -1
 	}
 	return NewRedisCommandPublisher(redis.NewClient(options)), nil
 }
