@@ -326,6 +326,7 @@ func (routes *AccountRoutes) securitiesConfig(name, healthAddr string, mode Mode
 		a, _, _ := routes.Resolve(id)
 		if a.RedisProfile == name {
 			a.AccountRouteConfig.NativeAccountID = a.BrokerAccountID
+			a.AccountRouteConfig.ProfilePerformanceEnabled = &a.PerformanceEnabled
 			// The staged production journal does not authorize profile trading.
 			if mode == ModeAPI && p.Environment == EnvironmentProduction {
 				a.TradingEnabled = false

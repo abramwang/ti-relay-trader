@@ -192,7 +192,7 @@ redis_profiles:
   live: {source_id: fixture-live, environment: production, asset_class: securities, url: %q, database: {dsn: %q, expected_name: scope_live}, worker_health_addr: %q, credential_admin_token_env: RELAY_LIVE_CREDENTIAL_ADMIN_TOKEN}
   paper: {source_id: fixture-paper, environment: test, asset_class: securities, url: %q, database: {dsn: %q, expected_name: scope_paper_test}, worker_health_addr: %q, credential_admin_token_env: RELAY_PAPER_CREDENTIAL_ADMIN_TOKEN}
 accounts:
-  - {account_id: "900001", broker_account_id: "070001A", environment: production, asset_class: securities, broker_id: huaxin, gateway_id: shared, redis_profile: live, enabled: true, trading_enabled: true}
+  - {account_id: "900001", broker_account_id: "070001A", environment: production, asset_class: securities, broker_id: huaxin, gateway_id: shared, redis_profile: live, enabled: true, trading_enabled: true, performance_enabled: true}
   - {account_id: "900003", environment: production, asset_class: securities, broker_id: huaxin, gateway_id: shared, redis_profile: live, enabled: false}
   - {account_id: "900002", environment: test, asset_class: securities, broker_id: huaxin, gateway_id: shared, redis_profile: paper, enabled: true, trading_enabled: true}
 `, liveURL, liveDSN, liveAddr, paperURL, paperDSN, paperAddr)
@@ -224,6 +224,35 @@ accounts:
 	}
 	t.Cleanup(cleanup)
 	call := profileRequest(t, handler)
+	t.Run("account discovery is production-only unless requested", func(t *testing.T) {
+		for _, row := range []struct {
+			db        *sql.DB
+			id, alias string
+		}{
+			{liveDB, "900001", "live-alias"},
+			{paperDB, "900002", "paper-alias"},
+		} {
+			if err := ledger.NewRepository(row.db).UpsertAccountAlias(ctx, row.id, "huaxin", row.alias); err != nil {
+				t.Fatal(err)
+			}
+		}
+		defaults := call("GET", "/v1/accounts", "", "", 200)
+		if !strings.Contains(defaults, "live-alias") || !strings.Contains(defaults, "900003") ||
+			!strings.Contains(defaults, `"performance_enabled":true`) || strings.Contains(defaults, "900002") ||
+			strings.Contains(defaults, "070001A") || strings.Contains(defaults, `"trading_enabled":true`) {
+			t.Fatal("unexpected unfiltered accounts", defaults)
+		}
+		paperOnly := call("GET", "/v1/accounts?environment=test", "", "", 200)
+		if !strings.Contains(paperOnly, "paper-alias") || strings.Contains(paperOnly, "900001") ||
+			!strings.Contains(paperOnly, `"performance_enabled":false`) {
+			t.Fatal("unexpected paper accounts", paperOnly)
+		}
+		all := call("GET", "/v1/accounts?environment=all", "", "", 200)
+		if !strings.Contains(all, "live-alias") || !strings.Contains(all, "paper-alias") {
+			t.Fatal("missing explicit selection", all)
+		}
+		call("GET", "/v1/accounts/900001/asset?environment=test", "", "", 400)
+	})
 	call("GET", "/v1/accounts/070001A/asset", "", "", 404)
 	t.Run("same Redis with different account mapping", func(t *testing.T) {
 		other, err := config.DecodeAccountRoutes(strings.NewReader(strings.Replace(plan, "070001A", "070001B", 1)))

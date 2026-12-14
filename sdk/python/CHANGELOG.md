@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add optional `environment` and `asset_class` filters to `list_accounts()`
+  and expose `Account.performance_enabled`. Explicit filters require the
+  server's scope echo. Never retry an unverified selection without filters.
+  No-argument discovery retains legacy single-environment support.
+
 The draft current-account readers below remain capability-gated and unavailable
 on the server, including when installing the newer local SDK source.
 

@@ -14,7 +14,11 @@
 | 单一查询参数 `account_id` | GET `/v1/orders`、`/v1/fills`、`/v1/transfers` 及对应 `/v1/history/...`，`/v1/command-status/{message_id}`、`/v1/order-cancel-attempts`、`/v1/admin/credentials` |
 | JSON 顶层字符串 `account_id` | POST `/v1/orders`、`/v1/orders/batch`、`/v1/orders/{gateway_order_id}/cancel`（仅已授权仿真）；`/v1/admin/credentials/rotate`、`/v1/admin/credentials/disable`（另需本组管理员令牌） |
 
-缺失、重复、跨位置指定账户或试图指定路由返回 400，未纳入证券服务的账户返回 404。账户标识不是交易授权。新入口禁发实盘交易；查询刷新和报撤在本组依赖预检失败时返回 503，不借用其他组。已进入发布的命令沿用原有结果未知处理，不得据超时或查不到回报自动再发。暂不提供全账户列表、SSE、任务、绩效和期货端点。
+缺失、重复、跨位置指定账户或试图指定路由返回 400，未纳入证券服务的账户返回 404。账户标识不是交易授权。新入口禁发实盘交易；查询刷新和报撤在本组依赖预检失败时返回 503，不借用其他组。已进入发布的命令沿用原有结果未知处理，不得据超时或查不到回报自动再发。暂不提供 SSE、任务、绩效和期货端点。
+
+**账户目录是唯一例外。** `GET /v1/accounts` 支持各一个 `environment=production|test|all` 和 `asset_class=securities`。缺省环境在分组入口为 production，只有仿真组时返回空数组；旧单环境入口仍取本服务环境。分组入口的 production 视图排除标记为模拟的实盘组账户，显式 all 才能同时查看所有证券账户。test 以服务端环境为准，不依赖 `simulated`。保留停用户的身份，不包含独立期货清单。参数重复、未知、为空或使用物理路由名返回 400。不能将目录参数传给上表的命令或单户接口。
+
+返回 `data.accounts`、`data.source` 及 `data.scope={environment,asset_class,profiled}`。分组入口逐户返回布尔 `performance_enabled`，只表示是否参与绩效任务；旧单环境入口不输出该开关。别名从对应账本读取，读取失败用本组配置。目录不提供连接信息、原生资金号或实际登录证明。
 
 ## 账户启停历史（源码增量，待部署）
 
@@ -559,7 +563,7 @@ SDK 0.1.41 可从 `CommandStatus.raw["cancel_attempts"]` 读取，不需要升�
 | `GET` | `/healthz` | - | `StatusView` | 已有骨架 |
 | `GET` | `/v1/status` | - | `StatusView` | 已实现，包含依赖健康、账户摘要、交易阶段、Meridian 交易日状态和最近日流程任务状态 |
 | `GET` | `/v1/schema` | - | `CatalogDocument` | 已有骨架 |
-| `GET` | `/v1/accounts` | - | `[]Account` | 已实现，配置账户列表并合并 PostgreSQL 账户别名 |
+| `GET` | `/v1/accounts` | 可选 `environment`、`asset_class` | `[]Account` | [证券账户目录](#证券分组入口)，按组读取 PostgreSQL 别名；筛选为未部署增量 |
 | `GET` | `/v1/accounts/{account_id}/readiness` | `force` query | `AccountReadiness` | 已实现，账户级 OC 心跳、柜台会话和下单准入状态 |
 | `GET` | `/v1/account-routes` | - | `[]AccountRoute` | 已实现，展示账户路由、查询/交易权限、环境和 Redis stream key |
 | `PATCH` | `/v1/accounts/{account_id}/alias` | `{alias}` | `Account` | 已实现，写入 PostgreSQL `accounts.account_name` |

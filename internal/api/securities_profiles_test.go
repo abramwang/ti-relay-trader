@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -98,5 +100,87 @@ func TestScopedCommandStatusAttribution(t *testing.T) {
 	status.Replies = append(status.Replies, ledger.CommandReplyStatus{AccountID: "other"})
 	if commandBelongsTo(status, "one") {
 		t.Fatal("foreign reply exposed")
+	}
+}
+
+func TestSecuritiesAccountDiscovery(t *testing.T) {
+	f, err := os.Open("../../config/account-routes.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	routes, err := config.DecodeAccountRoutes(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgs, err := routes.SecuritiesAPIConfigs()
+	if err != nil || len(cfgs) != 2 {
+		t.Fatal("expected live and paper groups", err)
+	}
+	aliases := map[string]*fakeAccountAliasStore{}
+	var live, paper SecuritiesProfile
+	for _, cfg := range cfgs {
+		id := cfg.Accounts[0].AccountID
+		aliases[id] = &fakeAccountAliasStore{aliases: map[string]string{id: "alias-" + id}}
+		p := SecuritiesProfile{Config: cfg, Dependencies: Dependencies{Accounts: aliases[id]}}
+		if cfg.Service.Environment == config.EnvironmentTest {
+			paper = p
+		} else {
+			live = p
+		}
+	}
+	logger := slog.New(slog.DiscardHandler)
+	handler := func(p ...SecuritiesProfile) http.Handler {
+		h, err := NewSecuritiesHandler(p, logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	both := handler(paper, live)
+	check := func(h http.Handler, suffix, env string, ids ...string) {
+		t.Helper()
+		out := httptest.NewRecorder()
+		h.ServeHTTP(out, httptest.NewRequest("GET", "/v1/accounts"+suffix, nil))
+		var result struct {
+			Data struct {
+				Accounts []AccountView
+				Scope    struct {
+					Environment string
+					Profiled    bool
+				}
+			}
+		}
+		if out.Code != 200 || json.Unmarshal(out.Body.Bytes(), &result) != nil || !result.Data.Scope.Profiled ||
+			result.Data.Scope.Environment != env || result.Data.Accounts == nil || len(result.Data.Accounts) != len(ids) {
+			t.Fatal("account list", out.Body.String())
+		}
+		for i, row := range result.Data.Accounts {
+			if row.AccountID != ids[i] || row.Alias != "alias-"+ids[i] || row.AssetClass != config.AssetSecurities ||
+				row.PerformanceEnabled == nil || *row.PerformanceEnabled != (ids[i] == "live-001") ||
+				(row.Environment == "production") != (ids[i] == "live-001") {
+				t.Fatalf("incorrect account scope: %+v", row)
+			}
+		}
+		for _, private := range []string{"live-001-funds", "redis_profile", "stream_prefix", "redis://", "postgres://"} {
+			if strings.Contains(out.Body.String(), private) {
+				t.Fatal("account list exposed physical details")
+			}
+		}
+	}
+	check(both, "", "production", "live-001")
+	check(handler(paper), "", "production")
+	if len(aliases["paper-001"].aliasIDs) != 0 {
+		t.Fatal("unfiltered list touched the paper database")
+	}
+	check(both, "?environment=test&asset_class=securities", "test", "paper-001")
+	check(both, "?environment=all", "all", "live-001", "paper-001")
+	check(handler(live), "?environment=test", "test")
+	for _, filter := range []string{"environment=", "environment=prod", "environment=test&environment=production", "asset_class=futures", "env=test", "account_id=paper-001", "redis_profile=paper"} {
+		out := httptest.NewRecorder()
+		both.ServeHTTP(out, httptest.NewRequest("GET", "/v1/accounts?"+filter, nil))
+		if out.Code != 400 {
+			t.Errorf("accepted %s: %d", filter, out.Code)
+		}
 	}
 }

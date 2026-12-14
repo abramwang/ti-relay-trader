@@ -46,7 +46,7 @@ class AccountSelectionTest(unittest.TestCase):
         ]
 
         self.assertEqual(
-            select_accounts(accounts, ("acct-enabled", "acct-disabled")),
+            select_accounts(accounts, ("acct-enabled", "acct-disabled"), legacy_environment="production"),
             ["acct-enabled"],
         )
 
@@ -55,7 +55,7 @@ class FakeClient:
     def __init__(self) -> None:
         self.refresh_calls: list[tuple[str, str]] = []
         self.settlement_calls: list[dict[str, object]] = []
-        self.status_value: dict[str, object] = {"status": "ok", "timezone": "Asia/Shanghai"}
+        self.status_value: dict[str, object] = {"status": "ok", "environment": "production", "timezone": "Asia/Shanghai"}
         self.status_values: list[dict[str, object]] = []
         self.status_calls = 0
         self.accounts = [
@@ -331,6 +331,61 @@ def trading_day(is_trading_day: bool = True) -> TradingDayInfo:
 
 
 class TradingDayJobTest(unittest.TestCase):
+    def test_mixed_list_separates_refresh_snapshot_and_performance(self) -> None:
+        client = FakeClient()
+        live = dict(enabled=True, environment="production", asset_class="securities", trading_enabled=False)
+        client.accounts = [
+            SimpleNamespace(account_id="live", **live, performance_enabled=True),
+            SimpleNamespace(account_id="capture", **live, performance_enabled=False),
+            SimpleNamespace(account_id="disabled", **dict(live, enabled=False), performance_enabled=True),
+            SimpleNamespace(account_id="paper", **dict(live, environment="test"), simulated=False),
+            SimpleNamespace(account_id="simulated", **live, simulated=True),
+            SimpleNamespace(account_id="derivative", **dict(live, asset_class="futures")),
+        ]
+        report = run_post_close_capture(
+            JobOptions(job_name="post_close_capture", refresh_wait_seconds=0),
+            client=client, trading_day=trading_day(),
+        )
+        self.assertTrue(report["ok"], report["errors"])
+        self.assertEqual({row[0] for row in client.refresh_calls}, {"live", "capture"})
+        self.assertEqual(client.settlement_calls[0]["account_ids"], ["live", "capture"])
+        daily = run_daily_performance(JobOptions(job_name="performance_daily"), client=client, trading_day=trading_day())
+        self.assertEqual(daily["selected_account_ids"], ["live"])
+        self.assertEqual([a["account_id"] for a in daily["accounts"]], ["live"])
+
+    def test_unverified_selection_stops_before_first_refresh(self) -> None:
+        live = SimpleNamespace(account_id="live", enabled=True, environment="production", asset_class="securities")
+        paper = SimpleNamespace(account_id="paper", enabled=True, environment="test", asset_class="securities")
+        legacy = SimpleNamespace(account_id="old", enabled=True)
+        for accounts, requested in (
+            ([live, paper], ("live", "paper")), ([paper], ()), ([live, legacy], ()),
+            ([live, live], ()), ([legacy], ()), ([live], ("unknown",)),
+        ):
+            with self.subTest(accounts=accounts, requested=requested):
+                client = FakeClient()
+                client.accounts = accounts
+                if accounts == [legacy]:
+                    client.status_value["environment"] = "test"
+                report = run_pre_open_init(
+                    JobOptions(job_name="pre_open_init", account_ids=requested, refresh_wait_seconds=0),
+                    client=client, trading_day=trading_day(),
+                )
+                self.assertFalse(report["ok"])
+                self.assertEqual(client.refresh_calls, [])
+                self.assertEqual(client.settlement_calls, [])
+
+    def test_pre_scope_sdk_uses_preserved_raw_account_identity(self) -> None:
+        paper = SimpleNamespace(account_id="paper", enabled=True, raw={"environment": "test", "asset_class": "securities"})
+        self.assertEqual(select_accounts([paper], (), legacy_environment="production"), [])
+        live = SimpleNamespace(account_id="live", enabled=True, raw={"environment": "production", "asset_class": "securities"})
+        self.assertEqual(select_accounts([live, paper], (), performance=True), [])
+        self.assertEqual(select_accounts([live], (), performance=True), ["live"])
+        live.raw["performance_enabled"] = False
+        self.assertEqual(select_accounts([live], (), performance=True), [])
+        for raw in ({"environment": None}, {"asset_class": ""}, {"performance_enabled": None}):
+            with self.assertRaises(ValueError):
+                select_accounts([SimpleNamespace(account_id="invalid", enabled=True, raw=raw)], (), legacy_environment="production")
+
     def test_post_close_summary_classifies_queued_day_order_as_expired(self) -> None:
         order = SimpleNamespace(
             gateway_order_id="queued-expiry",
@@ -494,6 +549,7 @@ class TradingDayJobTest(unittest.TestCase):
     def test_stream_runtime_attention_does_not_block_daily_job(self) -> None:
         client = FakeClient()
         client.status_value = {
+            "environment": "production",
             "status": "degraded",
             "dependencies": {
                 "database": {"status": "ok"},
@@ -552,7 +608,7 @@ class TradingDayJobTest(unittest.TestCase):
                     "event_stream": {"status": "ok"},
                 },
             },
-            {"status": "ok", "timezone": "Asia/Shanghai"},
+            {"status": "ok", "environment": "production", "timezone": "Asia/Shanghai"},
         ]
 
         report = run_pre_open_init(
@@ -804,6 +860,7 @@ class TradingDayJobTest(unittest.TestCase):
     def test_post_close_capture_ignores_market_degradation(self) -> None:
         client = FakeClient()
         client.status_value = {
+            "environment": "production",
             "status": "degraded",
             "timezone": "Asia/Shanghai",
             "dependencies": {

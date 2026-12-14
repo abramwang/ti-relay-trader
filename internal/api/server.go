@@ -1514,19 +1514,19 @@ func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteOK(w, r, http.StatusOK, trading.Catalog())
 }
 
-// The legacy account list only serves the securities configuration. CTP
-// accounts still come from the separate futures terminal manifest.
+// CTP accounts still come from the separate futures terminal manifest.
 func (s *Server) securitiesAccountView(account config.AccountRouteConfig, alias string) AccountView {
 	return AccountView{
-		AccountID:      account.AccountID,
-		Alias:          alias,
-		BrokerID:       account.BrokerID,
-		GatewayID:      account.GatewayID,
-		Enabled:        account.Enabled,
-		TradingEnabled: account.TradingEnabled,
-		Simulated:      account.Simulated,
-		Environment:    string(s.cfg.Service.Environment),
-		AssetClass:     config.AssetSecurities,
+		AccountID:          account.AccountID,
+		Alias:              alias,
+		BrokerID:           account.BrokerID,
+		GatewayID:          account.GatewayID,
+		Enabled:            account.Enabled,
+		TradingEnabled:     account.TradingEnabled,
+		Simulated:          account.Simulated,
+		Environment:        string(s.cfg.Service.Environment),
+		AssetClass:         config.AssetSecurities,
+		PerformanceEnabled: account.ProfilePerformanceEnabled,
 	}
 }
 
@@ -1536,16 +1536,7 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	aliasOverrides, source := s.accountAliasOverrides(r.Context())
-	accounts := make([]AccountView, 0, len(s.cfg.Accounts))
-	for _, account := range s.cfg.Accounts {
-		accounts = append(accounts, s.securitiesAccountView(account, effectiveAccountAlias(account, aliasOverrides)))
-	}
-
-	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
-		"source":   source,
-		"accounts": accounts,
-	})
+	writeSecuritiesAccounts(w, r, []*Server{s}, s.cfg.Service.Environment)
 }
 
 func (s *Server) handleAccountRoutes(w http.ResponseWriter, r *http.Request) {
@@ -5957,15 +5948,16 @@ type DependencyStatus struct {
 }
 
 type AccountView struct {
-	Environment    string            `json:"environment"`
-	AssetClass     config.AssetClass `json:"asset_class"`
-	AccountID      string            `json:"account_id"`
-	Alias          string            `json:"alias,omitempty"`
-	BrokerID       string            `json:"broker_id"`
-	GatewayID      string            `json:"gateway_id"`
-	Enabled        bool              `json:"enabled"`
-	TradingEnabled bool              `json:"trading_enabled"`
-	Simulated      bool              `json:"simulated"`
+	PerformanceEnabled *bool             `json:"performance_enabled,omitempty"`
+	Environment        string            `json:"environment"`
+	AssetClass         config.AssetClass `json:"asset_class"`
+	AccountID          string            `json:"account_id"`
+	Alias              string            `json:"alias,omitempty"`
+	BrokerID           string            `json:"broker_id"`
+	GatewayID          string            `json:"gateway_id"`
+	Enabled            bool              `json:"enabled"`
+	TradingEnabled     bool              `json:"trading_enabled"`
+	Simulated          bool              `json:"simulated"`
 }
 
 type AccountReadinessView struct {

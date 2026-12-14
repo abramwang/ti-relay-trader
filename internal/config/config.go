@@ -138,6 +138,9 @@ type AccountRouteConfig struct {
 	TradingEnabled     bool                      `yaml:"trading_enabled"`
 	Simulated          bool                      `yaml:"simulated"`
 	OrderEntrySchedule *OrderEntryScheduleConfig `yaml:"order_entry_schedule"`
+
+	// A legacy configuration has no performance flag, unlike explicit false.
+	ProfilePerformanceEnabled *bool `yaml:"-" json:"-"`
 }
 
 type OrderEntryScheduleConfig struct {

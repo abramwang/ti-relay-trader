@@ -127,9 +127,55 @@ class RelayClient:
         self.trust_env = trust_env
         self.opener = opener or (request.build_opener() if trust_env else request.build_opener(request.ProxyHandler({})))
 
-    def list_accounts(self) -> list[Account]:
-        data = self._request("GET", "/v1/accounts")
-        return [Account.from_dict(item) for item in data.get("accounts", [])]
+    def list_accounts(
+        self, *, environment: str | None = None, asset_class: str | None = None
+    ) -> list[Account]:
+        """Discover securities accounts. Profile servers default to production.
+
+        Explicit filters require server confirmation, never a retry without
+        filters. They do not select a route for subsequent commands.
+        """
+        if environment not in (None, "production", "test", "all"):
+            raise ValueError("environment must be production, test or all")
+        if asset_class not in (None, "securities"):
+            raise ValueError("only securities account discovery is supported")
+        data = self._request("GET", "/v1/accounts", query={"environment": environment, "asset_class": asset_class})
+        scope = data.get("scope")
+        rows = data.get("accounts")
+        mismatch = RelayError("unverified account list scope", code="ACCOUNT_SCOPE_MISMATCH")
+        if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
+            raise mismatch
+        if "scope" not in data and environment is None and asset_class is None:
+            # Pre-profile servers have no filter echo or guaranteed scope fields.
+            legacy = [Account.from_dict(row) for row in rows]
+            if (len({a.environment for a in legacy if a.environment}) > 1
+                    or len({a.account_id for a in legacy}) != len(legacy)
+                    or any(a.asset_class not in ("", "securities") or "performance_enabled" in a.raw for a in legacy)):
+                raise mismatch
+            return legacy
+        if not isinstance(scope, Mapping) or not isinstance(scope.get("profiled"), bool):
+            raise mismatch
+        selected = scope.get("environment")
+        allowed = (environment,) if environment else (("production",) if scope["profiled"] else ("production", "test"))
+        if selected not in allowed or scope.get("asset_class") != "securities":
+            raise mismatch
+        seen: set[str] = set()
+        accounts: list[Account] = []
+        for row in rows:
+            account = Account.from_dict(row)
+            if (not account.account_id or account.account_id.strip() != account.account_id
+                    or row.get("account_id") != account.account_id or account.account_id in seen
+                    or account.asset_class != "securities"
+                    or account.environment not in ("production", "test")
+                    or (selected != "all" and account.environment != selected)
+                    or (scope["profiled"] and account.performance_enabled is None)
+                    or (account.performance_enabled and (
+                        account.environment != "production" or account.simulated or not account.enabled))
+                    or (scope["profiled"] and selected == "production" and account.simulated)):
+                raise mismatch
+            seen.add(account.account_id)
+            accounts.append(account)
+        return accounts
 
     def status(self) -> Mapping[str, Any]:
         """Return relay service and dependency health from ``GET /v1/status``."""

@@ -604,14 +604,11 @@ def run_daily_job(
             report["skip_reason"] = "relay status identifies target date as a non-trading day"
             return finish_report(report)
 
-    accounts_value, accounts_report = capture_call("list_accounts", relay_client.list_accounts)
-    report["accounts_query"] = accounts_report
-    if accounts_report.get("error"):
-        report["ok"] = False
-        report["errors"].append(accounts_report["error"])
+    accounts = list_job_accounts(
+        relay_client, options, report, performance=phase == "performance_daily", status=status_value,
+    )
+    if not accounts:
         return finish_report(report)
-
-    accounts = select_accounts(accounts_value or [], options.account_ids)
     account_reports = [
         start_account_flow(
             relay_client,
@@ -1283,18 +1280,99 @@ def resolve_trading_day(options: JobOptions, requested_date: str) -> TradingDayI
     )
 
 
-def select_accounts(accounts: Iterable[Any], requested: tuple[str, ...]) -> list[str]:
+def _account_field(account: Any, name: str, default: Any = None) -> Any:
+    # Older installed SDKs preserve new response fields only in raw.
+    raw = getattr(account, "raw", None)
+    if isinstance(raw, Mapping) and name in raw:
+        return raw[name]
+    return getattr(account, name, default)
+
+
+def _has_account_field(account: Any, name: str) -> bool:
+    raw = getattr(account, "raw", None)
+    # A present but blank/null wire field is not an unlabelled legacy row.
+    return (isinstance(raw, Mapping) and name in raw) or getattr(account, name, None) not in (None, "")
+
+
+def _legacy_accounts(rows: list[Any]) -> bool:
+    return not any(_has_account_field(a, name) for a in rows for name in ("environment", "asset_class"))
+
+
+def select_accounts(
+    accounts: Iterable[Any], requested: tuple[str, ...], *, performance: bool = False,
+    legacy_environment: str = "",
+) -> list[str]:
+    """Daily jobs operate only on enabled, non-simulated production securities."""
+    rows = list(accounts)
+    legacy = _legacy_accounts(rows)
+    has_flags = any(_has_account_field(a, "performance_enabled") for a in rows)
+    if rows and legacy and (has_flags or legacy_environment != "production"):
+        raise ValueError("legacy securities account list requires verified production status")
+    if legacy_environment and legacy_environment != "production":
+        raise ValueError("daily jobs require production service status")
+    # Only old, single-environment securities lists predate explicit opt-in.
+    require_performance_flag = has_flags or (not legacy and any(
+        _account_field(a, "environment") != "production" or _account_field(a, "asset_class") != "securities"
+        for a in rows
+    ))
     requested_set = {item for item in requested if item}
+    seen: set[str] = set()
     selected: list[str] = []
-    for account in accounts:
-        account_id = str(getattr(account, "account_id", "")).strip()
-        if not account_id or not bool(getattr(account, "enabled", True)):
+    for account in rows:
+        account_id = _account_field(account, "account_id")
+        if not isinstance(account_id, str) or not account_id or account_id.strip() != account_id or account_id in seen:
+            raise ValueError("missing or ambiguous account_id")
+        seen.add(account_id)
+        if not legacy:
+            env = _account_field(account, "environment")
+            asset = _account_field(account, "asset_class")
+            if env not in ("production", "test") or asset not in ("securities", "futures"):
+                raise ValueError("incomplete or invalid account scope")
+            if env != "production" or asset != "securities":
+                continue
+        if _account_field(account, "enabled") is not True or _account_field(account, "simulated", False) is not False:
             continue
-        if requested_set:
-            if account_id in requested_set:
-                selected.append(account_id)
+        if performance and require_performance_flag and _account_field(account, "performance_enabled") is not True:
             continue
-        selected.append(account_id)
+        if not requested_set or account_id in requested_set:
+            selected.append(account_id)
+    return selected
+
+
+def list_job_accounts(
+    client: Any, options: JobOptions, report: dict[str, Any], *, performance: bool,
+    status: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Validate the entire selection before the first refresh, snapshot or rebuild."""
+    rows, query = capture_call("list_accounts", client.list_accounts, include_result=False)
+    report["accounts_query"] = query
+    report["account_scope"] = {
+        "environment": "production", "asset_class": "securities", "performance_only": performance,
+    }
+    if query.get("error"):
+        report["ok"] = False
+        report["errors"].append(query["error"])
+        return []
+    rows = list(rows or [])
+    if rows and _legacy_accounts(rows):
+        if status is None:
+            status, proof = capture_call("legacy_account_status", lambda: client.status(), include_result=False)
+            report["legacy_account_status"] = proof
+        report["account_scope"]["legacy_status_required"] = True
+    selected, selection = capture_call(
+        "select_accounts", select_accounts, rows, options.account_ids, performance=performance, include_result=False,
+        legacy_environment=status.get("environment", "") if isinstance(status, Mapping) else "",
+    )
+    error = selection.get("error")
+    if not error and set(options.account_ids).difference(selected):
+        error = "requested accounts outside eligible selection"
+    if not error and not selected:
+        error = "no enabled performance accounts selected" if performance else "no eligible production securities accounts"
+    if error:
+        report["ok"] = False
+        report["errors"].append(error)
+        return []
+    report["selected_account_ids"] = selected
     return selected
 
 

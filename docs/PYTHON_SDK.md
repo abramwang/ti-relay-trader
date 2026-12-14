@@ -18,7 +18,15 @@ SDK 的定位：
 
 源码包位于 `sdk/python/relay_sdk`，版本号 `0.1.44`。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
 
-开发版 `client.list_accounts()` 返回的 `Account` 新增 `environment` 和 `asset_class`。旧服务未提供时均为空字符串，不默认实盘。两项只描述服务器返回的账户身份，不代表下单权限，也不改变客户端的默认选户范围。
+开发版 `client.list_accounts()` 返回的 `Account` 包含 `environment`、`asset_class` 和可选 `performance_enabled`。旧服务未提供时分别为空字符串、空字符串和 None。账户目录不是下单授权，筛选不会更改后续请求的账户。
+
+```python
+accounts = client.list_accounts()  # 分组服务默认实盘；旧单环境服务仍返回自身环境
+paper = client.list_accounts(environment="test", asset_class="securities")
+catalog = client.list_accounts(environment="all")  # 显式列出所有证券账户，含停用户
+```
+
+显式筛选需要支持[目录范围回显](TRADING_API_SCHEMA.md#证券分组入口)的服务。旧服务忽略参数、回传范围不符或存在重复账户时抛出 `RelayError(code="ACCOUNT_SCOPE_MISMATCH")`，不会改用无筛选重试。期货账户仍使用独立入口。
 
 已实现能力：
 
@@ -343,7 +351,7 @@ client = RelayClient(
 | SDK 方法 | HTTP API | 说明 |
 | --- | --- | --- |
 | `status()` | `GET /v1/status` | 查询 relay 服务和依赖健康 |
-| `list_accounts()` | `GET /v1/accounts` | 查询可用账户 |
+| `list_accounts(*, environment=None, asset_class=None)` | `GET /v1/accounts` | 证券账户目录，可按 production、test、all 筛选 |
 | `get_asset(account_id=None)` | `GET /v1/accounts/{account_id}/asset` | 查询资金资产，默认包含本地持仓汇总补全 |
 | `get_asset_raw(account_id=None)` | `GET /v1/accounts/{account_id}/asset?enrich=false` | 读取柜台原始资金账本，不触发持仓、行情或 Meridian 补全 |
 | `get_positions(account_id=None)` | `GET /v1/accounts/{account_id}/positions` | 查询当前持仓，默认补全名称、行情和盈亏 |

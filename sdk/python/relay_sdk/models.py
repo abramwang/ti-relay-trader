@@ -145,6 +145,7 @@ class Account:
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
     environment: str = ""
     asset_class: str = ""
+    performance_enabled: bool | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "Account":
@@ -157,6 +158,7 @@ class Account:
             simulated=_bool(data, "simulated"),
             environment=_text(data, "environment"),
             asset_class=_text(data, "asset_class"),
+            performance_enabled=data.get("performance_enabled") if isinstance(data.get("performance_enabled"), bool) else None,
             raw=dict(data),
         )
 

@@ -19,13 +19,13 @@ from .common import (
     TradingDayInfo,
     capture_call,
     finish_report,
+    list_job_accounts,
     main_for,
     normalize_trade_date,
     now_iso,
     resolve_trading_day,
     result_to_jsonable,
     run_daily_performance,
-    select_accounts,
     today_trade_date,
 )
 
@@ -175,20 +175,8 @@ def run_canonical_performance(
         report["skip_reason"] = "Meridian canonical daily watermark has not reached the target trade date"
         return finish_report(report)
 
-    accounts_value, accounts_report = capture_call(
-        "list_accounts",
-        relay_client.list_accounts,
-        include_result=False,
-    )
-    report["accounts_query"] = accounts_report
-    if accounts_report.get("error"):
-        report["ok"] = False
-        report["errors"].append(accounts_report["error"])
-        return finish_report(report)
-    account_ids = select_accounts(accounts_value or [], options.account_ids)
+    account_ids = list_job_accounts(relay_client, options, report, performance=True)
     if not account_ids:
-        report["ok"] = False
-        report["errors"].append("no enabled performance accounts selected")
         return finish_report(report)
 
     previous_navs: dict[str, Mapping[str, Any]] = {}
@@ -215,7 +203,6 @@ def run_canonical_performance(
         report["errors"].extend(nav_query_errors)
         return finish_report(report)
 
-    report["selected_account_ids"] = account_ids
     report["rebuild_account_ids"] = candidate_accounts
     report["already_canonical_account_ids"] = [
         account_id for account_id in account_ids if account_id not in candidate_accounts

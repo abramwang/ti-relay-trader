@@ -6,6 +6,7 @@ import unittest
 from decimal import Decimal
 from io import BytesIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 from urllib import parse
 
 from relay_sdk import (
@@ -68,6 +69,12 @@ class RelayHandler(BaseHTTPRequestHandler):
             )
             return
         if parsed.path == "/v1/accounts":
+            if query.get("environment") == ["test"]:
+                scope = {"environment": "test", "asset_class": "securities", "profiled": True}
+                paper = {"account_id": "paper", "enabled": True, "environment": "test",
+                         "asset_class": "securities", "performance_enabled": False}
+                self._json({"ok": True, "data": {"scope": scope, "accounts": [paper]}})
+                return
             accounts = [
                 {"account_id": "acct-1", "enabled": True, "environment": "test", "asset_class": "securities"},
                 {"account_id": "legacy", "simulated": False},
@@ -1121,6 +1128,7 @@ class RelayClientTest(unittest.TestCase):
         account, legacy = self.client.list_accounts()
         self.assertEqual((account.account_id, account.environment, account.asset_class), ("acct-1", "test", "securities"))
         self.assertEqual((legacy.environment, legacy.asset_class), ("", ""))
+        self.assertIsNone(legacy.performance_enabled)
         asset = self.client.get_asset()
         self.assertEqual(asset.net_asset, 123.45)
         self.assertEqual(asset.reverse_repo_receivable, 100.0)
@@ -1129,6 +1137,49 @@ class RelayClientTest(unittest.TestCase):
         self.assertEqual(position.total_cost, 954.0)
         self.assertEqual(position.avg_cost_source, "broker_total_position_cost")
         self.assertTrue(position.cost_complete)
+
+    def test_account_discovery_requires_explicit_scope_confirmation(self):
+        paper, = self.client.list_accounts(environment="test", asset_class="securities")
+        self.assertEqual(RelayHandler.requests[-1][2], {"environment": ["test"], "asset_class": ["securities"]})
+        self.assertFalse(paper.simulated)
+        self.assertEqual(paper.environment, "test")
+        self.assertIs(paper.performance_enabled, False)
+        count = len(RelayHandler.requests)
+        with self.assertRaises(RelayError) as err:
+            self.client.list_accounts(environment="production")  # old server ignores filter
+        self.assertEqual(err.exception.code, "ACCOUNT_SCOPE_MISMATCH")
+        self.assertEqual(len(RelayHandler.requests), count + 1)
+        with self.assertRaises(ValueError):
+            self.client.list_accounts(environment="prod")
+        with self.assertRaises(ValueError):
+            self.client.list_accounts(asset_class="futures")
+        self.assertEqual(len(RelayHandler.requests), count + 1)
+
+    def test_account_discovery_rejects_wrong_or_ambiguous_rows(self):
+        scope = {"environment": "all", "asset_class": "securities", "profiled": True}
+        live = {"account_id": "live", "environment": "production", "asset_class": "securities", "performance_enabled": True, "enabled": True}
+        paper = dict(live, account_id="paper", environment="test", performance_enabled=False)
+        data = {"scope": scope, "accounts": [live, paper]}
+        with patch.object(self.client, "_request", return_value=data):
+            accounts = self.client.list_accounts(environment="all")
+            self.assertEqual([a.performance_enabled for a in accounts], [True, False])
+            with self.assertRaises(RelayError):
+                self.client.list_accounts()
+            for rows in ([live, dict(paper, account_id="live")], [dict(live, asset_class="futures")],
+                         [dict(live, performance_enabled="true")], [dict(live, environment="")],
+                         [dict(paper, performance_enabled=True)]):
+                data["accounts"] = rows
+                with self.assertRaises(RelayError):
+                    self.client.list_accounts(environment="all")
+            data["accounts"] = [paper]
+            scope["environment"] = "production"
+            with self.assertRaises(RelayError):
+                self.client.list_accounts()
+        with patch.object(self.client, "_request", return_value={"accounts": [
+            {"account_id": "one", "environment": "production"}, {"account_id": "two", "environment": "test"},
+        ]}):
+            with self.assertRaises(RelayError):
+                self.client.list_accounts()
 
     def test_schema_capability_discovery(self):
         catalog = self.client.require_capabilities(

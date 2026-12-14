@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ type SecuritiesProfile struct {
 
 func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (http.Handler, error) {
 	accounts := make(map[string]*Server)
+	servers := make([]*Server, 0, len(profiles))
 	seenTokens := make(map[string]bool)
 	for _, p := range profiles {
 		cfg := p.Config
@@ -33,6 +35,7 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 			return nil, errors.New("dedicated securities API profile required")
 		}
 		s := newServer(cfg, logger, p.Dependencies)
+		servers = append(servers, s)
 		if s.credentialToken != "" {
 			if seenTokens[s.credentialToken] {
 				return nil, errors.New("credential administration tokens cannot be shared between profiles")
@@ -51,6 +54,11 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	}
 
 	mux := http.NewServeMux()
+	// A client which predates profile routing must never discover a paper
+	// account by default, even if the catalog has no production group.
+	mux.HandleFunc("GET /v1/accounts", func(w http.ResponseWriter, r *http.Request) {
+		writeSecuritiesAccounts(w, r, servers, config.EnvironmentProduction)
+	})
 	bind := func(pattern string, handle func(*Server, http.ResponseWriter, *http.Request)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			id, ok := requestAccountID(w, r)
@@ -102,6 +110,51 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	bind("POST /v1/admin/credentials/disable", (*Server).handleCredentialDisable)
 	mux.HandleFunc("/", httpx.WriteNotFound)
 	return httpx.RequestLogger(logger)(mux), nil
+}
+
+// These are discovery filters only. Account-scoped endpoints still reject
+// routing overrides and use the server-side binding of the logical ID.
+func writeSecuritiesAccounts(w http.ResponseWriter, r *http.Request, servers []*Server, defaultEnv config.Environment) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	env := string(defaultEnv)
+	if q.Has("environment") {
+		env = q.Get("environment")
+	}
+	for key, values := range q {
+		if len(values) != 1 || (key != "environment" && key != "asset_class") {
+			httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid account list filter", nil)
+			return
+		}
+	}
+	if err != nil || (q.Has("environment") && env != "all" && !config.Environment(env).Valid()) ||
+		(q.Has("asset_class") && q.Get("asset_class") != string(config.AssetSecurities)) {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "expected production, test or all and securities", nil)
+		return
+	}
+	accounts := make([]AccountView, 0)
+	source := "config"
+	for _, s := range servers {
+		if env != "all" && env != string(s.cfg.Service.Environment) {
+			continue
+		}
+		aliases, aliasSource := s.accountAliasOverrides(r.Context())
+		if aliasSource != "config" {
+			source = aliasSource
+		}
+		for _, a := range s.cfg.Accounts {
+			if s.cfg.AccountProfile() != "" && env == string(config.EnvironmentProduction) && a.Simulated {
+				continue
+			}
+			accounts = append(accounts, s.securitiesAccountView(a, effectiveAccountAlias(a, aliases)))
+		}
+	}
+	if len(servers) > 1 {
+		sort.Slice(accounts, func(i, j int) bool { return accounts[i].AccountID < accounts[j].AccountID })
+	}
+	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
+		"source": source, "accounts": accounts,
+		"scope": map[string]any{"environment": env, "asset_class": config.AssetSecurities, "profiled": servers[0].cfg.AccountProfile() != ""},
+	})
 }
 
 func (s *Server) profileSenderReady(ctx context.Context) bool {

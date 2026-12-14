@@ -103,6 +103,9 @@ class FakeClient:
     def list_accounts(self):
         return self.accounts
 
+    def status(self):
+        return {"environment": "production", "status": "ok"}
+
     def list_economic_nav(self, *, account_id: str, **_kwargs):
         return list(self.navs[account_id])
 
@@ -112,6 +115,23 @@ class FakeClient:
 
 
 class CanonicalPerformanceJobTest(unittest.TestCase):
+    def test_ineligible_account_cannot_trigger_canonical_rebuild(self) -> None:
+        for env in ("test", "production"):
+            client = FakeClient()
+            client.accounts = [SimpleNamespace(
+                account_id="acct-ready", environment=env, asset_class="securities",
+                enabled=True, performance_enabled=False,
+            )]
+            report = run_canonical_performance(
+                JobOptions(job_name="performance_canonical", target_date="20260826", account_ids=("acct-ready",)),
+                client=client, trading_day=trading_day(),
+                watermark_loader=lambda _base, _timeout: watermark(),
+                relayctl_builder=lambda: self.fail("unexpected rebuild"),
+            )
+            self.assertFalse(report["ok"])
+            self.assertIn("outside eligible selection", report["errors"][0])
+            self.assertNotIn("rebuild_account_ids", report)
+
     def test_watermark_requires_schema_target_and_all_daily_datasets(self) -> None:
         ready = evaluate_canonical_watermark(watermark(), "20260826")
         self.assertTrue(ready["ready"])
