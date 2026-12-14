@@ -4446,6 +4446,10 @@ func (s *Server) authorizeCredentialAdmin(w http.ResponseWriter, r *http.Request
 		httpx.WriteError(w, r, http.StatusForbidden, httpx.CodeForbidden, "credential administrator authorization failed", nil)
 		return false
 	}
+	if s.cfg.AccountProfile() != "" && !s.profileSenderReady(r.Context()) {
+		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "credential store profile not verified", nil)
+		return false
+	}
 	return true
 }
 

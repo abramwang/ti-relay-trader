@@ -79,10 +79,11 @@ type DatabaseConfig struct {
 }
 
 type RedisConfig struct {
-	URL       string `yaml:"url"`
-	Env       string `yaml:"env"`
-	BrokerID  string `yaml:"broker_id"`
-	GatewayID string `yaml:"gateway_id"`
+	ProfileSourceID string `yaml:"-" json:"-"`
+	URL             string `yaml:"url"`
+	Env             string `yaml:"env"`
+	BrokerID        string `yaml:"broker_id"`
+	GatewayID       string `yaml:"gateway_id"`
 }
 
 type MarketConfig struct {
@@ -127,6 +128,7 @@ type AutoRefreshConfig struct {
 }
 
 type AccountRouteConfig struct {
+	NativeAccountID    string                    `yaml:"-" json:"-"`
 	AccountID          string                    `yaml:"account_id"`
 	Alias              string                    `yaml:"alias"`
 	BrokerID           string                    `yaml:"broker_id"`

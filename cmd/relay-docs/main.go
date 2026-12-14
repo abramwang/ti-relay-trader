@@ -490,11 +490,16 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 
 	var publisher orderflow.CommandPublisher
 	var redisPublisher *redisstream.RedisCommandPublisher
+	var profileGuard redisstream.ConnectionGuard
 	if strings.TrimSpace(cfg.Redis.URL) == "" {
 		logger.Warn("relay_api_trade_commands_unavailable", "reason", "redis.url is required")
 	} else {
 		if cfg.AccountProfile() != "" {
-			redisPublisher, err = redisstream.OpenProfileCommandPublisher(cfg.Redis)
+			check := worker.ProfileBindingCheckURL(cfg.Worker.HealthURL, string(cfg.Service.Environment), cfg.AccountProfile())
+			profileGuard, err = redisstream.ProfileGuard(cfg, check)
+			if err == nil {
+				redisPublisher, err = redisstream.OpenProfileCommandPublisher(cfg.Redis, profileGuard)
+			}
 		} else {
 			redisPublisher, err = redisstream.OpenRedisCommandPublisher(cfg.Redis)
 		}
@@ -578,7 +583,7 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 		case len(credentialAdminToken) < 32:
 			logger.Warn("relay_credential_admin_unavailable", "reason", "administrator token must contain at least 32 characters")
 		default:
-			secretStore, storeErr := credentials.OpenRedisSecretStore(cfg.Redis.URL)
+			secretStore, storeErr := credentials.OpenRedisSecretStoreWithGuard(cfg.Redis.URL, profileGuard)
 			if storeErr != nil {
 				logger.Warn("relay_credential_admin_unavailable", "reason", "credential Redis store could not be opened")
 			} else {

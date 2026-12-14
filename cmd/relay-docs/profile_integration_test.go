@@ -27,7 +27,9 @@ import (
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/credentials"
 	"ti-relay-trader/internal/db/migrations"
+	"ti-relay-trader/internal/events"
 	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/worker"
 )
 
@@ -45,7 +47,7 @@ func waitProfile(t *testing.T, what string, condition func() bool) {
 
 // Never accept a Redis URL from the environment. Only use a local subprocess
 // on loopback, with a fresh credential and a verified PID before any writes.
-func profileRedis(t *testing.T, binary string) (string, *redis.Client, *os.Process) {
+func profileRedis(t *testing.T, binary string) (string, *redis.Client, *os.Process, func() *redis.Client) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -55,23 +57,45 @@ func profileRedis(t *testing.T, binary string) (string, *redis.Client, *os.Proce
 	listener.Close()
 	_, port, _ := net.SplitHostPort(addr)
 	token := rand.Text()
-	cmd := exec.Command(binary, "--bind", "127.0.0.1", "--port", port, "--dir", t.TempDir(), "--requirepass", token,
-		"--save", "", "--appendonly", "no", "--daemonize", "no")
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	dir := t.TempDir()
+	start := func() (*redis.Client, *os.Process) {
+		cmd := exec.Command(binary, "--bind", "127.0.0.1", "--port", port, "--dir", dir, "--requirepass", token,
+			"--save", "", "--appendonly", "no", "--daemonize", "no")
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		client := redis.NewClient(&redis.Options{Addr: addr, Password: token, MaxRetries: -1})
+		t.Cleanup(func() {
+			client.Close()
+			cmd.Process.Kill()
+			cmd.Wait()
+		})
+		waitProfile(t, "temporary Redis", func() bool {
+			info, err := client.Info(t.Context(), "server").Result()
+			return err == nil && strings.Contains(info, fmt.Sprintf("process_id:%d\r\n", cmd.Process.Pid))
+		})
+		return client, cmd.Process
 	}
-	client := redis.NewClient(&redis.Options{Addr: addr, Password: token, MaxRetries: -1})
-	t.Cleanup(func() {
-		client.Close()
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
-	waitProfile(t, "temporary Redis", func() bool {
-		info, err := client.Info(t.Context(), "server").Result()
-		return err == nil && strings.Contains(info, fmt.Sprintf("process_id:%d\r\n", cmd.Process.Pid))
-	})
-	return "redis://:" + token + "@" + addr + "/0", client, cmd.Process
+	client, proc := start()
+	return "redis://:" + token + "@" + addr + "/0", client, proc, func() *redis.Client {
+		if err := client.Save(t.Context()).Err(); err != nil {
+			t.Fatal(err)
+		}
+		if err := proc.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		waitProfile(t, "Redis port release", func() bool {
+			l, err := net.Listen("tcp", addr)
+			if err != nil {
+				return false
+			}
+			l.Close()
+			return true
+		})
+		restarted, _ := start()
+		return restarted
+	}
 }
 
 func profilePG(t *testing.T, pg *pgx.ConnConfig, name string) (string, *sql.DB) {
@@ -105,6 +129,8 @@ func startProfile(t *testing.T, cfg config.Config, health *worker.HealthState) <
 		defer close(done)
 		done <- worker.RunWithOptions(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), worker.RunOptions{
 			OnReady: health.MarkReady, OnUnavailable: health.MarkUnavailable,
+			OnProfileProof: health.SetProfileProof,
+			PublishEvents:  true,
 		})
 	}()
 	t.Cleanup(func() {
@@ -137,8 +163,14 @@ func TestProfileWorkerIsolated(t *testing.T) {
 		t.Fatal("isolated local test inputs required")
 	}
 	ctx := t.Context()
-	liveURL, liveRedis, _ := profileRedis(t, binary)
-	paperURL, paperRedis, paperProcess := profileRedis(t, binary)
+	liveURL, liveRedis, _, restartLive := profileRedis(t, binary)
+	paperURL, paperRedis, paperProcess, _ := profileRedis(t, binary)
+	if err := liveRedis.Set(ctx, redisstream.ProfileSourceKey, "prod:fixture-live", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := paperRedis.Set(ctx, redisstream.ProfileSourceKey, "test:fixture-paper", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
 	liveDSN, liveDB := profilePG(t, pg, "scope_live")
 	paperDSN, paperDB := profilePG(t, pg, "scope_paper_test")
 	liveHealth := worker.NewProfileHealthState("production", "live")
@@ -150,10 +182,11 @@ func TestProfileWorkerIsolated(t *testing.T) {
 	liveAddr, paperAddr := liveServer.Listener.Addr().String(), paperServer.Listener.Addr().String()
 	plan := fmt.Sprintf(`
 redis_profiles:
-  live: {environment: production, asset_class: securities, url: %q, database: {dsn: %q, expected_name: scope_live}, worker_health_addr: %q, credential_admin_token_env: RELAY_LIVE_CREDENTIAL_ADMIN_TOKEN}
-  paper: {environment: test, asset_class: securities, url: %q, database: {dsn: %q, expected_name: scope_paper_test}, worker_health_addr: %q, credential_admin_token_env: RELAY_PAPER_CREDENTIAL_ADMIN_TOKEN}
+  live: {source_id: fixture-live, environment: production, asset_class: securities, url: %q, database: {dsn: %q, expected_name: scope_live}, worker_health_addr: %q, credential_admin_token_env: RELAY_LIVE_CREDENTIAL_ADMIN_TOKEN}
+  paper: {source_id: fixture-paper, environment: test, asset_class: securities, url: %q, database: {dsn: %q, expected_name: scope_paper_test}, worker_health_addr: %q, credential_admin_token_env: RELAY_PAPER_CREDENTIAL_ADMIN_TOKEN}
 accounts:
-  - {account_id: "900001", environment: production, asset_class: securities, broker_id: huaxin, gateway_id: shared, redis_profile: live, enabled: true, trading_enabled: true}
+  - {account_id: "900001", broker_account_id: "070001A", environment: production, asset_class: securities, broker_id: huaxin, gateway_id: shared, redis_profile: live, enabled: true, trading_enabled: true}
+  - {account_id: "900003", environment: production, asset_class: securities, broker_id: huaxin, gateway_id: shared, redis_profile: live, enabled: false}
   - {account_id: "900002", environment: test, asset_class: securities, broker_id: huaxin, gateway_id: shared, redis_profile: paper, enabled: true, trading_enabled: true}
 `, liveURL, liveDSN, liveAddr, paperURL, paperDSN, paperAddr)
 	routes, err := config.DecodeAccountRoutes(strings.NewReader(plan))
@@ -184,6 +217,44 @@ accounts:
 	}
 	t.Cleanup(cleanup)
 	call := profileRequest(t, handler)
+	call("GET", "/v1/accounts/070001A/asset", "", "", 404)
+	t.Run("same Redis with different account mapping", func(t *testing.T) {
+		other, err := config.DecodeAccountRoutes(strings.NewReader(strings.Replace(plan, "070001A", "070001B", 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, closeProfiles, err := buildSecuritiesProfiles(other, logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeProfiles()
+		profileRequest(t, h)("POST", "/v1/accounts/900001/asset/refresh", "", "", 503)
+	})
+	t.Run("same marker on another Redis does not match worker", func(t *testing.T) {
+		otherURL, other, _, _ := profileRedis(t, binary)
+		alternate, err := config.DecodeAccountRoutes(strings.NewReader(strings.Replace(plan, liveURL, otherURL, 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, closeProfiles, err := buildSecuritiesProfiles(alternate, logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeProfiles()
+		check := profileRequest(t, h)
+		for _, id := range []string{"", "test:fixture-live", "prod:fixture-live"} {
+			if id != "" {
+				if err := other.Set(t.Context(), redisstream.ProfileSourceKey, id, 0).Err(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check("POST", "/v1/accounts/900001/asset/refresh", "", "", 503)
+			check("GET", "/v1/admin/credentials?account_id=900001", "", liveToken, 503)
+		}
+		if n, err := other.XLen(t.Context(), "relay:prod:v1:huaxin:shared:cmd.query").Result(); err != nil || n != 0 {
+			t.Fatal("misdirected query", n, err)
+		}
+	})
 	call("POST", "/v1/accounts/900001/asset/refresh", "", "", 202)
 	call("POST", "/v1/accounts/900002/asset/refresh", "", "", 202)
 	for _, pair := range []struct {
@@ -216,6 +287,8 @@ accounts:
 	emit := func(client *redis.Client, key, env, account, id string) {
 		t.Helper()
 		body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"reply","message_id":"reply-%s","action":"account.asset.query","result_type":"asset_page","status":"completed","produced_at":"2026-12-14T10:00:00+08:00","routing":{"env":"%s","broker_id":"huaxin","gateway_id":"shared","account_id":"%s"},"payload":{"account":{"account_id":"%s","cash_total":12,"cash_available":10,"net_asset":12}}}`, id, env, account, account)
+		body = strings.Replace(body, `"account":{"account_id":"900001"`, `"account":{"account_id":"070001A"`, 1)
+		body = " " + body + "\n"
 		if err := client.XAdd(ctx, &redis.XAddArgs{Stream: key, ID: id, Values: map[string]any{"body": body}}).Err(); err != nil {
 			t.Fatal(err)
 		}
@@ -232,6 +305,33 @@ accounts:
 	emit(liveRedis, liveKey, "prod", "900001", "1-0")
 	emit(paperRedis, paperKey, "test", "900002", "1-0")
 	waitProfile(t, "independent checkpoints", func() bool { return checkpoint(liveDB, liveKey) == "1-0" && checkpoint(paperDB, paperKey) == "1-0" })
+	var raw string
+	if err := liveDB.QueryRowContext(ctx, "SELECT body_text FROM raw_stream_messages WHERE stream_key=$1 AND stream_id='1-0'", liveKey).Scan(&raw); err != nil || !strings.Contains(raw, `"account":{"account_id":"070001A"`) || !strings.HasPrefix(raw, " ") || !strings.HasSuffix(raw, "\n") {
+		t.Fatal("missing original broker account", err)
+	}
+	proof := func() string {
+		rec := httptest.NewRecorder()
+		liveHealth.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/readyz", nil))
+		var status struct {
+			Proof string `json:"profile_proof"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+			t.Fatal(err)
+		}
+		return status.Proof
+	}
+	before := proof()
+	if len(before) != 64 {
+		t.Fatal("ready worker missing source proof")
+	}
+	liveRedis = restartLive()
+	waitProfile(t, "automatic rebind with retained cursor", func() bool {
+		current := proof()
+		return len(current) == 64 && current != before
+	})
+	if checkpoint(liveDB, liveKey) != "1-0" {
+		t.Fatal("restart moved checkpoint")
+	}
 	if err := paperProcess.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -293,14 +393,64 @@ accounts:
 	if _, err := liveDB.ExecContext(ctx, "ALTER TABLE stream_checkpoints DROP CONSTRAINT fail_third"); err != nil {
 		t.Fatal(err)
 	}
+	// Queue a late reply for the disabled account on the same gateway. Both
+	// rows will be processed by one XREAD after the worker resumes.
+	emit(liveRedis, liveKey, "prod", "900003", "4-0")
+	listener, err := pgx.Connect(ctx, liveDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close(context.Background())
+	if _, err := listener.Exec(ctx, "LISTEN "+events.PostgresChannel); err != nil {
+		t.Fatal(err)
+	}
 	resumed := startProfile(t, live, liveHealth)
-	if countReplies() != 3 || checkpoint(liveDB, liveKey) != "3-0" {
+	if countReplies() != 4 || checkpoint(liveDB, liveKey) != "4-0" {
 		t.Fatal("resume did not commit the missing receipt")
 	}
-	emit(liveRedis, liveKey, "test", "900002", "4-0")
+	for i, id := range []string{"900001", "900003"} {
+		noticeCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+		notice, err := listener.WaitForNotification(noticeCtx)
+		stop()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n struct {
+			Event events.Event `json:"event"`
+		}
+		if err := json.Unmarshal([]byte(notice.Payload), &n); err != nil {
+			t.Fatal(err)
+		}
+		if n.Event.Type != events.TypeAssetChanged || len(n.Event.AccountIDs) != 1 || n.Event.AccountIDs[0] != id || n.Event.LastStreamID != fmt.Sprintf("%d-0", i+3) {
+			t.Fatalf("unexpected shared gateway notification: %+v", n.Event)
+		}
+	}
+	emit(liveRedis, liveKey, "test", "900002", "5-0")
 	expectStop(resumed)
-	if countReplies() != 3 || checkpoint(liveDB, liveKey) != "3-0" {
+	if countReplies() != 4 || checkpoint(liveDB, liveKey) != "4-0" {
 		t.Fatal("wrong-scope batch advanced")
+	}
+	// Keep the same marker and stream ID, replacing only the local fixture
+	// body. The untrusted source must not resume or advance the checkpoint.
+	if err := liveRedis.Del(ctx, liveKey).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := liveRedis.XAdd(ctx, &redis.XAddArgs{Stream: liveKey, ID: "4-0", Values: map[string]any{"body": raw}}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	limited, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	if err := worker.RunWithOptions(limited, live, logger, worker.RunOptions{OnReady: func() { t.Fatal("changed anchor became ready") }}); !errors.Is(err, ledger.ErrLedgerCaptureBinding) {
+		t.Fatalf("unverified anchor: %v", err)
+	}
+	if countReplies() != 4 || checkpoint(liveDB, liveKey) != "4-0" {
+		t.Fatal("changed anchor rewrote history")
+	}
+	if _, err := liveDB.ExecContext(ctx, "DELETE FROM stream_checkpoints WHERE stream_key=$1", liveKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.RunWithOptions(limited, live, logger, worker.RunOptions{}); !errors.Is(err, ledger.ErrLedgerCaptureBinding) || checkpoint(liveDB, liveKey) != "" {
+		t.Fatalf("missing checkpoint with archived receipts treated as first boot: %v", err)
 	}
 }
 

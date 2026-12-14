@@ -74,7 +74,7 @@ func TestCurrentAccountBaselineCommandNoNetworkRetry(t *testing.T) {
 		t.Fatal("XADD retried", calls.Load())
 	}
 
-	profile, err := OpenProfileCommandPublisher(config.RedisConfig{URL: "redis://" + l.Addr().String()})
+	profile, err := OpenProfileCommandPublisher(config.RedisConfig{URL: "redis://" + l.Addr().String()}, func(context.Context, *redis.Conn) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

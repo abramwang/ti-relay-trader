@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 
@@ -11,37 +12,71 @@ import (
 	"ti-relay-trader/internal/ledger"
 )
 
-func validateProfileMessage(cfg config.Config, cursor ledgerStreamCursor, message redis.XMessage) error {
+func validateProfileMessage(cfg config.Config, cursor ledgerStreamCursor, message redis.XMessage) (config.AccountRouteConfig, error) {
 	body, ok := bodyString(message.Values["body"])
 	if !ok || len(message.Values) != 1 {
-		return ledger.ErrLedgerCaptureBinding
+		return config.AccountRouteConfig{}, ledger.ErrLedgerCaptureBinding
 	}
-	routing, err := validatedLedgerRouting([]byte(body), cursor.role)
+	routing, err := validatedRoutingForProfile([]byte(body), cursor.role, &cfg)
 	if err != nil {
-		return err
+		return config.AccountRouteConfig{}, err
 	}
 	account, ok := cfg.AccountRoute(routing.AccountID)
 	if !ok || routing.Env != cfg.Redis.Env || routing.BrokerID != account.BrokerID ||
 		routing.GatewayID != account.GatewayID || cursor.name != account.StreamPrefix+":"+cursor.role {
-		return ledger.ErrLedgerCaptureBinding
+		return config.AccountRouteConfig{}, ledger.ErrLedgerCaptureBinding
 	}
-	return nil
+	return account, nil
 }
 
-func applyProfileBatch(ctx context.Context, cfg config.Config, lease *ledger.LedgerStreamWriter, cursor ledgerStreamCursor, messages []redis.XMessage, logger *slog.Logger) (LedgerStreamReport, error) {
-	for _, message := range messages {
-		if err := validateProfileMessage(cfg, cursor, message); err != nil {
+func applyProfileBatch(ctx context.Context, cfg config.Config, lease *ledger.LedgerStreamWriter, cursor *ledgerStreamCursor, messages []redis.XMessage, opts LedgerSyncLoopOptions, logger *slog.Logger) (LedgerStreamReport, error) {
+	started := time.Now()
+	if len(messages) == 0 {
+		return LedgerStreamReport{}, ledger.ErrLedgerCaptureBinding
+	}
+	accounts := make([]config.AccountRouteConfig, len(messages))
+	for i, message := range messages {
+		a, err := validateProfileMessage(cfg, *cursor, message)
+		if err != nil {
 			return LedgerStreamReport{}, fmt.Errorf("profile %s stream %s entry %s: %w", cfg.AccountProfile(), cursor.name, message.ID, err)
 		}
+		accounts[i] = a
 	}
-	var report LedgerStreamReport
+	// One shared gateway can report on several accounts in a single XREAD.
+	// Never fan out the aggregate (including another account's cancel reason).
+	byAccount := make(map[string]*LedgerProcessResult)
+	var ids []string
+	report := LedgerStreamReport{Name: cursor.name, Role: cursor.role, StartID: cursor.lastID}
+	next := *cursor
 	err := lease.ApplyBatch(ctx, func(repo *ledger.Repository) error {
-		report = processLedgerStreamMessages(ctx, repo, cursor.name, cursor.role, cursor.lastID, messages)
+		for i, m := range messages {
+			a := accounts[i]
+			result := processLedgerEntry(ctx, repo, cursor.name, m.ID, m.Values, a.NativeAccountID)
+			if len(result.AccountIDs) != 1 || result.AccountIDs[0] != a.AccountID {
+				return ledger.ErrLedgerCaptureBinding
+			}
+			report.addResult(m, result)
+			if byAccount[a.AccountID] == nil {
+				ids = append(ids, a.AccountID)
+				byAccount[a.AccountID] = &LedgerProcessResult{}
+			}
+			byAccount[a.AccountID].add(result)
+		}
 		if report.Totals.Archived != len(messages) || report.Totals.ParseErrors != 0 || report.Totals.LedgerErrors != 0 || report.Totals.Unsupported != 0 {
 			return fmt.Errorf("profile %s stream %s after %s: incomplete projection, batch rolled back", cfg.AccountProfile(), cursor.name, cursor.lastID)
 		}
-		cursor.lastID = report.Totals.LastStreamID
-		return saveLedgerCheckpoint(ctx, repo, cursor, report, logger)
+		last := messages[len(messages)-1]
+		body, _ := bodyString(last.Values["body"])
+		next.lastID, next.anchor = last.ID, profileDigest(body)
+		return saveLedgerCheckpoint(ctx, repo, next, report, logger)
 	})
-	return report, err
+	if err != nil {
+		return LedgerStreamReport{}, err
+	}
+	*cursor = next
+	report.ProcessingDuration = time.Since(started)
+	for _, id := range ids {
+		notifyLedgerChanges(ctx, opts, LedgerStreamReport{Name: cursor.name, Role: cursor.role, Totals: *byAccount[id]})
+	}
+	return report, nil
 }

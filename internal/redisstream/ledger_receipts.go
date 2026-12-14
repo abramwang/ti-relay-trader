@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/ledger"
 )
 
@@ -292,6 +293,10 @@ func ReceiveLedgerStreamOnce(ctx context.Context, store *ledger.LedgerReceiptSto
 // Validate the wire routing before the legacy decoder can fill missing fields
 // from the physical key or normalize account IDs inside the payload.
 func validatedLedgerRouting(body []byte, role string) (Routing, error) {
+	return validatedRoutingForProfile(body, role, nil)
+}
+
+func validatedRoutingForProfile(body []byte, role string, cfg *config.Config) (Routing, error) {
 	var raw struct {
 		Protocol    string          `json:"protocol"`
 		MessageType string          `json:"message_type"`
@@ -312,7 +317,15 @@ func validatedLedgerRouting(body []byte, role string) (Routing, error) {
 	if raw.Protocol != Protocol || raw.MessageID == "" || expected == "" || raw.MessageType != expected {
 		return Routing{}, errors.New("invalid message envelope for captured stream")
 	}
-	if err := checkReceiptPayloadAccount(raw.Payload, raw.Routing.AccountID); err != nil {
+	var native string
+	if cfg != nil {
+		a, ok := cfg.AccountRoute(raw.Routing.AccountID)
+		if !ok || a.AccountID != raw.Routing.AccountID {
+			return Routing{}, ledger.ErrLedgerCaptureBinding
+		}
+		native = a.NativeAccountID
+	}
+	if err := checkReceiptPayloadAccount(raw.Payload, raw.Routing.AccountID, native); err != nil {
 		return Routing{}, err
 	}
 	if role == "reply" && raw.Status != "failed" && raw.Status != "rejected" && (raw.Action == ActionAccountAsset || raw.ResultType == "asset_page") {
@@ -374,7 +387,7 @@ func checkReceiptAssetFields(raw json.RawMessage) error {
 	return nil
 }
 
-func checkReceiptPayloadAccount(raw json.RawMessage, account string) error {
+func checkReceiptPayloadAccount(raw json.RawMessage, account, native string) error {
 	var p map[string]json.RawMessage
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil
@@ -393,12 +406,12 @@ func checkReceiptPayloadAccount(raw json.RawMessage, account string) error {
 	}
 	if v, ok := p["account_id"]; ok {
 		var a string
-		if json.Unmarshal(v, &a) != nil || a != account {
+		if json.Unmarshal(v, &a) != nil || (a != account && (native == "" || a != native)) {
 			return ledger.ErrLedgerCaptureBinding
 		}
 	}
 	if nested, ok := p["account"]; ok {
-		if err := checkReceiptPayloadAccount(nested, account); err != nil {
+		if err := checkReceiptPayloadAccount(nested, account, native); err != nil {
 			return err
 		}
 	}
@@ -412,7 +425,7 @@ func checkReceiptPayloadAccount(raw json.RawMessage, account string) error {
 			return err
 		}
 		for _, v := range items {
-			if err := checkReceiptPayloadAccount(v, account); err != nil {
+			if err := checkReceiptPayloadAccount(v, account, native); err != nil {
 				return err
 			}
 		}

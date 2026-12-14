@@ -181,6 +181,10 @@ func SyncLedger(ctx context.Context, cfg config.Config, writer LedgerWriter, opt
 }
 
 func ProcessLedgerEntry(ctx context.Context, writer LedgerWriter, stream, streamID string, values map[string]any) LedgerProcessResult {
+	return processLedgerEntry(ctx, writer, stream, streamID, values, "")
+}
+
+func processLedgerEntry(ctx context.Context, writer LedgerWriter, stream, streamID string, values map[string]any, nativeAccountID string) LedgerProcessResult {
 	result := LedgerProcessResult{
 		Seen:         1,
 		LastStreamID: streamID,
@@ -200,6 +204,7 @@ func ProcessLedgerEntry(ctx context.Context, writer LedgerWriter, stream, stream
 		return result
 	}
 
+	envelope.nativeAccountID = nativeAccountID
 	result.LastMessageID = envelope.MessageID
 	result.LastEventType = envelope.EventType
 	result.LastAction = envelope.Action
@@ -886,25 +891,29 @@ func processLedgerStreamMessages(
 
 	for _, message := range messages {
 		entryResult := ProcessLedgerEntry(ctx, writer, streamName, message.ID, message.Values)
-		report.Count++
-		report.Totals.add(entryResult)
-		if len(entryResult.SkipReasons) > 0 {
-			code := "CHECKPOINT_ERROR"
-			action := ""
-			if envelope, err := DecodeEntry(streamName, message.ID, message.Values); err == nil && isIndeterminateCommandError(envelope) {
-				code = envelope.Code
-				action = envelope.Action
-			}
-			report.Errors = append(report.Errors, LedgerEntryError{
-				StreamID: message.ID,
-				Error:    strings.Join(entryResult.SkipReasons, "; "),
-				Code:     code,
-				Action:   action,
-			})
-		}
+		report.addResult(message, entryResult)
 	}
 	report.ProcessingDuration = time.Since(startedAt)
 	return report
+}
+
+func (report *LedgerStreamReport) addResult(message redis.XMessage, entryResult LedgerProcessResult) {
+	report.Count++
+	report.Totals.add(entryResult)
+	if len(entryResult.SkipReasons) > 0 {
+		code := "CHECKPOINT_ERROR"
+		action := ""
+		if envelope, err := DecodeEntry(report.Name, message.ID, message.Values); err == nil && isIndeterminateCommandError(envelope) {
+			code = envelope.Code
+			action = envelope.Action
+		}
+		report.Errors = append(report.Errors, LedgerEntryError{
+			StreamID: message.ID,
+			Error:    strings.Join(entryResult.SkipReasons, "; "),
+			Code:     code,
+			Action:   action,
+		})
+	}
 }
 
 func archiveParseError(ctx context.Context, writer LedgerWriter, stream, streamID string, values map[string]any, parseErr error) error {
@@ -2347,7 +2356,7 @@ func normalizeAccountIDFromRouting(accountID *string, envelope EntryEnvelope) st
 		*accountID = payloadAccountID
 		return ""
 	}
-	if strings.HasPrefix(payloadAccountID, routingAccountID) || strings.HasPrefix(routingAccountID, payloadAccountID) {
+	if payloadAccountID == envelope.nativeAccountID || strings.HasPrefix(payloadAccountID, routingAccountID) || strings.HasPrefix(routingAccountID, payloadAccountID) {
 		*accountID = routingAccountID
 		return payloadAccountID
 	}

@@ -25,9 +25,17 @@ type RedisSecretStore struct {
 }
 
 func OpenRedisSecretStore(redisURL string) (*RedisSecretStore, error) {
+	return OpenRedisSecretStoreWithGuard(redisURL, nil)
+}
+
+func OpenRedisSecretStoreWithGuard(redisURL string, guard func(context.Context, *redis.Conn) error) (*RedisSecretStore, error) {
 	options, err := redis.ParseURL(redisURL)
 	if err != nil {
 		return nil, errors.New("parse Redis credential store URL")
+	}
+	if guard != nil {
+		options.OnConnect = guard
+		options.MaxRetries = -1
 	}
 	return &RedisSecretStore{client: redis.NewClient(options)}, nil
 }

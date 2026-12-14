@@ -87,6 +87,28 @@ func (w *LedgerStreamWriter) CheckDatabase(ctx context.Context, expected string)
 	return nil
 }
 
+// CheckArchiveAnchor only permits a fresh cursor if the locked stream has
+// no prior receipts. Otherwise its archived bytes must back the checkpoint.
+func (w *LedgerStreamWriter) CheckArchiveAnchor(ctx context.Context, stream, id, digest string) error {
+	var matches bool
+	var err error
+	if id == "0" {
+		err = w.conn.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM raw_stream_messages WHERE stream_key=$1)`, stream).Scan(&matches)
+	} else {
+		err = w.conn.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM raw_stream_messages WHERE stream_key=$1 AND stream_id=$2
+			AND encode(sha256(convert_to(body_text,'UTF8')), 'hex')=$3
+		)`, stream, id, digest).Scan(&matches)
+	}
+	if err != nil {
+		return err
+	}
+	if !matches {
+		return ErrLedgerCaptureBinding
+	}
+	return nil
+}
+
 // Keep projections and their checkpoint on the same session as the stream locks.
 func (w *LedgerStreamWriter) ApplyBatch(ctx context.Context, fn func(*Repository) error) error {
 	tx, err := w.conn.BeginTx(ctx, nil)

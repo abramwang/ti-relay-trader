@@ -1675,7 +1675,8 @@ func (repo *Repository) ArchiveRawStreamMessage(ctx context.Context, message Raw
 		nullString(message.CorrelationID),
 		nullString(message.IdempotencyKey),
 		body,
-		nullString(message.BodyText),
+		// Raw evidence is byte-addressed. Do not trim valid JSON whitespace.
+		sql.NullString{String: message.BodyText, Valid: strings.TrimSpace(message.BodyText) != ""},
 		nullString(message.ParseError),
 		receivedAt,
 	)

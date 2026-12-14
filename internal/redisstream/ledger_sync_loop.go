@@ -24,6 +24,7 @@ type LedgerSyncLoopOptions struct {
 	OnTradeChange  func(context.Context, LedgerTradeChange)
 	OnLedgerChange func(context.Context, LedgerChange)
 	OnReady        func()
+	OnProfileProof func(string)
 	OnUnavailable  func()
 }
 
@@ -60,9 +61,11 @@ type LedgerChange struct {
 }
 
 type ledgerStreamCursor struct {
-	name   string
-	role   string
-	lastID string
+	name    string
+	role    string
+	lastID  string
+	binding string
+	anchor  string
 }
 
 func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWriter, opts LedgerSyncLoopOptions, logger *slog.Logger) error {
@@ -86,6 +89,11 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 	redisOptions, err := redis.ParseURL(cfg.Redis.URL)
 	if err != nil {
 		return err
+	}
+	var binding string
+	if scoped {
+		redisOptions.MaxRetries = -1
+		binding = profileBinding(cfg, redisOptions.DB, "")
 	}
 	client := redis.NewClient(redisOptions)
 	defer client.Close()
@@ -136,12 +144,22 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 			if name == "" {
 				continue
 			}
-			cursorStartID := startID
+			cursor := ledgerStreamCursor{name: name, role: role, lastID: startID}
+			if scoped {
+				cursor.binding = profileBinding(cfg, redisOptions.DB, prefix)
+			}
 			if opts.Checkpoints != nil {
 				checkpoint, err := opts.Checkpoints.GetStreamCheckpoint(ctx, name)
 				switch {
+				case err == nil && scoped:
+					cursor.lastID = checkpoint.LastStreamID
+					cursor.anchor, _ = checkpoint.Metadata["profile_body_sha256"].(string)
+					if checkpoint.Role != role || checkpoint.StreamKey != name || cursor.lastID == "" || cursor.lastID == "0" || cursor.lastID == "0-0" ||
+						checkpoint.Metadata["profile_binding_sha256"] != cursor.binding || len(cursor.anchor) != 64 {
+						return fmt.Errorf("unverified profile checkpoint %s: %w", name, ledger.ErrLedgerCaptureBinding)
+					}
 				case err == nil && strings.TrimSpace(checkpoint.LastStreamID) != "":
-					cursorStartID = checkpoint.LastStreamID
+					cursor.lastID = checkpoint.LastStreamID
 				case err != nil && !errors.Is(err, ledger.ErrStreamCheckpointNotFound):
 					if scoped {
 						return fmt.Errorf("read profile checkpoint %s: %w", name, err)
@@ -154,7 +172,12 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 					)
 				}
 			}
-			cursors = append(cursors, ledgerStreamCursor{name: name, role: role, lastID: cursorStartID})
+			if scoped {
+				if err := lease.CheckArchiveAnchor(ctx, name, cursor.lastID, cursor.anchor); err != nil {
+					return fmt.Errorf("verify profile archive %s: %w", name, err)
+				}
+			}
+			cursors = append(cursors, cursor)
 		}
 	}
 	if len(cursors) == 0 {
@@ -185,11 +208,32 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 		}
 	}
 	defer setReady(false)
+	var proof string
 	for ctx.Err() == nil {
 		if err := lease.Check(ctx); err != nil {
 			return err
 		}
-		streams, err := readLedgerStreams(ctx, client, cursors, count, block)
+		var streams []redis.XStream
+		if scoped {
+			var observed string
+			streams, observed, err = readProfileStreams(ctx, client, cfg, binding, proof, cursors, count, block)
+			if proof != observed || err != nil {
+				setReady(false)
+			}
+			if errors.Is(err, ledger.ErrLedgerCaptureBinding) {
+				return err
+			}
+			if err != nil {
+				proof = ""
+			} else if observed != proof {
+				proof = observed
+				if opts.OnProfileProof != nil {
+					opts.OnProfileProof(proof)
+				}
+			}
+		} else {
+			streams, err = readLedgerStreams(ctx, client, cursors, count, block)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				break
@@ -216,7 +260,7 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 			cursor := cursors[i]
 			var report LedgerStreamReport
 			if scoped {
-				report, err = applyProfileBatch(ctx, cfg, lease, cursor, stream.Messages, logger)
+				report, err = applyProfileBatch(ctx, cfg, lease, &cursors[i], stream.Messages, opts, logger)
 				if err != nil {
 					return err
 				}
@@ -255,7 +299,9 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 					"processing_duration_ms", report.ProcessingDuration.Milliseconds(),
 				)
 			}
-			notifyLedgerChanges(ctx, opts, report)
+			if !scoped {
+				notifyLedgerChanges(ctx, opts, report)
+			}
 		}
 		if ctx.Err() == nil {
 			setReady(true)
@@ -305,7 +351,7 @@ func notifyLedgerChanges(ctx context.Context, opts LedgerSyncLoopOptions, report
 
 func readLedgerStreams(
 	ctx context.Context,
-	client *redis.Client,
+	client redis.Cmdable,
 	cursors []ledgerStreamCursor,
 	count int64,
 	block time.Duration,
@@ -377,6 +423,10 @@ func saveLedgerCheckpoint(ctx context.Context, store LedgerCheckpointStore, curs
 			"last_batch_data_quality":              report.Totals.DataQualityDLQ,
 			"last_batch_gateway_status_normalized": report.Totals.GatewayStatusNormalized,
 		},
+	}
+	if cursor.binding != "" {
+		checkpoint.Metadata["profile_binding_sha256"] = cursor.binding
+		checkpoint.Metadata["profile_body_sha256"] = cursor.anchor
 	}
 	if len(report.Errors) > 0 {
 		last := report.Errors[0]

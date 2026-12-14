@@ -29,6 +29,7 @@ const (
 // Simulated: a TEST account may use a production-mode broker API.
 type AccountBinding struct {
 	AccountRouteConfig `yaml:",inline"`
+	BrokerAccountID    string      `yaml:"broker_account_id,omitempty" json:"-"`
 	Environment        Environment `yaml:"environment"`
 	AssetClass         AssetClass  `yaml:"asset_class"`
 	RedisProfile       string      `yaml:"redis_profile"`
@@ -36,6 +37,7 @@ type AccountBinding struct {
 }
 
 type RouteProfile struct {
+	SourceID                string         `yaml:"source_id" json:"-"`
 	Environment             Environment    `yaml:"environment"`
 	AssetClass              AssetClass     `yaml:"asset_class"`
 	URL                     string         `yaml:"url" json:"-"`
@@ -85,6 +87,11 @@ func DecodeAccountRoutes(r io.Reader) (*AccountRoutes, error) {
 
 	out := &AccountRoutes{accounts: make(map[string]AccountBinding), profiles: doc.Profiles}
 	owners := make(map[string]string)
+	type nativeKey struct {
+		env        Environment
+		broker, id string
+	}
+	identities := make(map[nativeKey]int)
 	for i, a := range doc.Accounts {
 		if !routeToken.MatchString(a.AccountID) || !routeToken.MatchString(a.BrokerID) || !routeToken.MatchString(a.GatewayID) {
 			return nil, fmt.Errorf("accounts[%d]: invalid account_id, broker_id or gateway_id", i)
@@ -95,6 +102,20 @@ func DecodeAccountRoutes(r io.Reader) (*AccountRoutes, error) {
 		p, ok := doc.Profiles[a.RedisProfile]
 		if !ok || p.Environment != a.Environment || p.AssetClass != a.AssetClass {
 			return nil, fmt.Errorf("accounts[%d]: redis_profile must exist and match environment and asset_class", i)
+		}
+		if a.BrokerAccountID != "" && (a.AssetClass != AssetSecurities || a.BrokerID != "huaxin" || !routeToken.MatchString(a.BrokerAccountID)) {
+			return nil, fmt.Errorf("accounts[%d]: invalid Huaxin broker_account_id", i)
+		}
+		// Both the logical and native ID must resolve to at most one account.
+		for _, id := range []string{a.AccountID, a.BrokerAccountID} {
+			if id == "" {
+				continue
+			}
+			key := nativeKey{a.Environment, a.BrokerID, id}
+			if owner, exists := identities[key]; exists && owner != i {
+				return nil, fmt.Errorf("accounts[%d]: ambiguous broker account mapping", i)
+			}
+			identities[key] = i
 		}
 		if a.PerformanceEnabled && (!a.Enabled || a.Simulated || a.Environment != EnvironmentProduction || a.AssetClass != AssetSecurities) {
 			return nil, fmt.Errorf("accounts[%d]: performance_enabled requires enabled non-simulated production securities", i)
@@ -128,6 +149,8 @@ func validateRouteProfiles(profiles map[string]RouteProfile) error {
 	databases := make(map[string]bool)
 	tokens := make(map[string]bool)
 	workers := make(map[string]bool)
+	sources := make(map[string]string)
+	sourceByDB := make(map[string]string)
 	for name, p := range profiles {
 		if !routeToken.MatchString(name) || !p.Environment.Valid() || (p.AssetClass != AssetSecurities && p.AssetClass != AssetFutures) {
 			return errors.New("invalid redis_profiles key, environment or asset_class")
@@ -167,6 +190,15 @@ func validateRouteProfiles(profiles map[string]RouteProfile) error {
 			}
 		}
 		endpoint := net.JoinHostPort(host, strconv.Itoa(int(n)))
+		if p.SourceID != "" {
+			dbKey := endpoint + "/" + strconv.Itoa(opt.DB)
+			if p.AssetClass != AssetSecurities || !routeToken.MatchString(p.SourceID) ||
+				(sources[p.SourceID] != "" && sources[p.SourceID] != dbKey) ||
+				(sourceByDB[dbKey] != "" && sourceByDB[dbKey] != p.SourceID) {
+				return fmt.Errorf("redis_profiles.%s: require one stable source_id per securities Redis database", name)
+			}
+			sources[p.SourceID], sourceByDB[dbKey] = dbKey, p.SourceID
+		}
 		if other, exists := endpoints[endpoint]; exists && other != p.Environment {
 			return errors.New("production and test cannot share a Redis endpoint")
 		}
@@ -260,6 +292,9 @@ func (routes *AccountRoutes) securitiesConfig(name, healthAddr string, mode Mode
 	if !ok || p.AssetClass != AssetSecurities {
 		return Config{}, errors.New("a known securities profile is required for relay-worker")
 	}
+	if p.SourceID == "" {
+		return Config{}, fmt.Errorf("profile %s requires a stable Redis source_id", name)
+	}
 	if !validProfileAddress(healthAddr) || (p.WorkerHealthAddr != "" && healthAddr != p.WorkerHealthAddr) {
 		return Config{}, fmt.Errorf("profile %s requires a matching loopback worker address and port", name)
 	}
@@ -271,7 +306,7 @@ func (routes *AccountRoutes) securitiesConfig(name, healthAddr string, mode Mode
 	cfg := Config{
 		accountProfile: name,
 		Service:        ServiceConfig{Mode: mode, Environment: p.Environment},
-		Redis:          RedisConfig{URL: p.URL, Env: env},
+		Redis:          RedisConfig{URL: p.URL, Env: env, ProfileSourceID: p.SourceID},
 		Database:       p.Database,
 		Worker:         WorkerConfig{HealthAddr: healthAddr, HealthURL: "http://" + healthAddr + "/readyz", EmbeddedLedgerSync: new(bool)},
 		AutoRefresh:    AutoRefreshConfig{Enabled: new(bool)},
@@ -284,6 +319,7 @@ func (routes *AccountRoutes) securitiesConfig(name, healthAddr string, mode Mode
 	for _, id := range routes.AccountIDs() {
 		a, _, _ := routes.Resolve(id)
 		if a.RedisProfile == name {
+			a.AccountRouteConfig.NativeAccountID = a.BrokerAccountID
 			// The registered publication journal is currently TEST-only.
 			if mode == ModeAPI && p.Environment == EnvironmentProduction {
 				a.TradingEnabled = false

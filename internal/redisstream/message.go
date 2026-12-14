@@ -62,6 +62,7 @@ type routingMessage struct {
 }
 
 type EntryEnvelope struct {
+	nativeAccountID      string // Only set by the validated profile projection, never from the wire.
 	Stream               string
 	StreamID             string
 	BodyText             string

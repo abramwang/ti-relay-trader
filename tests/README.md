@@ -244,6 +244,8 @@ RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated$' \
 
 核对该用例确实 PASS 而非 SKIP。脚本创建临时 Unix socket PostgreSQL，测试在其中创建两库及迁移，启动两个带随机口令的临时回环 Redis。[演练](../cmd/relay-docs/profile_integration_test.go)由同一 HTTP 入口处理两个合成账户，用相同网关号、请求号及 Stream ID 验证查询选路、资产回报及独立位点。覆盖分组凭据与审计、错令牌与缺密钥、仿真报单重放和冲突、禁发实盘交易。终止临时仿真实例，验证该组停止发布但仍能读归档，另一组继续收发；注入位点写入失败，验证回滚、重启续读与跨组错投停止。不是柜台联调或生产接管演练。
 
+来源演练仅在临时 Redis 写入合成标识。验证同标识错实例、同实例错映射、资金号不能作 API 账号、独立 RDB 保存后重启自动续读、原文首尾空白保真、相同 ID 不同正文及有归档无位点拒绝。通过真实 PostgreSQL LISTEN 核对同一批次的两个账户（含已停用者）各自获得独立的变更通知。未验证真实部署、断电持久性或终端 SSE。
+
 ## 证券发送前登记
 
 `registration_integration_test.go`在隔离PG迁移至000058，验证并发登记/唯一发送尝试、报单/批量/撤单成功与丢响应、重建Service重试不重发、原意图冲突、关闭开关防旧路径绕行、缺schema拒发、归档失败事务回滚、原文字节及固定基线历史、不可变/修订/降级保护。`command_registration_test.go`覆盖TEST/数据库/发布器启用限制，HTTP回归检查未知发布返回409及不要重发提示。

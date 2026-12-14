@@ -17,6 +17,7 @@ import (
 type HealthState struct {
 	environment string
 	profile     string
+	proof       atomic.Pointer[string]
 	started     time.Time
 	status      atomic.Uint32
 }
@@ -37,6 +38,10 @@ func NewProfileHealthState(environment, profile string) *HealthState {
 
 func (state *HealthState) MarkUnavailable() {
 	state.status.Store(unavailable)
+}
+
+func (state *HealthState) SetProfileProof(proof string) {
+	state.proof.Store(&proof)
 }
 
 func (state *HealthState) MarkReady() {
@@ -80,6 +85,9 @@ func (state *HealthState) write(w http.ResponseWriter, status int, value string)
 	}
 	if state.profile != "" {
 		body["account_profile"] = state.profile
+		if proof := state.proof.Load(); value == "ready" && proof != nil {
+			body["profile_proof"] = *proof
+		}
 	}
 	_ = json.NewEncoder(w).Encode(body)
 }
@@ -105,11 +113,16 @@ func HealthCheckURL(rawURL string, expectedEnvironment ...string) func(context.C
 }
 
 func ProfileHealthCheckURL(rawURL, environment, profile string) func(context.Context) error {
+	check := ProfileBindingCheckURL(rawURL, environment, profile)
+	return func(ctx context.Context) error { return check(ctx, "") }
+}
+
+func ProfileBindingCheckURL(rawURL, environment, profile string) func(context.Context, string) error {
 	transport := &http.Transport{Proxy: nil}
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	return func(ctx context.Context) error {
+	return func(ctx context.Context, proof string) error {
 		parsed, err := url.Parse(rawURL)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 			return errors.New("worker health URL is invalid")
@@ -130,6 +143,7 @@ func ProfileHealthCheckURL(rawURL, environment, profile string) func(context.Con
 			Service     string `json:"service"`
 			Environment string `json:"environment"`
 			Profile     string `json:"account_profile"`
+			Proof       string `json:"profile_proof"`
 			Status      string `json:"status"`
 		}
 		if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
@@ -143,6 +157,9 @@ func ProfileHealthCheckURL(rawURL, environment, profile string) func(context.Con
 		}
 		if body.Profile != profile {
 			return errors.New("worker account profile does not match API profile")
+		}
+		if proof != "" && body.Proof != proof {
+			return errors.New("worker transport binding does not match API profile")
 		}
 		return nil
 	}

@@ -26,10 +26,29 @@ func TestProfileMessageRequiresMatchingWireAndPhysicalRoute(t *testing.T) {
 	cursor := ledgerStreamCursor{name: "relay:test:v1:huaxin:paper-001:reply", role: SuffixReply}
 	body := `{"protocol":"relay.stream.v1","message_type":"reply","message_id":"m","routing":{"env":"test","broker_id":"huaxin","gateway_id":"paper-001","account_id":"paper-001"},"payload":{"items":[{"account_id":"paper-001"}]}}`
 	check := func(c ledgerStreamCursor, b string) error {
-		return validateProfileMessage(cfg, c, redis.XMessage{ID: "1-0", Values: map[string]any{"body": b}})
+		_, err := validateProfileMessage(cfg, c, redis.XMessage{ID: "1-0", Values: map[string]any{"body": b}})
+		return err
 	}
 	if err := check(cursor, body); err != nil {
 		t.Fatal(err)
+	}
+	cfg.Accounts[0].NativeAccountID = "00017A"
+	nativeBody := strings.Replace(body, `"items":[{"account_id":"paper-001"`, `"items":[{"account_id":"00017A"`, 1)
+	if err := check(cursor, nativeBody); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validatedLedgerRouting([]byte(nativeBody), cursor.role); err == nil {
+		t.Fatal("profile mapping leaked into dedicated receipts")
+	}
+	for _, bad := range []string{
+		strings.Replace(nativeBody, "00017A", "00017A01", 1),
+		strings.Replace(nativeBody, "00017A", "paper-00101", 1),
+		strings.Replace(nativeBody, "paper-001", "00017A", 1),
+		strings.Replace(nativeBody, `"items":[`, `"items":[{"account_id":"live-001"},`, 1),
+	} {
+		if err := check(cursor, bad); err == nil {
+			t.Error("untrusted mapping accepted")
+		}
 	}
 	for _, change := range [][2]string{
 		{`"env":"test",`, ""},

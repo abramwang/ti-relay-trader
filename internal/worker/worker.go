@@ -23,9 +23,10 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 }
 
 type RunOptions struct {
-	OnReady       func()
-	OnUnavailable func()
-	PublishEvents bool
+	OnProfileProof func(string)
+	OnReady        func()
+	OnUnavailable  func()
+	PublishEvents  bool
 }
 
 func RunWithOptions(ctx context.Context, cfg config.Config, logger *slog.Logger, opts RunOptions) error {
@@ -129,6 +130,7 @@ func RunWithOptions(ctx context.Context, cfg config.Config, logger *slog.Logger,
 		},
 	}
 	if cfg.AccountProfile() != "" {
+		syncOpts.OnProfileProof = opts.OnProfileProof
 		syncOpts.OnReady = opts.OnReady
 		syncOpts.OnUnavailable = opts.OnUnavailable
 		logger = logger.With("account_profile", cfg.AccountProfile(), "environment", cfg.Service.Environment)

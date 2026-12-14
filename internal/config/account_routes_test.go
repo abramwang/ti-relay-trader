@@ -9,11 +9,13 @@ import (
 const routingPlan = `
 redis_profiles:
   live:
+    source_id: fixture-live
     environment: production
     asset_class: securities
     url: redis://live.invalid
     database: {dsn: "postgres://db.invalid/ledger", expected_name: ledger}
   paper:
+    source_id: fixture-paper
     environment: test
     asset_class: securities
     url: redis://test.invalid/1
@@ -75,6 +77,39 @@ func TestAccountRoutesResolveAndIsolate(t *testing.T) {
 	raw, err := json.Marshal(lp)
 	if err != nil || strings.Contains(string(raw), ".invalid") {
 		t.Fatalf("profile serialization exposed connection details or failed: %v", err)
+	}
+}
+
+func TestProfileNativeAccountOwnership(t *testing.T) {
+	plan := strings.ReplaceAll(routingPlan, "broker_id: broker", "broker_id: huaxin")
+	plan = strings.Replace(plan, "performance_enabled: true", "broker_account_id: '00123'", 1)
+	routes, err := DecodeAccountRoutes(strings.NewReader(plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := routes.Resolve("00123"); ok {
+		t.Fatal("native ID became routable")
+	}
+	cfg, err := routes.SecuritiesWorkerConfig("live", "127.0.0.1:19235")
+	if err != nil || cfg.Accounts[0].NativeAccountID != "00123" {
+		t.Fatal("lost exact native ID", err)
+	}
+	for _, a := range []string{
+		"account_id: '00123'",
+		"account_id: another, broker_account_id: '00123'",
+		"account_id: another, broker_account_id: live-01",
+	} {
+		collision := plan + "  - {" + a + ", broker_id: huaxin, gateway_id: another, environment: production, asset_class: securities, redis_profile: live}\n"
+		if _, err := DecodeAccountRoutes(strings.NewReader(collision)); err == nil {
+			t.Errorf("accepted %s", a)
+		}
+	}
+	withoutSource, err := DecodeAccountRoutes(strings.NewReader(strings.Replace(plan, "source_id: fixture-live", "", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := withoutSource.SecuritiesWorkerConfig("live", "127.0.0.1:19235"); err == nil {
+		t.Fatal("missing source accepted at runtime")
 	}
 }
 
@@ -142,6 +177,9 @@ func TestAccountRoutesRejectUnsafePlan(t *testing.T) {
 		{"unknown key", "simulated: false", "simulation: false"},
 		{"duplicate account across environments", "live-01", "simulated-01"},
 		{"invalid broker", "broker_id: broker", "broker_id: broker:fake"},
+		{"duplicate logical source at distinct endpoints", "fixture-live", "fixture-paper"},
+		{"invalid source", "fixture-live", "id:with:colon"},
+		{"non Huaxin mapping", "performance_enabled: true", "broker_account_id: native-001"},
 		{"missing account environment", "    environment: test\n    asset_class: securities\n    redis_profile", "    asset_class: securities\n    redis_profile"},
 		{"wrong environment", "redis_profile: paper", "redis_profile: live"},
 		{"wrong asset class", "asset_class: securities\n    redis_profile", "asset_class: futures\n    redis_profile"},

@@ -104,9 +104,10 @@ func run(cfg relayconfig.Config, healthAddr string, logger *slog.Logger) error {
 	workerDone := make(chan error, 1)
 	go func() {
 		workerDone <- worker.RunWithOptions(ctx, cfg, logger, worker.RunOptions{
-			OnReady:       health.MarkReady,
-			OnUnavailable: health.MarkUnavailable,
-			PublishEvents: true,
+			OnReady:        health.MarkReady,
+			OnProfileProof: health.SetProfileProof,
+			OnUnavailable:  health.MarkUnavailable,
+			PublishEvents:  true,
 		})
 	}()
 

@@ -45,6 +45,7 @@ type CommandPublishResult struct {
 type RedisCommandPublisher struct {
 	client     *redis.Client
 	onceClient *redis.Client
+	guard      ConnectionGuard
 }
 
 func NewRedisCommandPublisher(client *redis.Client) *RedisCommandPublisher {
@@ -65,7 +66,20 @@ func (publisher *RedisCommandPublisher) PublishCommandBodyOnce(ctx context.Conte
 	if publisher == nil || publisher.onceClient == nil {
 		return CommandPublishResult{}, fmt.Errorf("single-attempt publisher unavailable")
 	}
-	id, err := publisher.onceClient.XAdd(ctx, &redis.XAddArgs{Stream: streamKey, Values: map[string]any{"body": string(body)}}).Result()
+	return publisher.publishBody(ctx, publisher.onceClient, streamKey, body)
+}
+
+func (publisher *RedisCommandPublisher) publishBody(ctx context.Context, client *redis.Client, streamKey string, body []byte) (CommandPublishResult, error) {
+	var dest redis.Cmdable = client
+	if publisher.guard != nil {
+		conn := client.Conn()
+		defer conn.Close()
+		if err := publisher.guard(ctx, conn); err != nil {
+			return CommandPublishResult{}, err
+		}
+		dest = conn
+	}
+	id, err := dest.XAdd(ctx, &redis.XAddArgs{Stream: streamKey, Values: map[string]any{"body": string(body)}}).Result()
 	if err != nil {
 		return CommandPublishResult{}, err
 	}
@@ -77,8 +91,16 @@ func OpenRedisCommandPublisher(cfg config.RedisConfig) (*RedisCommandPublisher, 
 }
 
 // Profile queries, like registered trades, must not retry an ambiguous XADD.
-func OpenProfileCommandPublisher(cfg config.RedisConfig) (*RedisCommandPublisher, error) {
-	return openRedisCommandPublisher(cfg, true)
+func OpenProfileCommandPublisher(cfg config.RedisConfig, guard ConnectionGuard) (*RedisCommandPublisher, error) {
+	if guard == nil {
+		return nil, fmt.Errorf("profile connection guard required")
+	}
+	p, err := openRedisCommandPublisher(cfg, true)
+	if err != nil {
+		return nil, err
+	}
+	p.guard = guard
+	return p, nil
 }
 
 func openRedisCommandPublisher(cfg config.RedisConfig, singleAttempt bool) (*RedisCommandPublisher, error) {
@@ -121,20 +143,7 @@ func (publisher *RedisCommandPublisher) PublishCommand(ctx context.Context, stre
 	if err != nil {
 		return CommandPublishResult{}, fmt.Errorf("marshal redis command: %w", err)
 	}
-	streamID, err := publisher.client.XAdd(ctx, &redis.XAddArgs{
-		Stream: streamKey,
-		Values: map[string]any{
-			"body": string(body),
-		},
-	}).Result()
-	if err != nil {
-		return CommandPublishResult{}, err
-	}
-	return CommandPublishResult{
-		StreamKey: streamKey,
-		StreamID:  streamID,
-		BodyBytes: len(body),
-	}, nil
+	return publisher.publishBody(ctx, publisher.client, streamKey, body)
 }
 
 func (publisher *RedisCommandPublisher) Close() error {
@@ -155,6 +164,11 @@ func (publisher *RedisCommandPublisher) Close() error {
 func (publisher *RedisCommandPublisher) Ping(ctx context.Context) error {
 	if publisher == nil || publisher.client == nil {
 		return fmt.Errorf("redis command publisher is nil")
+	}
+	if publisher.guard != nil {
+		conn := publisher.client.Conn()
+		defer conn.Close()
+		return publisher.guard(ctx, conn)
 	}
 	return publisher.client.Ping(ctx).Err()
 }

@@ -1,0 +1,127 @@
+package redisstream
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/ledger"
+)
+
+// Provisioned once by the Redis operator, outside the command/receipt path.
+// Neither API nor worker may initialize a missing or replaced database.
+const ProfileSourceKey = "relay:securities:source:v1"
+
+func profileDigest(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// Use only stable, non-secret identity fields. The worker and API project
+// different permissions; these are not part of transport identity.
+func profileBinding(cfg config.Config, db int, prefix string) string {
+	var accounts [][3]string
+	for _, a := range cfg.Accounts {
+		if prefix == "" || a.StreamPrefix == prefix {
+			accounts = append(accounts, [3]string{a.StreamPrefix, a.AccountID, a.NativeAccountID})
+		}
+	}
+	raw, _ := json.Marshal([]any{cfg.AccountProfile(), cfg.Redis.Env, cfg.Redis.ProfileSourceID, db, cfg.Database.ExpectedName, accounts})
+	return profileDigest(string(raw))
+}
+
+func readProfileProof(ctx context.Context, conn *redis.Conn, cfg config.Config, binding string) (string, error) {
+	pipe := conn.Pipeline()
+	id := pipe.Get(ctx, ProfileSourceKey)
+	ttl := pipe.PTTL(ctx, ProfileSourceKey)
+	server := pipe.Info(ctx, "server")
+	role := pipe.Info(ctx, "replication")
+	_, err := pipe.Exec(ctx)
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return "", ledger.ErrLedgerCaptureBinding
+		}
+		return "", err
+	}
+	if cfg.Redis.ProfileSourceID == "" || id.Val() != cfg.Redis.Env+":"+cfg.Redis.ProfileSourceID || ttl.Val() != -1 ||
+		!strings.Contains(role.Val(), "\r\nrole:master\r\n") {
+		return "", ledger.ErrLedgerCaptureBinding
+	}
+	for _, line := range strings.Split(server.Val(), "\r\n") {
+		run, ok := strings.CutPrefix(line, "run_id:")
+		if !ok {
+			continue
+		}
+		if _, err := hex.DecodeString(run); err != nil || len(run) != 40 || run == strings.Repeat("0", 40) {
+			break
+		}
+		return profileDigest(binding + ":" + run), nil
+	}
+	return "", ledger.ErrLedgerCaptureBinding
+}
+
+type ConnectionGuard func(context.Context, *redis.Conn) error
+
+// ProfileGuard verifies the actual connection, not a second Redis lookup
+// through the same hostname. The worker exposes only a digest of its binding.
+func ProfileGuard(cfg config.Config, verify func(context.Context, string) error) (ConnectionGuard, error) {
+	opt, err := redis.ParseURL(cfg.Redis.URL)
+	if err != nil || cfg.AccountProfile() == "" || cfg.Redis.ProfileSourceID == "" || verify == nil {
+		return nil, ledger.ErrLedgerCaptureBinding
+	}
+	binding := profileBinding(cfg, opt.DB, "")
+	return func(ctx context.Context, conn *redis.Conn) error {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		proof, err := readProfileProof(ctx, conn, cfg, binding)
+		if err != nil {
+			return err
+		}
+		return verify(ctx, proof)
+	}, nil
+}
+
+// Revalidate the exact last committed bytes before resuming an old cursor.
+// A Redis restart changes the process identity but not the stable binding.
+func checkProfileAnchors(ctx context.Context, conn *redis.Conn, cursors []ledgerStreamCursor) error {
+	for _, c := range cursors {
+		if c.lastID == "0" || c.lastID == "0-0" {
+			continue
+		}
+		rows, err := conn.XRangeN(ctx, c.name, c.lastID, c.lastID, 1).Result()
+		if err != nil {
+			return err
+		}
+		if len(rows) != 1 || rows[0].ID != c.lastID || len(rows[0].Values) != 1 {
+			return ledger.ErrLedgerCaptureBinding
+		}
+		body, ok := bodyString(rows[0].Values["body"])
+		if !ok || profileDigest(body) != c.anchor {
+			return ledger.ErrLedgerCaptureBinding
+		}
+	}
+	return nil
+}
+
+func readProfileStreams(ctx context.Context, client *redis.Client, cfg config.Config, binding, previous string, cursors []ledgerStreamCursor, count int64, block time.Duration) ([]redis.XStream, string, error) {
+	conn := client.Conn()
+	defer conn.Close()
+	proof, err := readProfileProof(ctx, conn, cfg, binding)
+	if err != nil {
+		return nil, "", err
+	}
+	if proof != previous {
+		if err := checkProfileAnchors(ctx, conn, cursors); err != nil {
+			return nil, "", err
+		}
+	}
+	rows, err := readLedgerStreams(ctx, conn, cursors, count, block)
+	return rows, proof, err
+}
