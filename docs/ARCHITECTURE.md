@@ -1,345 +1,122 @@
-# relay 架构与当前实现
+# Relay 架构与当前实现
 
-更新时间：`2026-08-02`
+核对基线：2026-12-14，Git `998a198`。下文描述源码和设计边界，不证明各进程已同版上线。部署事实见[运行记录](RUNTIME_PROCESSES.md)，优先级见[路线图](ROADMAP.md)。旧版设计可用 `git show 998a198:docs/ARCHITECTURE.md` 追溯。
 
-## 结论摘要
-
-relay 采用 Go + Python 的双语言架构：
-
-- Go 负责 9092 在线服务、标准化交易 API、多账户订单状态机、Redis Stream 对接、实时账表写入和健康监控。
-- Python 负责盘后对账、历史数据拉取、账户盈亏统计、研究侧脚本、验收脚本和批处理任务。
-- Python SDK 负责给策略开发者封装 9092 标准 API，统一请求模型、幂等键、订单状态查询和事件订阅。
-- 业务时间统一使用 `Asia/Shanghai`，盘前初始化、收盘后结算、A 股交易日、cron 调度、报表和页面展示都按东八区解释。
-
-当前前置程序已经在托管机房内网统一了各券商结构体和协议，relay 不直接对接券商 SDK，不处理柜台原生结构体，只面向前置服务提供的 `relay.stream.v1` Redis Stream 协议。
-
-## 系统边界
+## 从入口看系统
 
 ```text
-交易软件 / 策略 / 研究系统
-        |
-        | HTTP/WebSocket, port 9092
-        v
-relay Go 在线服务
-        |
-        | Redis Stream: relay:{env}:v1:{broker_id}:{gateway_id}:*
-        v
-托管机房前置服务
-        |
-        | 券商 SDK / 交易前置
-        v
-A 股实盘柜台
+证券命令   策略 / 终端 / SDK -> API -> orderflow -> Redis -> OC -> 柜台
+证券回报   OC -> Redis -> relay-worker -> PostgreSQL
+页面更新   PostgreSQL NOTIFY -> API LISTEN -> SSE -> 客户端重读账本
+盘后任务   cron -> Shell / Python jobs -> API / relayctl -> 绩效与核对记录
+行情日历   Meridian -> internal/market -> API / 绩效计算
+
+期货测试   /futures-test/ -> TEST API -> 期货命令登记 -> TEST Redis -> CTP OC
+期货回报   CTP OC -> TEST Redis -> relay-ctp-worker -> TEST PostgreSQL
 ```
 
-盘后任务：
+生产 API 和证券 worker 是两个进程。期货 TEST 是独立的数据、命令和权限域，不是给证券 API 增加一个环境参数。SDK 封装 HTTP 和 SSE，不直连 Redis 或柜台。业务时间统一为 `Asia/Shanghai`。
 
-```text
-调度器 / 手动任务
-        |
-        v
-relay Python jobs
-        |
-        +--> Redis / 前置查询回包
-        +--> PostgreSQL / MySQL 账表
-        +--> Meridian 数据源
-```
+| 需要定位的问题 | 首先查看 | 不在这里做什么 |
+| --- | --- | --- |
+| 进程、路由、配置、页面 | [服务装配](../cmd/relay-docs/main.go)、[配置](../internal/config/)、[页面](../cmd/relay-docs/web/) | 不从当前工作区推断线上能力 |
+| HTTP、权限、返回口径 | [api](../internal/api/)、[httpx](../internal/httpx/)、[credentials](../internal/credentials/) | 只读账户 GET 不发柜台查询；凭据与账本分开 |
+| 证券订单和回报 | [trading](../internal/trading/)、[orderflow](../internal/orderflow/)、[redisstream](../internal/redisstream/) | 不把命令接受、委托终态和逐笔成交合成一个状态 |
+| 持久化与通知 | [ledger](../internal/ledger/)、[worker](../internal/worker/)、[events](../internal/events/)、[迁移](MIGRATIONS.md) | 通知不替代持久账表，不靠重复通知重建历史 |
+| CTP 事实、执行、收件 | [futures](../internal/futures/)、[常驻收件](../cmd/relay-ctp-worker/) | 不复用证券资金、可卖或成交身份规则 |
+| 交易日任务和净值 | [Python jobs](../src/relay/jobs/)、[relayctl](../cmd/relayctl/)、[performance](../internal/performance/)、[market](../internal/market/) | Python 负责编排和质量报告，不另算一套正式净值 |
+| 策略侧读取 | [历史持仓](../internal/ledger/position_baseline.go)、[当前账户基线](../internal/accountbaseline/)、[SDK](../sdk/python/relay_sdk/) | 独立查询、历史数量基线均不代替当前可执行资源证明 |
 
-## Go 在线服务职责
+## 交易与收件
 
-1. 对外暴露统一 A 股交易接口，默认监听 `0.0.0.0:9092`。
-2. 管理多账户、多 broker、多 gateway 的路由关系。
-3. 按 Redis Stream 协议写入交易命令和查询命令。
-4. 消费 reply、order event、fill event、heartbeat、deadletter。
-5. 维护订单状态机，处理 accepted、working、filled、cancelled、rejected 等状态。
-6. 将订单、成交、资金、持仓、事件和错误写入持久化账表。
-7. 提供事件订阅能力，供交易软件和策略接收订单回报与成交回报。
-8. 暴露健康检查、组件状态、Redis lag、DLQ、pending query/trade 等监控接口。
-9. 提供 9092 页面内的接口测试台，支持 API 联调、响应查看和后续冒烟测试。
+### 编号与幂等边界
 
-当前 Go 工程模块：
+以环境、broker、gateway 和账户确定归属。物理前缀为 `relay:{env}:v1:{broker_id}:{gateway_id}`，entry 使用单一 `body`，协议为 `relay.stream.v1`。不能仅凭流名对账，仍要核对账户、会话和消息归属。
 
-| 包 | 职责 |
+| 身份 | 用途 |
 | --- | --- |
-| `internal/config` | YAML 配置加载、`docs/api/worker` 模式、多账户路由配置校验 |
-| `internal/db/migrations` | PostgreSQL migration runner 和版本记录 |
-| `internal/logging` | 结构化日志初始化，默认 JSON 输出 |
-| `internal/httpx` | HTTP request_id、中间件、统一 JSON envelope 和标准错误码骨架 |
-| `internal/api` | API handler、统一交易接口、SSE 事件流、依赖健康检查、任务状态和页面工作台 |
-| `internal/events` | 账本事件标准化、PostgreSQL `LISTEN/NOTIFY` 跨进程桥和 API 进程内 SSE hub |
-| `internal/ledger` | PostgreSQL 账本 repository，封装订单、成交、资金、持仓、任务和原始 stream 归档 |
-| `internal/market` | Meridian 同源薄代理客户端，不重新定义行情字段 |
-| `internal/orderflow` | 订单/撤单/刷新 API 编排，负责路由、幂等、草稿订单和 Redis command 发布 |
-| `internal/redisstream` | Redis Stream 命名、command envelope、消息解析、账本同步和只读探测 |
-| `internal/timeutil` | `Asia/Shanghai` 业务时区和 API 时间格式化 |
-| `internal/trading` | 统一交易接口 schema、枚举、基础校验、状态机语义和 `/v1/schema` 目录 |
-| `internal/worker` | worker 模式常驻进程，承接 Redis output stream 同步、checkpoint 和事件驱动自动刷新 |
+| `client_order_id` / `idempotency_key` | 调用方跟踪 / 防重复执行。同键不同意图拒绝，同键同意图核对原结果；批量不能混用新单与部分重放 |
+| `message_id` / `origin_message_id` | 关联命令与回包。撤单尝试还有自己的身份，拒撤不改变原单为已撤 |
+| `gateway_order_id` | 在账户和交易日内定位订单；不与原生 `order_id`、交易所流号或 CTP OrderSysID 混用 |
+| `fill_id` / `matched_at` | 识别逐笔成交及真实成交时刻。汇总行不替代逐笔；CTP v2 区分原生订单与方向，不按 TradeID 单独去重 |
+| Stream entry ID | 物理收件位点，不是成交号。原文重复投递可能产生不同位点 |
 
-## Python SDK 职责
+1. **发出。** 证券 [SubmitOrder](../internal/orderflow/service.go) 校验路由和意图，先做幂等预检和订单草稿占位。常规交易路径发布后归档命令；[发送前登记](../internal/orderflow/command_registration.go) 是显式 TEST 分支。普通查询走 `publishAccountQuery`。草稿、发送登记、Redis 发布及回包不是一个事务。
+2. **执行。** Relay 决定权限、时段、价格、数量、风险和结算。OC 做协议转换、原生身份保护、调用和结果投递。执行未知不换 ID 重报。OC 收到目标 Stream 的 XADD 成功响应和 entry ID 并持久保存后结束该条投递，不等待 Relay 确认。命令 ACK 由 OC 负责。
+3. **续收。** 证券独立 worker 对 `reply/event/hb/dlq` 使用 XREAD、原文归档、业务合并与位点。常规路径见[同步循环](../internal/redisstream/ledger_sync_loop.go)；[持久收件模式](../internal/redisstream/ledger_receipt_loop.go) 仅供配置清单约束下的独立 TEST worker。不得让两个写入方同时管理同一路由。
+4. **读结果。** accepted 不是成交或撤成。用订单和成交事件、匹配的查询事实核对；查询要查命令关联、结果类型、分页完整性和唯一成功末页。字段未知与查询不完整分别保留。DLQ 原文不是业务事件。
+5. **通知。** 独立 worker 通过 PostgreSQL NOTIFY 通知 API，API 广播 SSE。Hub 回放有界，遇到 `relay.gap` 从账本重读；不要因通知缺失重发命令。见[事件桥](RUNTIME_PROCESSES.md#事件桥)。
 
-1. 面向策略开发者封装 9092 HTTP/WebSocket 接口。
-2. 提供账户、资金、持仓、订单、成交查询方法。
-3. 提供单笔下单、批量下单和撤单方法。
-4. 统一生成和传递 `client_order_id`、`gateway_order_id`、`idempotency_key`。
-5. 提供 `wait_order_terminal` 和事件订阅能力。
-6. 保留实盘异步语义，不把 accepted 误报为最终成交或撤单成功。
+### 期货不是另一套证券账户
 
-SDK 设计见 [docs/PYTHON_SDK.md](/home/ti-relay-trader/docs/PYTHON_SDK.md:1)。
+[期货终端读模型](../internal/futures/terminal.go)与[报单](../internal/futures/order_execution.go)、[撤单](../internal/futures/cancel_execution.go)分开。命令登记、原文收件、查询组装、订单成交投影也分开。收件器处理历史输出不代表新会话就绪；重启要核验来源、epoch、原位点、新 session、连接代次、TradingDay 和分项能力。正常连续性通过后自动续接，不清状态，不让用户每日抄参数。
 
-`relay-sdk` 和现有交易日任务保持标准库实现，不把 pandas 作为公共或生产运行时依赖。绩效 golden fixture 或一次性离线 DataFrame 对账使用隔离环境，并由 `configs/constraints/quantstage-pandas.txt` 固定 `pandas==2.3.3`；券商交割单只做外部核验，不形成标准导入能力。未来若发布可选 DataFrame extra，其公共兼容范围为 `pandas>=2.3,<3`。跨服务继续传 JSON、CSV 或明确 schema 的 Arrow/Parquet，不传 pandas 对象或 pickle。详细口径见 [docs/PYTHON_DATAFRAME_POLICY.md](/home/ti-relay-trader/docs/PYTHON_DATAFRAME_POLICY.md:1)。
+飞泰固定 TEST 路由支持人工限价；暂停新报单不等于禁撤或禁查。测评已通过，不再重复采样。正式 CTP 等账户与环境；首期 CFFEX 日盘，OC 每日按计划启停，固定状态续用。通用编码不硬编码交易所白名单，TEST 豁免不进入生产。详见[职责边界](OC_RELAY_RESPONSIBILITY_SIMPLIFICATION_20261118.md)、[每日启停](OC_RELAY_DAILY_LIFECYCLE_COORDINATION_20261121.md)及[飞泰记录](OC_RELAY_FEITAI_DCE_TEST_PREPARATION_20261122.md)。
 
-当前主要 HTTP 接口：
+## 日任务、净值和策略基线
 
-| 模块 | 接口 |
-| --- | --- |
-| 健康检查 | `GET /healthz` |
-| 账户 | `GET /v1/accounts`、`GET /v1/accounts/{account_id}` |
-| 资金 | `GET /v1/accounts/{account_id}/asset`、`POST /v1/accounts/{account_id}/asset/refresh` |
-| 持仓 | `GET /v1/accounts/{account_id}/positions`、`GET /v1/accounts/{account_id}/positions/history`、`POST /v1/accounts/{account_id}/positions/refresh` |
-| 交易 | `POST /v1/orders`、`POST /v1/orders/batch`、`POST /v1/orders/{gateway_order_id}/cancel` |
-| 查询 | `GET /v1/orders`、`GET /v1/fills`、`GET /v1/transfers` 及对应历史查询、订单/成交刷新接口 |
-| 事件 | `GET /v1/events/stream` |
-| 交易日任务 | `GET /v1/jobs/runs`、`POST /v1/jobs/runs`、`POST /v1/settlements/snapshots`、`GET /v1/reconciliations/review-report` |
-| 绩效与研究 | `GET /v1/accounts/{account_id}/performance/daily`、`GET /v1/accounts/{account_id}/performance/series`、`GET /v1/accounts/{account_id}/performance/series.csv` |
-| 对账 | `GET /v1/reconciliations/breaks`、按交易日和账户聚合的只读人工复核报告 |
-| 行情薄代理 | Meridian instruments、adjust-factors、snapshots、bars、ETF PCF components/cash-components/status，以及 snapshot/bar SSE |
-| 监控 | `GET /v1/status`，当前覆盖 PostgreSQL、Redis、订单服务、行情代理、事件流、自动刷新、交易阶段和日流程任务摘要 |
+| 阶段 | 事实来源与交付物 | 不能推断的结果 |
+| --- | --- | --- |
+| 盘前 | `pre_open_init` 依据交易日及账户配置刷新，生成 open | 进程存活不证明具备交易权限 |
+| 盘后捕获 | `post_close_capture` 对照每笔查询的原命令、回包、末页和账本，生成 `broker_close` | 不把只更新了时间戳的旧行当完整查询 |
+| 收盘结算 | `post_close_settlement` 使用 `broker_close` 及行情生成派生 close 和核对结果 | 不回写券商原始快照，不等同于 CTP 柜台结算确认 |
+| 绩效发布 | [盘后脚本](../scripts/run-post-close-pipeline.sh) 选取配置、捕获、结算均满足的账户；`relayctl performance-rebuild` 计算成本和经济净值；`performance_daily` 对照试算和已发布版本 | 任务结束不证明每户已发布；provisional 不是最终清算 |
+| 权威复算 | [performance_canonical](../src/relay/jobs/performance_canonical.py) 检查 Meridian 日线水位、按需重建并比对版本 | 行情就绪不解决成本、现金或清算证据缺失 |
+| 策略读取 | [历史 close](CHRONOS_POSITION_BASELINE_RESPONSE_20261013.md) 证明指定日持仓；[当前账户基线](CHRONOS_CURRENT_ACCOUNT_BASELINE_RESPONSE_20261119.md) 还要求当下资源覆盖、分页身份和有效期 | 当前基线仍未完整发布；缺行不是零持仓，只读验证不等于执行授权 |
 
-## Python 任务职责
+**资产与收益分开。** 账户经济资产、外部现金流、收益率分母、累计单位净值是四个量。例如收盘采集后确认的同日出金减少期末资产，日内分母不追溯扣减；次日按实际期初资产计算。以已含出金的券商基数计量时不再叠加。规则由 [performance](../internal/performance/service.go) 管理，API 负责展示发布版本，前端不得另算正式净值。
 
-1. 盘前初始化：确认交易日、依赖、账户路由、Redis 位点、刷新初始资金持仓并写入 `asset_snapshots(open)` 日初资产快照，建立风险基线。
-2. 收盘后结算：追平回报、刷新终态账本、生成 `asset_snapshots(close)` 和日终持仓快照，编排对账和盈亏输入。
-3. 盘后对账：柜台查询结果、Redis 事件流水、内部账表三方核对。
-4. 历史数据：通过 Meridian `bars` 拉取账表计算所需的日线/分钟线行情，通过 ETF PCF cash-components 读取最小申赎单位；`metadata/instruments`、`snapshots` 和 level1 snapshot SSE 仅作为交易页面代码补全、行情展示和当前持仓实时估值薄代理。
-5. 盈亏统计：日内/日终账户权益、持仓市值、浮动盈亏、已实现盈亏、费用、回撤、收益率。
-6. 数据修复：重放 Redis 事件、补写账表、修复状态机断点。
-7. 验收脚本：对接 `docs/THIRD_PARTY_INTEGRATION_GUIDE.md` 里的 Redis Stream 验收流程。
-8. 研究侧导出：为策略和研究软件生成标准 CSV、Parquet 或数据库视图。
+公式和质量条件见[绩效设计](PERFORMANCE_ANALYSIS_DESIGN.md)及[接口口径](TRADING_API_SCHEMA.md)。[交易日流程](TRADING_DAY_WORKFLOW.md)管理日程，[数据模型](DATA_MODEL.md)管理表定义，[SDK 文档](PYTHON_SDK.md)管理消费方式。数据缺口和补发布结论只记入专项记录，不改原任务历史。
 
-## 多账户模型
+## 架构评审与优化顺序
 
-relay 的核心域对象建议如下：
+方法：核对 Git 跟踪文件、Go 包依赖、生产与 TEST 启动分支、任务脚本、SDK 和页面消费逻辑。以下是源码级判断和建议，不是线上故障判定，也不表示已完成整改。优先修正影响权限、数据一致性和操作判断的边界，再拆大文件。维持现有 API、独立 worker、独立 TEST 和 PostgreSQL，不先引入新服务或消息总线。
 
-| 对象 | 说明 |
-| --- | --- |
-| `Account` | 资金账户，包含 account_id、所属券商 broker_id、gateway_id、交易权限、启停状态；broker_id 不与别名或前置实例混用 |
-| `Gateway` | 前置服务实例，包含 env、broker_id、gateway_id、Redis stream prefix、心跳状态 |
-| `Order` | relay 标准订单，使用 gateway_order_id 作为跨系统主键 |
-| `Fill` | 成交事实，优先按 account_id + trade_date + gateway_order_id + fill_id 或同日 match_stream_id 去重 |
-| `ComponentTransfer` | ETF 申赎成分股划转事实，不进入普通成交和成交额口径 |
-| `Position` | 持仓快照和可卖数量，需考虑 A 股 T+1 |
-| `CashLedger` | 资金流水、冻结、解冻、成交扣款、费用 |
-| `ReconciliationRun` | 一次盘后对账任务 |
-| `ReconciliationBreak` | 对账差异项 |
+### 先修边界与业务结果
 
-账户路由规则：
+**1. 文档发布范围与交易服务隔离。** [门户](../cmd/relay-docs/main.go) 的 `runDocsPortal` 同时装配交易 API、文档、文件浏览和下载。文档目录有注册表，文件读取和目录展示却没有使用同一份可公开资源清单。工作目录的 Git 忽略规则不是对外访问策略。未验证外层代理规则，也没有据此判定文件已泄露。
 
-1. `account_id` 必须能映射到唯一的 `broker_id + gateway_id + stream_prefix`。
-2. 下单、撤单、查询都必须带 `account_id`。
-3. `gateway_order_id` 由 relay、调用方或 OC 生成，必须在 `account_id + trade_date` 范围内唯一。
-4. 同一个 Redis 输出流可能有多账户消息，消费端必须按 `account_id`、`origin_message_id`、`gateway_order_id` 过滤。
-5. `GET /v1/account-routes` 是生产和测试环境的只读路由诊断入口，展示每个账户的查询/交易权限、只读状态、环境和 Redis `cmd.trade/cmd.query/reply/event/hb/dlq` key。
-6. `broker_id` 是账户所属券商的稳定标签。当前生产账户均为 `huaxin`；未来新增券商使用各自标签和适配能力，不能继承华鑫“仅见极速柜台资金”的假设。
+- 建议只从独立公开资源目录或内嵌文件系统提供已登记文档、静态资源和 SDK。生产默认不提供项目浏览；必须保留的文档原文下载也走同一清单。不要靠追加一份忽略名单解决。
+- 验收：用临时目录和合成文件做 HTTP 测试，公开文档、原文与下载正常，未登记内容及指向目录外的链接不可见。再按授权核对部署边界，不读取真实私有数据。
 
-## Redis Stream 实现口径
+**2. 运行时不应自行决定发布版本。** [盘后 Shell](../scripts/run-post-close-pipeline.sh) 的 `build_relayctl` 与 [Python 权威任务](../src/relay/jobs/performance_canonical.py) 的同名函数都对比修改时间、编译并替换 `relayctl`。两者扫描范围还不同。即使配置了 `RELAYCTL_BIN`，路径也不等于版本锁定。工作区改变后，盘后计算与 API 预览可能使用不同版本。
 
-relay 与前置服务之间只使用 `relay.stream.v1`。Redis 只承担前置通信和事件传输，不作为最终账本。
+- 建议生产仅使用已核验的不可变发布物；一次生成清单，记录 API、worker、CLI、任务代码、SDK 与迁移兼容范围。开发自动构建显式启用。任务报告保留实际版本，禁止自动覆盖指定程序。
+- 验收：隔离目录内修改源码时间不改变生产模式的程序摘要；程序缺失或摘要不符时在写入前报告失败。两条任务入口使用同一发布版本，回滚可验证。
 
-每个账户路由对应一个 `stream_prefix`：
+**3. 净值和核对记录应一起发布。** [常规 CLI](../cmd/relayctl/main.go) 在持久模式先试算、再计算并写成本和净值；[CalculateEconomicNAV](../internal/performance/service.go) 依次写 NAV 及核对记录。默认仓库基于数据库连接池，不能保证后一步失败时前一步回滚。已有显式事务的专项修复与只读预演不属于这条风险路径。
 
-```text
-relay:{env}:v1:{broker_id}:{gateway_id}
-```
+- 先让同账户、同日的净值版本切换和对应核对在同一事务完成；可复用 [ledger](../internal/ledger/performance.go) 传入事务的能力。明确成本是否独立提交及重跑规则，避免在持锁时请求行情。试算与提交比对输入版本，避免第二次计算静默换源。
+- 验收：注入核对写失败，旧 current 保持不变，无孤立新版本；并发发布、重复触发、输入变化和多账户部分失败有确定结果。收盘后资金变动和回购本金不得重复计算。
 
-完整 stream 由 prefix 加 role 组成：
+**4. 区分任务完成、试算质量与每户发布。** [日常报告](../src/relay/jobs/common.py) 的 `run_daily_performance` 先从试算取公式版本，只有试算 ready/attention 且版本匹配才计为已发布。试算超时会同时失去公式版本和发布状态；反过来，查询已发布版本失败也不能证明“仅试算”。[权威任务](../src/relay/jobs/performance_canonical.py) 允许 `canonical_completed=true` 与 `completed_with_account_issues=true` 同时出现。[任务页](../cmd/relay-docs/web/static/job-status.js) 的 `dailyState` 主要看运行状态，`finalResult` 在有版本比较时提前返回，可能漏掉阻断户数。
 
-| Role | Stream | 方向 | 当前用途 |
-| --- | --- | --- | --- |
-| `cmd.trade` | `{prefix}:cmd.trade` | relay -> 前置 | `order.submit`、`order.batch.submit`、`order.cancel` |
-| `cmd.query` | `{prefix}:cmd.query` | relay -> 前置 | 资金、持仓、订单、成交查询刷新 |
-| `reply` | `{prefix}:reply` | 前置 -> relay | command 回包、分页查询结果、拒单/失败信息 |
-| `event` | `{prefix}:event` | 前置 -> relay | `order.event`、`fill.event` 持续推送 |
-| `hb` | `{prefix}:hb` | 前置 -> relay | 读取最新心跳并按 gateway/account 聚合；原始消息继续归档 |
-| `dlq` | `{prefix}:dlq` | 前置 -> relay | 死信原始归档；告警和处置状态仍待补充 |
+- 发布存在性以同账户同日的当前版本为准，区分本次新写、已有、已证实不存在、读取未知；另列价格来源和复核结果。核对本次写入要比对 CLI 回执及版本，不能用旧行抵扣。页面与[告警](../src/relay/jobs/alerts.py)共用同一报告，不因单户阻断重跑所有账户。
+- 验收：用[12月14日两户差异](PERFORMANCE_BLOCK_REVIEW_20261211.md#12月14日盘后报告差异)做脱敏夹具，预期“任务完成、暂定发布一户且复核超时、另一户未发布”。另测全部阻断、读取失败、仅试算、等待行情和未启用。
 
-每条 Redis Stream entry 只使用一个 `body` field，值为 JSON 字符串。relay 写入 command 时生成统一 envelope：
+### 哪些重叠应当收敛
 
-```json
-{
-  "protocol": "relay.stream.v1",
-  "message_type": "command",
-  "message_id": "msg-order-submit-...",
-  "request_id": "relay-...",
-  "correlation_id": "relay-...",
-  "idempotency_key": "order:00030484:gw-...",
-  "action": "order.submit",
-  "payload": {},
-  "sent_at": "2026-06-14T10:30:00+08:00"
-}
-```
+| 位置 | 判断 | 最小改法与验收 |
+| --- | --- | --- |
+| [独立 worker](../internal/worker/worker.go) 与 [内嵌同步](../cmd/relay-docs/main.go) | 同步循环已共享，但自动刷新、批次、流角色和回调装配重复。独立模式含 hb，内嵌模式不含；独立入口开启 PG 通知，兼容 worker 模式默认未开启 | 共用选项构造，显式传入角色、事件出口和就绪检查。对照三种入口的流列表、位点、刷新和通知；禁止双写 |
+| 证券普通发布、TEST 登记与期货登记 | 都有命令身份、发布与不确定结果，但保证不同。证券常规路径存在“已发布、归档失败”窗口；仅有草稿不能覆盖撤单、查询和所有发送证据 | 先统一发布结果与故障测试，不直接共用表或打开 TEST 开关。补断点：发布前、响应丢失、归档失败、重复同键与异意图。未闭合前不作为 Chronos 完整性证明 |
+| [任务调度](../scripts/trading-jobs-cron.sh)、配置、[任务页](../cmd/relay-docs/web/static/job-status.js) | cron、配置和前端兜底各存部分时刻；配置状态不证明实际安装 | 从同一任务定义生成计划和展示元数据，保留依赖触发关系；先加只读比对，验证假日、禁用和时区，不自动改 cron |
+| API 和 CLI 初始化绩效服务 | 共用计算核心，但在多个入口拼装公式版本、容差、费率与数据依赖。CLI 还混有大量一次性历史修复 | 日常 API/CLI 共用配置映射，保留可注入时钟和只读存储。历史命令单独分组，冻结原口径与证据；用同一输入比较金额、质量标记、版本与写入范围 |
+| 终端、SDK、Go 契约 | 前端提示、SDK 输入检查与后端最终校验必需；状态和字段解释不应分别演变 | 复用 [testdata](../testdata/) 的脱敏输入做跨端契约测试，覆盖终态、拒撤、分页、空结果和未知。分别验证 SDK 源码、发布包与 API 能力 |
+| 同包小工具 | [feeQueryOffset](../internal/ledger/fees.go) 与 [queryCursorOffset](../internal/ledger/repository.go) 函数体相同；[ledger_sync.go](../internal/redisstream/ledger_sync.go) 有相同的 firstTime / firstNonZeroTime | 下次触及对应包时合并并保留边界用例。不为几行代码引入跨层公共包 |
 
-output stream 消费由 `internal/redisstream` 统一解析。所有消息先归档到 `raw_stream_messages`，再根据类型进入标准账表：
+**不建议合并：** OC 的 SDK 执行与 Relay 的交易决策；证券与 CTP 的订单、成交身份和冻结规则；原始收件与业务投影；券商快照与派生估值；历史 close 与当前账户有效性；发布净值与研究重演。它们分别回答不同问题，不能用减少文件数替代证据边界。
 
-1. `reply + asset_page` 写入 `asset_snapshots(intraday)`。
-2. `reply + position_page` 写入 `positions`。
-3. `reply + order_page` upsert `orders`，保留 item 级 `status_message/cancel_reason/adapter_context`，必要时补 `relay-summary:<gateway_order_id>` 汇总成交；空 completed final 页只收口查询，不覆盖前序订单。
-4. `reply + fill_page` 幂等写入 `fills`。
-5. `reply.status=rejected/failed` 且 action 为下单类时，回写草稿订单为 `rejected` 并保留 `reject_code/reject_message/adapter_context`；`BROKER_NOT_READY` 属于柜台会话未就绪的瞬时状态，只归档原始回包，不写业务拒单。
-6. `event + order.event` 更新订单主表并追加 `order_events`。
-7. `event + fill.event` 写入 `fills`。
-8. `hb/dlq` 当前原始归档，后续进入 gateway 状态和告警页面。
+### 按职责拆分的顺序
 
-docs/api 进程和正式 worker 复用同一套同步实现，但生产只允许独立 worker 消费 output stream，API 进程专注 HTTP、页面和 SSE。消费位点写入 `stream_checkpoints(stream_key)`，重启后从 `last_stream_id` 继续 `XREAD`；如果没有 checkpoint，则按配置起点从 `0` 追赶历史。重复消费依靠 PostgreSQL 唯一约束和 `ON CONFLICT` 保持幂等。
+以下是基线源文件行数，表示改动集中度，不是运行性能结论。先补行为测试，按功能移动，保持原包、路由和对外格式；不做一次性全库重写。
 
-worker 成功落账后向固定 PostgreSQL channel 发布版本化账本事件，API 通过长期 `LISTEN` 连接接收并广播为 SSE。API Hub 为事件分配带进程 epoch 的单调 ID，并保留最近 2,048 个事件用于同进程 `Last-Event-ID` 回放；API 重启、回放窗口过期、慢消费者或事件桥重连均发出显式 `relay.gap`，要求客户端从 PostgreSQL 完整对账。数据库通知只传递已脱敏的状态摘要，不承载原始柜台报文，也不被当作持久事件存储；连接中断会自动重连，并在 `/v1/status.dependencies.event_bridge` 中暴露状态。独立 worker 通过仅回环地址可访问的 `/readyz` 提供存活/就绪检查，API 将结果展示为 `dependencies.worker`。详细启停、日志和回滚口径见 [RUNTIME_PROCESSES.md](/home/ti-relay-trader/docs/RUNTIME_PROCESSES.md:1)。
+| 位置 | 先拆什么 | 保护条件 |
+| --- | --- | --- |
+| `internal/api/server.go` 6,401 行 | 绩效查询、序列组装及 CSV，其次账户和任务 handler | HTTP 状态、分页、空值与 CSV 对照；GET 不触发刷新 |
+| `internal/ledger/repository.go` 4,527 行；`internal/redisstream/ledger_sync.go` 2,680 行 | 分开命令、订单成交、归档与查询投影；保持一个事务入口 | 重复、乱序、缺页、原文冲突及位点恢复测试 |
+| `trade-terminal.js` 8,428 行 | 参考已分出的期货脚本，先拆绩效表、图表及请求生命周期，保留一个当前账户状态 | 切账户、取消过期请求、手填价格、通知缺口和成交刷新 |
+| `sdk/python/relay_sdk/client.py` 2,977 行；`src/relay/jobs/common.py` 1,564 行 | 保留 SDK 公共入口，分离资源请求；任务按查询收口、快照、质量报告分组 | 调用签名、幂等键、超时和历史报告兼容 |
+| `cmd/relayctl` 56 个非测试 Go 文件，其中 22 个文件名带八位日期 | 先区分日常命令、研究回放、历史修复，不删除旧命令 | 历史审批范围和源码指纹测试不变；未确认的写操作默认关闭 |
 
-订单和成交落账后，服务端会通过自动刷新调度器按账户合并触发 `account.asset.query` 和 `account.positions.query`，默认 2 秒 debounce、20 秒 cooldown，避免每条订单推送都查询柜台。
-
-Redis Stream 详细协议、排错和重放口径见 [docs/REDIS_LEDGER_SYNC.md](/home/ti-relay-trader/docs/REDIS_LEDGER_SYNC.md:1) 与 [docs/THIRD_PARTY_INTEGRATION_GUIDE.md](/home/ti-relay-trader/docs/THIRD_PARTY_INTEGRATION_GUIDE.md:1)。
-
-华鑫 OC 托管模式的登录凭据不进入上述 Stream。Relay 使用 `oc.secret.v1` 将每账户凭据加密为版本化 Redis String，OC 只读本账户密文；轮换顺序、心跳门禁、Web/CLI 运维入口和逐账户上线步骤见 [OC_CREDENTIAL_MANAGEMENT.md](/home/ti-relay-trader/docs/OC_CREDENTIAL_MANAGEMENT.md:1)。
-
-## 数据与基础设施依赖
-
-当前内网资源入口：
-
-| 资源 | 用途 |
-| --- | --- |
-| `http://doc.quantstage.com` | 内网服务资源文档，例如 MySQL、PostgreSQL、Redis 等 |
-| `http://meridian-data.quantstage.com` | A 股基础数据与行情数据文档门户 |
-| `docs/THIRD_PARTY_INTEGRATION_GUIDE.md` | 前置服务 Redis Stream 对接手册 |
-
-Meridian 当前纳入 relay 规划的市场数据契约入口：
-
-- `GET /v1/contracts/market`
-- `GET /v1/market/bars`
-- `GET /v1/market/snapshots`
-- `GET /v1/stream/market/bars`
-- `GET /v1/market/etf-components`
-- `GET /v1/market/etf-cash-components`
-- `GET /v1/market/etf-pcf-status`
-
-P8 价格和基准计算只依赖 `bars`，ETF T0 额外使用 PCF 最小申赎单位做数量约束。交易端暂不接入实时 level2，也不规划 `trades/orders/order-queues`。Meridian SDK `0.1.28` 的 replay/task/cursor、分钟线分块和行业分类能力归 Prism/回测边界；`metadata_instrument.v2` 的 `price_tick/price_decimals` 是 Relay/Chronos 唯一价位规则来源。Relay 不引入 Meridian Python 包运行时依赖，核心继续使用 Go HTTP 薄客户端；当前交易范围为沪深，北交所留作未来升级。
-
-不要把内网资源里的密码、Token、生产账号、柜台地址写入仓库。
-
-## 持久化实现
-
-PostgreSQL 是 relay 账表主库：
-
-1. 最终账户交易数据、订单数据、成交数据、资金持仓快照和盘后对账结果必须落盘。
-2. 交易账表天然关系型，适合强约束和审计查询。
-3. 盘后对账、盈亏统计、跨账户聚合查询更适合 SQL。
-4. Redis 只作为前置通信、短期状态和消费位点协调，不作为最终账本。
-5. PostgreSQL 访问方式查阅 `http://doc.quantstage.com`，仓库不保存真实连接串或密码。
-
-数据模型和字段映射见 [docs/DATA_MODEL.md](/home/ti-relay-trader/docs/DATA_MODEL.md:1)。
-
-当前表和视图：
-
-| 表 | 说明 |
-| --- | --- |
-| `accounts` | 账户配置与状态 |
-| `gateways` | 前置服务和 Redis stream 路由 |
-| `orders` | 标准订单主表 |
-| `order_events` | 订单状态事件流水 |
-| `fills` | 成交流水 |
-| `positions` | 当前持仓 |
-| `position_snapshots` | 持仓快照，按 `snapshot_type=open/close/intraday/reconcile` 区分盘前、盘后等口径 |
-| `cash_ledger` | 资金流水 |
-| `asset_snapshots` | 账户资产快照 |
-| `reconciliation_runs` | 对账批次 |
-| `reconciliation_inputs` | 对账输入摘要 |
-| `reconciliation_breaks` | 对账差异 |
-| `stream_checkpoints` | Redis output stream 消费位点 |
-| `job_runs` | 盘前初始化、收盘后结算等任务运行记录 |
-| `research_account_daily_performance_v1` | 研究侧账户日绩效导出 view |
-| `research_order_fill_export_v1` | 研究侧订单成交关联导出 view |
-
-## 编号与幂等边界
-
-relay 同时保留本地、前置和交易所三个订单编号口径：
-
-| 编号 | 字段 | 唯一范围 | 用途 |
-| --- | --- | --- | --- |
-| 本地请求/委托 ID | `client_order_id` | `account_id` 内唯一，非空时有唯一索引 | 策略或页面侧追踪请求 |
-| 北向订单主键 | `gateway_order_id` | `account_id + trade_date` 内唯一 | relay 与前置之间的订单关联、撤单、事件归属和账本主键 |
-| 前置/柜台订单 ID | `order_id` | 柜台当日口径 | 排查柜台回报和券商侧订单 |
-| 交易所委托流号 | `order_stream_id` | 交易所当日口径 | 与交易所回报、成交回报交叉校验 |
-
-下单接口会在写 Redis 前使用 insert-only 写入本地草稿订单，依靠非空 `orders(account_id,idempotency_key)` 部分唯一索引完成数据库原子占位。若调用方没有传 `gateway_order_id`，relay 会生成 `gw-*`；若没有传 `client_order_id`，默认使用 `gateway_order_id`；若没有传 `idempotency_key`，单笔默认使用 `order:{account_id}:{gateway_order_id}`。
-
-下单幂等的预检顺序：
-
-1. 先查询账户下最新同 `gateway_order_id` 订单，并核对请求 `trade_date`。
-2. 如果同一 `gateway_order_id` 已存在但 `idempotency_key` 不同，返回冲突，不发布 Redis 命令。
-3. 如果同一 `gateway_order_id + idempotency_key` 已存在且核心 payload 一致，返回已有订单并标记 `replayed=true`。
-4. 如果同一 `gateway_order_id + idempotency_key` 已存在但 payload 不一致，返回 `IDEMPOTENCY_CONFLICT`。
-5. 如果 `gateway_order_id` 不存在，再查 `orders(account_id, idempotency_key)`；同一幂等键指向不同订单或不同 payload 时返回冲突。
-6. 预检后再以 insert-only 原子占位；若并发请求同时越过预检，数据库唯一冲突会触发同样的回查，相同 payload 返回 replay，冲突 payload 返回 `IDEMPOTENCY_CONFLICT`，均不重复发布 Redis 命令。
-
-批量下单对整批有一个 `idempotency_key`，每个子订单也会拥有独立 `gateway_order_id` 和子订单幂等键。当前实现不允许同一批中混合“已重放订单”和“新订单”，避免部分重放导致重复下单语义不清。
-
-成交去重以当日订单作用域为准：优先使用 `account_id + trade_date + gateway_order_id + fill_id`，缺少稳定成交流号时使用包含交易日的 `account_id + order_stream_id + match_timestamp + qty + price` fallback。`fill_id/match_stream_id` 只要求在同一当日订单内稳定。
-
-## 关键语义
-
-1. `reply.status=accepted` 只代表前置服务接受命令，不代表交易所接单或成交。
-2. 订单最终状态以 `order.event` 为准。
-3. 成交事实以 `fill.event` 为准，不从订单累计成交差分反推成交明细。
-4. 撤单 accepted 不等于撤单成功，最终仍以订单事件为准。
-5. 查询必须等待 `status=completed` 且 `chunk.is_last=true`。
-6. 交易命令必须使用稳定的 `idempotency_key`。
-7. 业务时间、交易日和 cron 调度统一使用 `Asia/Shanghai`；交易日判断和非交易日最近交易日回退以 Meridian 为准。
-8. 每个交易日必须有 `pre_open_init` 盘前初始化和 `post_close_settlement` 收盘后结算两个主流程。
-9. DLQ、pending_trade_count、pending_query_count 必须纳入监控。
-
-## 当前主链路
-
-单笔下单：
-
-```text
-策略/页面/SDK
-  -> POST /v1/orders
-  -> 账户路由和交易权限校验
-  -> gateway_order_id/idempotency_key 预检
-  -> PostgreSQL orders 草稿落盘
-  -> Redis {prefix}:cmd.trade XADD order.submit
-  -> raw_stream_messages 归档 command
-  -> 前置 reply/event/fill.event 回流
-  -> relay-worker 合并 orders/order_events/fills
-  -> PostgreSQL NOTIFY 账本事件
-  -> relay-api LISTEN 并广播 order.changed/fill.changed SSE
-```
-
-查询刷新：
-
-```text
-页面/SDK
-  -> POST /v1/accounts/{account_id}/asset|positions|orders|fills/refresh
-  -> Redis {prefix}:cmd.query XADD account.*.query/order.list.query/fill.list.query
-  -> 前置 reply asset_page/position_page/order_page/fill_page
-  -> PostgreSQL asset_snapshots/positions/orders/fills
-  -> 按 origin_message_id 校验唯一 completed final 查询终态
-  -> 本地 GET 查询和 SSE/轮询刷新页面
-```
-
-盘前和盘后任务不能只以 `updated_at` 判断刷新成功。每个 refresh receipt 的 `message_id` 必须关联到唯一 `completed` reply，且 `result_type` 与 action 匹配、`chunk.is_last=true`；失败、缺终态或矛盾终态会独立阻断该账户快照。生产 OC 当前由部署计划在交易日 `15:30 Asia/Shanghai` 关闭，`15:01` 权威结算处于有效查询窗口内，Relay 不把本机 `15:10` 行情采集关闭任务解释为 OC 离线。
-
-收盘后结算：
-
-```text
-15:01 cron/manual python -m relay.jobs.post_close_capture
-  -> 只校验 DB/Redis/order service/event stream，不把 Meridian 作为依赖
-  -> 触发资金/持仓/订单/成交/费用 refresh，并校验唯一 completed final
-  -> POST /v1/settlements/snapshots(snapshot_type=broker_close)
-  -> 固化不可变券商最终资金/持仓
-  -> 成功账户触发 python -m relay.jobs.post_close_settlement
-  -> 校验 Meridian，读取 broker_close 而不再查询 OC
-  -> POST /v1/settlements/snapshots(snapshot_type=close,input_snapshot_type=broker_close)
-  -> 写入 close 资产快照、持仓快照、reconciliation run/input/break
-  -> 成功后触发 performance_daily
-  -> POST /v1/jobs/runs
-  -> /jobs 和 /v1/status 展示任务结果
-```
-
-模拟撮合边界：relay 暂缓内置模拟柜台。实盘接口调试使用券商测试环境；基于历史行情的模拟撮合放在回测引擎。如未来接入外部模拟柜台，也应通过前置服务和 Redis Stream 协议进入 relay。
+验证入口：[测试索引](../tests/README.md)、[数据依赖约定](PYTHON_DATAFRAME_POLICY.md)、[备份恢复](DATABASE_BACKUP_RESTORE.md)。拆分前后分别跑受影响模块回归；线上演练、迁移、切换和交易必须单独授权。

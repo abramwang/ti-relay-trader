@@ -92,6 +92,17 @@
 - 已核对生产接口及终端资金影响表、图表单笔标记。当日收益与累计单位净值不变，下一日隔夜变动不再包含该笔出金。未把其他清算差额推断为费用。
 - 证据和备份仅存本机私有目录 `.runtime/debt5-cash-20261214/`。本次数据补记未重启服务；历史复算须使用支持收盘快照后外部现金调整的版本。
 
+### 12月14日盘后报告差异
+
+本轮仅核对本机盘后报告及生产库当前版本，未重跑任务或改写报告。`performance_daily` 的 `job_runs` 为 succeeded，但报告为两户 blocked、零户 published。对照 `/var/log/relay/reports/` 下相同目标日的发布与质量报告：
+
+| 账户 | 发布结果及数据库证据 | 后续质量复核 |
+| --- | --- | --- |
+| 债享5号 | 成本 calculated，NAV persisted=true，当前 v1 provisional，使用 Level1 回退 | 随后 `preview_economic_nav` 超时，日报列为 blocked。已发布不代表日线权威复算已完成 |
+| 富盈13号 | 成本和 NAV 均 blocked，persisted=false，当前版本截至 12-10 | `previous_cost_state_gap`、`previous_economic_nav_gap`，应从 12-11 核对输入 |
+
+这不是两户都缺少净值。复核超时先查当前版本和来源，不自动重发或归零；真实缺口按证据续接。检查时本机 `performance_canonical.json` 的目标日仍为 12-11，不能当作 12-14 的复算结果。建议拆开报告口径，见[架构评审](ARCHITECTURE.md#先修边界与业务结果)。
+
 ## 已核对的启停记录
 
 以下时刻均按北京时间；仅确认日期的记录不填午夜或猜测秒数。记录的是用户决定/配置操作，不是当时柜台登录状态。

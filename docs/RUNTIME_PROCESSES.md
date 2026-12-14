@@ -13,6 +13,18 @@
 - 12月14日09:52（北京时间）在上述 API 发布源码副本上仅应用 `53f3f99` 的 `internal/api` 和 `internal/performance` 变更。仅重启 API，校验运行文件 SHA256 为 `446f80c32252b2d6b21297580b6d32cafbd6189a50cc56d6f8e9faf52f5631c5`。盘后 `.runtime/bin/relayctl` 单独由干净的 `53f3f99` 构建，SHA256 为 `f9d29be1f763d141ac8750e9d432b97c6dd959d44147ab73b5ffeac8a479f76a`。两者原程序均已备份，发布源码副本、测试及核对材料在本机私有 `.runtime/debt5-release-20261214/`。未重启 worker、操作 TEST、改配置或迁移数据库。
 - 重启前后 API 为 production，账号字段逐项一致，数据库、Redis、行情、事件桥和外置 worker 正常。业务摘要仍为 `degraded`：涌盈未完成柜台登录，五条流的原错误标识、计数未变。债享、富盈在线，核验时命令 pending 和总 lag 为 0。历史复算及新日验收边界见[绩效核验记录](PERFORMANCE_BLOCK_REVIEW_20261211.md#债享12月14日补发布)。
 
+### 12月14日盘后 CLI 版本复核
+
+上午的发布摘要是时点记录。当天盘后日志在 12-14 结算成功之后出现 `building relayctl`。复核时默认 `.runtime/bin/relayctl` 的构建信息为 `cb021a5`、`vcs.modified=false`，文件 SHA256 为 `54497fb4f03e692dca7ff58b040f5439d68b0cdf715b26ecba8405d7b34857de`。这不证明 API 或 worker 同步更新，也不是每次任务使用的程序摘要。
+
+后续 `998a198` 的现金调整代码比此程序新。两套盘后任务均有按时间戳重建逻辑，指定路径不等于固定版本。任务前应分别核对实际程序、任务代码和发布清单，见[架构评审](ARCHITECTURE.md#先修边界与业务结果)。以下检查不启动服务或构建：
+
+```bash
+go version -m "${RELAYCTL_BIN:-.runtime/bin/relayctl}"
+sha256sum "${RELAYCTL_BIN:-.runtime/bin/relayctl}"
+curl -fsS http://127.0.0.1:9092/healthz
+```
+
 ## 交易暂停与监控
 
 涌盈暂停期间不例行检查柜台登录，也不将其列为待恢复登录的账户。12月14日的监控调整仅针对生产证券账户：交易配置关闭且最新已生效的账户启停记录为 `trading_paused` 时，运维页单列“交易已暂停”，跳过登录心跳与登录异常查询，不计入在线率分母。普通只读账户照常监控；恢复交易或记录查询失败时不静默。
