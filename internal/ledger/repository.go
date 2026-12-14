@@ -272,6 +272,7 @@ type RawStreamSummaryBucket struct {
 type PerformanceCashEvent struct {
 	EntryID       string  `json:"entry_id,omitempty"`
 	Kind          string  `json:"kind"`
+	Purpose       string  `json:"purpose,omitempty"`
 	Amount        float64 `json:"amount"`
 	EffectiveAt   string  `json:"effective_at,omitempty"`
 	TimePrecision string  `json:"time_precision"`

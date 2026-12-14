@@ -719,12 +719,16 @@ etf_settlement_estimate = iopv_exit_value - linked_component_sales - estimated_f
 open_etf_settlement_asset = sum(confirmed_fund_refund.released_estimate)
 open_economic_nav = open_visible_cash + meridian_open_position_value + open_etf_settlement_asset
 etf_settlement_variance = confirmed_fund_refund.receipt_amount - confirmed_fund_refund.released_estimate
-base_close_nav = close_visible_cash + meridian_close_position_value + etf_settlement_estimate
+base_close_nav = close_visible_cash + post_close_external_net_flow + post_close_settlement_cash + meridian_close_position_value + etf_settlement_estimate
 principal_receivable = reverse_repo_principal - principal_already_in_visible_cash
 close_economic_nav = base_close_nav + principal_receivable
 account_day_pnl = close_economic_nav - open_economic_nav - external_net_flow - settlement_adjustment
 daily_return = account_day_pnl / (open_economic_nav + sum(weight_i * external_flow_i))
 ```
+
+常规快照口径中，`post_close_external_net_flow` 仅取已确认、与快照同一交易日且严格晚于现金采集时刻的外部资金净额。要求 `broker_time_provided=true` 或 `effective_time_precision=second`，仅有日期的记录不参与此调整。非零时在 `pnl_components.cash_bridge` 保留净额及 `close_cash_captured_at`，标记 `external_flow_after_close_snapshot`。原快照不变，调整额不作为待结算资产；使用已含出入金的券商资产基数时不再叠加。
+
+已确认的外部出金若显式标记 `raw_payload.purpose=performance_fee_withdrawal`，则 `performance/series` 的 `cash_flow_events[]` 可返回同名用途，`kind` 仍为 `external`。不按金额或银行摘要推断用途，不再另记策略费用。15:00 及以后有准确时刻的出入金在当日收益率分母中的权重为零。
 
 当存在显式确认的 `asset_snapshots(snapshot_type=reconcile)` 券商资产基数时，v2.6 使用 `open_economic_nav = reported_open_total_asset + open_outstanding_etf_settlement_asset` 和 `close_economic_nav = reported_close_total_asset + close_outstanding_etf_settlement_asset + principal_receivable`。启用记录必须同时通过来源、`recurring_import=false`、文件 SHA-256、券商资产连续恒等式以及 ETF 待结算增量校验；否则继续 blocked。该分支不覆盖 OC 原始 `open/broker_close/close` 快照，也不把历史券商文件建设为日常导入。
 

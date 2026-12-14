@@ -57,6 +57,9 @@ func performanceCashEvents(nav ledger.PerformanceNAV) []ledger.PerformanceCashEv
 		if event.EntryID == "" {
 			event.EntryID = stringFromMap(row, "flow_id")
 		}
+		if amount < 0 && row["purpose"] == "performance_fee_withdrawal" {
+			event.Purpose = "performance_fee_withdrawal"
+		}
 		precision := stringFromMap(row, "effective_time_precision")
 		if precision == "" {
 			if weight, ok := floatFromAny(row["weight"]); ok && weight == 0.5 {

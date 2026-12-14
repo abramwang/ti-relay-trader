@@ -165,6 +165,7 @@ type EconomicNAVValuationSummary struct {
 	OpenPositionValue        float64 `json:"open_position_value"`
 	OpenETFSettlementAsset   float64 `json:"open_etf_settlement_asset"`
 	CloseVisibleCash         float64 `json:"close_visible_cash"`
+	PostCloseExternalNetFlow float64 `json:"post_close_external_net_flow,omitempty"`
 	PostCloseSettlementCash  float64 `json:"post_close_settlement_cash"`
 	ClosePositionValue       float64 `json:"close_position_value"`
 	ETFSettlementEstimate    float64 `json:"etf_settlement_estimate"`
@@ -487,6 +488,10 @@ func (service *Service) CalculateEconomicNAV(ctx context.Context, accountID, tra
 		if flag == "account_day_pnl_unavailable" || flag == "attribution_residual_exceeds_warning" {
 			continue
 		}
+		// An empty securities lookup on a cash/repo-only day needs no quotes.
+		if flag == "meridian_contribution_market_unavailable" && !navRequiresSecuritiesPrices(contribution) {
+			continue
+		}
 		result.QualityFlags = appendUnique(result.QualityFlags, flag)
 	}
 	settlementFlows, err := service.listConfirmedCash(ctx, accountID, normalizedDate, "settlement_adjustment")
@@ -547,8 +552,10 @@ func (service *Service) CalculateEconomicNAV(ctx context.Context, accountID, tra
 			result.QualityFlags = appendUnique(result.QualityFlags, "open_cash_derived_from_economic_nav")
 		}
 	}
+	closeCashAt := daily.CapturedAt
 	if closeObservationErr == nil && (closeObservation.CashTotal != 0 || closeObservation.NetAsset != 0) {
 		closeVisibleCash = closeObservation.CashTotal
+		closeCashAt = closeObservation.CapturedAt
 		brokerClosePositionValue = closeObservation.PositionMarketValue
 	} else {
 		result.QualityFlags = appendUnique(result.QualityFlags, "close_asset_observation_unavailable")
@@ -601,6 +608,15 @@ func (service *Service) CalculateEconomicNAV(ctx context.Context, accountID, tra
 	}
 
 	externalNetFlow := sumCashAmounts(externalFlows)
+	// The broker statement basis already includes its deposit/withdrawal legs.
+	// Only roll forward a raw snapshot, leaving the observation itself intact.
+	if !assetBasis.Applied {
+		result.Valuation.PostCloseExternalNetFlow = externalFlowAfterSnapshot(externalFlows, normalizedDate, closeCashAt)
+		if result.Valuation.PostCloseExternalNetFlow != 0 {
+			result.QualityFlags = appendUnique(result.QualityFlags, "external_flow_after_close_snapshot")
+		}
+	}
+	adjustedCloseCash := closeVisibleCash + result.Valuation.PostCloseExternalNetFlow
 	if etfSettlement.ReceiptCount > 0 {
 		openEconomicNAV = roundMoney(openEconomicNAV + etfSettlement.ReleasedEstimate)
 		result.Valuation.OpenETFSettlementAsset = etfSettlement.ReleasedEstimate
@@ -630,7 +646,7 @@ func (service *Service) CalculateEconomicNAV(ctx context.Context, accountID, tra
 	formalStrategyPnL := roundMoney(contribution.Summary.NetContribution - estimatedCashManagementPnL)
 	formalAttributedPnL := roundMoney(formalStrategyPnL + incomeExpense + etfSettlement.SettlementVariance)
 	attributionWarningThreshold := roundMoney(math.Max(service.warningToleranceCNY, math.Abs(openEconomicNAV)*service.warningToleranceBP/10000))
-	reverseRepoCloseBasis := roundMoney(closeVisibleCash + contribution.Summary.ClosePositionValue)
+	reverseRepoCloseBasis := roundMoney(adjustedCloseCash + contribution.Summary.ClosePositionValue)
 	if assetBasis.Applied {
 		reverseRepoCloseBasis = assetBasis.CloseEconomicNAV
 	}
@@ -653,7 +669,7 @@ func (service *Service) CalculateEconomicNAV(ctx context.Context, accountID, tra
 	}
 
 	result.Valuation.PostCloseSettlementCash = etfSettlement.PostCloseReceiptAmount
-	closeEconomicNAV := roundMoney(closeVisibleCash + etfSettlement.PostCloseReceiptAmount + contribution.Summary.ClosePositionValue + repoSummary.Receivable + contribution.Summary.ETFSettlementEstimate)
+	closeEconomicNAV := roundMoney(adjustedCloseCash + etfSettlement.PostCloseReceiptAmount + contribution.Summary.ClosePositionValue + repoSummary.Receivable + contribution.Summary.ETFSettlementEstimate)
 	if assetBasis.Applied {
 		closeEconomicNAV = roundMoney(assetBasis.CloseEconomicNAV + repoSummary.Receivable)
 	}
@@ -860,7 +876,13 @@ func (service *Service) CalculateEconomicNAV(ctx context.Context, accountID, tra
 	if status == "finalized" {
 		nav.FinalizedAt = now
 	}
-	reconciliation := service.buildNAVReconciliation(accountID, normalizedDate, nav, daily, incomeExpense)
+	postCloseFlow := result.Valuation.PostCloseExternalNetFlow
+	if postCloseFlow != 0 {
+		bridge := nav.PnLComponents["cash_bridge"].(map[string]any)
+		bridge["post_close_external_net_flow"] = postCloseFlow
+		bridge["close_cash_captured_at"] = closeCashAt
+	}
+	reconciliation := service.buildNAVReconciliation(accountID, normalizedDate, nav, daily, incomeExpense, postCloseFlow)
 	if assetBasis.Applied {
 		reconciliation.InvisibleCounterCash = roundMoney(assetBasis.ReportedCloseAsset - closeVisibleCash - contribution.Summary.ClosePositionValue - repoSummary.Receivable)
 		reconciliation.OutstandingSettlementAssets = assetBasis.CloseOutstandingETFSettlementAsset
@@ -1839,6 +1861,34 @@ func reviewDetails(details map[string]any, action, operator, note string, force 
 	return next
 }
 
+func navRequiresSecuritiesPrices(result ContributionResult) bool {
+	for _, item := range result.Contributions {
+		if item.StrategyType != StrategyCashManagement {
+			return true
+		}
+	}
+	return result.Summary.MissingItems > 0
+}
+
+func externalFlowAfterSnapshot(flows []ledger.CashLedgerEntry, day string, capturedAt time.Time) float64 {
+	if capturedAt.IsZero() || timeutil.InBusinessLocation(capturedAt).Format("2006-01-02") != day {
+		return 0
+	}
+	var total float64
+	for _, flow := range flows {
+		// Missing effective_at may default to the entry creation time. Require
+		// explicit time evidence before moving cash past the snapshot.
+		if flow.RawPayload["broker_time_provided"] != true && flow.RawPayload["effective_time_precision"] != "second" {
+			continue
+		}
+		if !cashFlowHasDateOnlyPrecision(flow) && flow.EffectiveAt.After(capturedAt) &&
+			timeutil.InBusinessLocation(flow.EffectiveAt).Format("2006-01-02") == day {
+			total += flow.Amount
+		}
+	}
+	return roundMoney(total)
+}
+
 func calculateReturnDenominator(openNAV float64, flows []ledger.CashLedgerEntry, tradeDate time.Time) (float64, []map[string]any, []string) {
 	denominator := openNAV
 	details := make([]map[string]any, 0, len(flows))
@@ -1872,14 +1922,18 @@ func calculateReturnDenominator(openNAV float64, flows []ledger.CashLedgerEntry,
 		if cashFlowHasDateOnlyPrecision(flow) || flow.EffectiveAt.IsZero() {
 			precision = "date"
 		}
-		details = append(details, map[string]any{
+		detail := map[string]any{
 			"entry_id":                 flow.EntryID,
 			"amount":                   roundMoney(flow.Amount),
 			"weight":                   roundRatio(weight),
 			"weighted":                 roundMoney(weighted),
 			"effective_at":             flow.EffectiveAt,
 			"effective_time_precision": precision,
-		})
+		}
+		if flow.Amount < 0 && flow.LedgerType == "withdraw" && flow.RawPayload["purpose"] == "performance_fee_withdrawal" {
+			detail["purpose"] = "performance_fee_withdrawal"
+		}
+		details = append(details, detail)
 	}
 	if denominator <= 0 {
 		flags = appendUnique(flags, "return_denominator_fallback_open_nav")
@@ -1919,12 +1973,12 @@ func overnightCashAmount(items []ledger.CashLedgerEntry, observedDate time.Time,
 	return roundMoney(total), count, flags
 }
 
-func (service *Service) buildNAVReconciliation(accountID, tradeDate string, nav ledger.PerformanceNAV, daily ledger.DailyPerformance, knownIncomeExpense float64) ledger.NAVReconciliation {
-	outstandingSettlementAssets := roundMoney(nav.CloseEconomicNAV - daily.NetAsset)
+func (service *Service) buildNAVReconciliation(accountID, tradeDate string, nav ledger.PerformanceNAV, daily ledger.DailyPerformance, knownIncomeExpense, postCloseFlow float64) ledger.NAVReconciliation {
+	outstandingSettlementAssets := roundMoney(nav.CloseEconomicNAV - daily.NetAsset - postCloseFlow)
 	if math.Abs(outstandingSettlementAssets) < 0.000001 {
 		outstandingSettlementAssets = 0
 	}
-	residual := roundMoney(nav.CloseEconomicNAV - daily.NetAsset - outstandingSettlementAssets)
+	residual := roundMoney(nav.CloseEconomicNAV - daily.NetAsset - postCloseFlow - outstandingSettlementAssets)
 	autoThreshold := roundMoney(math.Max(service.autoToleranceCNY, math.Abs(nav.CloseEconomicNAV)*service.autoToleranceBP/10000))
 	warningThreshold := roundMoney(math.Max(service.warningToleranceCNY, math.Abs(nav.CloseEconomicNAV)*service.warningToleranceBP/10000))
 	status := "auto_completed"
@@ -1961,10 +2015,11 @@ func (service *Service) buildNAVReconciliation(accountID, tradeDate string, nav 
 		AutoThreshold:               autoThreshold,
 		WarningThreshold:            warningThreshold,
 		Details: map[string]any{
-			"formula_version":          nav.FormulaVersion,
-			"observed_close_net_asset": roundMoney(daily.NetAsset),
-			"quality_flags":            nav.QualityFlags,
-			"note":                     "same-day provisional reconciliation; T+1 observed open asset can update this record later",
+			"formula_version":              nav.FormulaVersion,
+			"observed_close_net_asset":     roundMoney(daily.NetAsset),
+			"post_close_external_net_flow": postCloseFlow,
+			"quality_flags":                nav.QualityFlags,
+			"note":                         "same-day provisional reconciliation; T+1 observed open asset can update this record later",
 		},
 	}
 }

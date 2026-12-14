@@ -44,6 +44,23 @@ function base() {
 const missing = (date) => ({ trade_date: date, performance_status: "blocked", quality_flags: ["official_performance_nav_unavailable"] });
 const card = (rows, label) => rows.find((row) => row.label === label);
 
+test("cash impact and tooltip identify an explicitly tagged performance fee withdrawal", () => {
+  const flow = {kind: "external", purpose: "performance_fee_withdrawal", amount: -20000, effective_at: "15:14:36", time_precision: "second"};
+  const item = {trade_date: "2026-11-23", cash_flow_events: [flow], external_net_flow: -20000};
+  const ctx = vm.createContext({
+    state: {performanceSeries: [item]}, els: {performanceCashImpactBody: {}},
+    formatTime: String, formatShortDateTime: String, escapeHTML: String, displayDate: String, formatSigned: String,
+    formatNumber: String, formatPercent: String, classForNumber: String, optionalCapitalPercent: String,
+    optionalCapitalPosition: String, capitalPositionSource: String, performanceCapitalReferenceTooltip: () => "",
+  });
+  for (const name of ["renderPerformanceCashImpact", "performanceCashFlowTooltip"]) vm.runInContext(functionSource(name), ctx);
+  ctx.renderPerformanceCashImpact();
+  assert.match(ctx.els.performanceCashImpactBody.innerHTML, /外部出金 · 业绩报酬提取 -20000 · 15:14:36/);
+  assert.match(ctx.performanceCashFlowTooltip(item), /资金流出 · 业绩报酬提取/);
+  delete flow.purpose;
+  assert.doesNotMatch(ctx.performanceCashFlowTooltip(item), /业绩报酬/);
+});
+
 test("authorized provisional reconstruction keeps unknown facts visible", () => {
   const state = base();
   state.performanceDaily.formula_version = "broker_reconstructed_provisional_nav.v1";

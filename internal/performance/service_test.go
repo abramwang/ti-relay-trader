@@ -1678,6 +1678,108 @@ func TestCalculateEconomicNAVReleasesConfirmedETFSettlementEstimate(t *testing.T
 	assertClose(t, component["pnl"].(float64), 40)
 }
 
+func TestEconomicNAVExternalWithdrawalAfterSnapshot(t *testing.T) {
+	at := time.Date(2026, 11, 23, 15, 14, 36, 0, timeutil.Location())
+	capture := at.Add(-13 * time.Minute)
+	store := &fakePerformanceStore{
+		daily: ledger.DailyPerformance{AccountID: "acct-1", TradeDate: "2026-11-23", OpenNetAsset: 100000, CashTotal: 100000, NetAsset: 100000, CapturedAt: capture, OpenSnapshotSource: "open"},
+		observations: map[string]ledger.AssetPositionObservation{
+			"open":  {CashTotal: 100000, NetAsset: 100000},
+			"close": {CashTotal: 100000, NetAsset: 100000, CapturedAt: capture},
+		},
+		baselines: []ledger.NavBaseline{{AccountID: "acct-1", EffectiveDate: "2026-11-01", Status: "confirmed", InitialEconomicNAV: 100000}},
+		cashByClass: map[string][]ledger.CashLedgerEntry{"external_flow": {{
+			EntryID: "withdraw-1", AccountID: "acct-1", TradeDate: "2026-11-23", Status: "confirmed",
+			LedgerType: "withdraw", FlowClass: "external_flow", Amount: -20000, EffectiveAt: at.UTC(),
+			RawPayload: map[string]any{"broker_time_provided": true, "purpose": "performance_fee_withdrawal"},
+		}}},
+		repoAccruals: []ledger.ReverseRepoAccrual{{AccountID: "acct-1", TradeDate: "2026-11-23", GatewayOrderID: "repo-1", Principal: 30000, Status: "estimated"}},
+	}
+	service, err := New(Options{Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() EconomicNAVResult {
+		t.Helper()
+		result, err := service.CalculateEconomicNAV(context.Background(), "acct-1", "20261123", EconomicNAVOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Status == "blocked" || result.ReverseRepo.PrincipalTreatment != "embedded" {
+			t.Fatalf("result = %+v", result)
+		}
+		assertClose(t, result.NAV.ExternalNetFlow, -20000)
+		assertClose(t, result.NAV.CloseEconomicNAV, 80000)
+		assertClose(t, result.NAV.ReturnDenominator, 100000)
+		assertClose(t, result.NAV.AccountDayPnL, 0)
+		assertClose(t, result.NAV.DailyReturn, 0)
+		assertClose(t, result.NAV.CumulativeNAV, 1)
+		assertClose(t, result.Reconciliation.Residual, 0)
+		assertClose(t, result.Reconciliation.OutstandingSettlementAssets, 0)
+		return result
+	}
+	result := run()
+	if containsString(result.QualityFlags, "meridian_contribution_market_unavailable") {
+		t.Fatal("a repo-only day does not require securities prices")
+	}
+	assertClose(t, result.Valuation.CloseVisibleCash, 100000)
+	assertClose(t, result.Valuation.PostCloseExternalNetFlow, -20000)
+	bridge := result.NAV.PnLComponents["cash_bridge"].(map[string]any)
+	rows := bridge["weighted_external_flow_details"].([]map[string]any)
+	if len(rows) != 1 || rows[0]["weight"] != 0.0 || rows[0]["purpose"] != "performance_fee_withdrawal" || bridge["post_close_external_net_flow"] != -20000.0 {
+		t.Fatalf("bridge = %+v", bridge)
+	}
+	// A later close already includes the withdrawal. Do not deduct it again.
+	store.observations["close"] = ledger.AssetPositionObservation{CashTotal: 80000, NetAsset: 80000, CapturedAt: at.Add(time.Minute)}
+	store.daily.CashTotal, store.daily.NetAsset = 80000, 80000
+	assertClose(t, run().Valuation.PostCloseExternalNetFlow, 0)
+	// An authoritative broker basis already reflects the bank withdrawal.
+	store.observations["close"] = ledger.AssetPositionObservation{CashTotal: 100000, NetAsset: 100000, CapturedAt: capture}
+	store.daily.CashTotal, store.daily.NetAsset = 100000, 100000
+	store.observations["reconcile"] = ledger.AssetPositionObservation{
+		NetAsset: 80000, Source: "broker_historical_funds_statement_one_time_audit",
+		RawPayload: map[string]any{
+			"economic_nav_base_confirmed": true, "recurring_import": false,
+			"asset_scope":      "broker_reported_total_asset_excluding_fund_occupancy",
+			"statement_sha256": "test-sha256", "reported_open_total_asset": 100000.0,
+			"reported_close_total_asset": 80000.0, "reported_daily_pnl": 0.0,
+			"reported_deposit": 0.0, "reported_withdrawal": 20000.0,
+			"open_outstanding_etf_settlement_asset": 0.0, "close_outstanding_etf_settlement_asset": 0.0,
+		},
+	}
+	broker := run()
+	if !broker.AssetBasis.Applied || broker.Valuation.PostCloseExternalNetFlow != 0 {
+		t.Fatalf("broker cash counted twice: %+v", broker.Valuation)
+	}
+}
+
+func TestNAVRequiresSecuritiesPrices(t *testing.T) {
+	result := ContributionResult{Contributions: []SecurityContribution{{StrategyType: StrategyCashManagement}}}
+	if navRequiresSecuritiesPrices(result) {
+		t.Fatal("repo-only valuation should not require securities prices")
+	}
+	result.Contributions = append(result.Contributions, SecurityContribution{SecurityID: "600000.SH"})
+	if !navRequiresSecuritiesPrices(result) {
+		t.Fatal("mixed portfolios still require securities prices")
+	}
+}
+
+func TestExternalFlowAfterSnapshotRequiresPreciseSameDayEvidence(t *testing.T) {
+	at := time.Date(2026, 11, 23, 15, 1, 0, 0, timeutil.Location())
+	precise := map[string]any{"effective_time_precision": "second"}
+	flows := []ledger.CashLedgerEntry{
+		{EffectiveAt: at, Amount: -100, RawPayload: precise},
+		{EffectiveAt: at.Add(-time.Second), Amount: -200, RawPayload: precise},
+		{EffectiveAt: at.Add(time.Hour), Amount: -300, RawPayload: map[string]any{"effective_time_precision": "date", "broker_time_provided": true}},
+		{EffectiveAt: at.Add(24 * time.Hour), Amount: -400, RawPayload: precise},
+		{EffectiveAt: at.Add(time.Hour), Amount: -500},
+		{EffectiveAt: at.Add(time.Minute), Amount: 350, RawPayload: precise},
+		{EffectiveAt: at.Add(time.Hour), Amount: -50, RawPayload: precise},
+	}
+	assertClose(t, externalFlowAfterSnapshot(flows, "2026-11-23", at.UTC()), 300)
+	assertClose(t, externalFlowAfterSnapshot(flows, "2026-11-23", time.Time{}), 0)
+}
+
 func TestCalculateEconomicNAVAddsETFReceiptPostedAfterCloseSnapshot(t *testing.T) {
 	store := &fakePerformanceStore{
 		daily: ledger.DailyPerformance{

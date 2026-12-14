@@ -4715,6 +4715,7 @@
       etf_t0_redemption_cost_released: "ETF 赎回已释放 T0 买入成本",
       etf_t0_cost_bucket_incomplete: "ETF T0 成本池未闭合",
       external_flow_time_estimated_mid_session: "外部资金发生时间按盘中估算",
+      external_flow_after_close_snapshot: "已计入收盘快照后的外部资金变动",
       order_fee_day_incomplete: "当日成交订单费用覆盖不完整",
       broker_delivery_statement_pending: "等待券商交割单补齐费用",
       net_performance_fee_estimated: "净收益仍使用估算费用",
@@ -5286,7 +5287,8 @@
     els.performanceCashImpactBody.innerHTML = rows.map((item) => {
       const ref = item.capital_reference || {};
       const flows = (item.cash_flow_events || []).map((flow) => {
-        const label = flow.kind === "strategy_capital" ? "策略资本" : "外部资金";
+        const label = flow.kind === "strategy_capital" ? "策略资本"
+          : flow.purpose === "performance_fee_withdrawal" ? "外部出金 · 业绩报酬提取" : "外部资金";
         const time = flow.time_precision === "second" ? formatTime(flow.effective_at) : "时刻未记录";
         const scope = flow.granularity === "daily_net" ? " · 日净额" : "";
         return escapeHTML(label + " " + formatSigned(flow.amount) + " · " + time + scope);
@@ -5309,7 +5311,8 @@
     const lines = events.map((event) => {
       const amount = Number(event.amount);
       const strategy = event.kind === "strategy_capital";
-      const direction = strategy ? (amount > 0 ? "策略资本转入" : "策略资本转出") : (amount > 0 ? "资金流入" : "资金流出");
+      const direction = strategy ? (amount > 0 ? "策略资本转入" : "策略资本转出")
+        : event.purpose === "performance_fee_withdrawal" ? "资金流出 · 业绩报酬提取" : (amount > 0 ? "资金流入" : "资金流出");
       const time = event.time_precision === "second" && event.effective_at
         ? formatShortDateTime(event.effective_at) : "时刻未记录";
       const scope = event.granularity === "daily_net" ? " · 日净额" : "";

@@ -49,6 +49,25 @@ func TestPerformanceCashEventsPublishedEvidenceShapes(t *testing.T) {
 	}
 }
 
+func TestPerformanceFeeWithdrawalRemainsExternalAndDoesNotChangeReturns(t *testing.T) {
+	nav := ledger.PerformanceNAV{TradeDate: "2026-11-23", OpenEconomicNAV: 100000, CloseEconomicNAV: 80000,
+		Status: "provisional", FormulaVersion: "performance_economic_nav.v2.7", ExternalNetFlow: -20000,
+		PnLComponents: map[string]any{"cash_bridge": map[string]any{"weighted_external_flow_details": []any{
+			map[string]any{"amount": -20000.0, "purpose": "performance_fee_withdrawal", "effective_at": "2026-11-23T07:14:36Z"},
+		}}}}
+	next := ledger.PerformanceNAV{TradeDate: "2026-11-24", OpenEconomicNAV: 80100, CloseEconomicNAV: 80100,
+		Status: "provisional", FormulaVersion: nav.FormulaVersion}
+	rows := overlayPerformanceNAVSeries([]ledger.DailyPerformance{{TradeDate: nav.TradeDate}, {TradeDate: next.TradeDate}}, []ledger.PerformanceNAV{nav, next})
+	events := rows[0].CashFlowEvents
+	if len(events) != 1 || events[0].Kind != "external" || events[0].Purpose != "performance_fee_withdrawal" ||
+		events[0].Amount != -20000 || events[0].EffectiveAt != "2026-11-23T15:14:36+08:00" {
+		t.Fatalf("withdrawal event = %+v", events)
+	}
+	if rows[0].DailyPnL != 0 || rows[0].ReturnRate != 0 || rows[1].OvernightAdjustment != 100 || len(rows[1].CashFlowEvents) != 0 {
+		t.Fatalf("incorrect attribution: %+v", rows)
+	}
+}
+
 func TestPerformanceCashEventsDateOnlyAndStrategyCapitalAreDistinct(t *testing.T) {
 	nav := ledger.PerformanceNAV{TradeDate: "2025-06-24", ExternalNetFlow: 20000000,
 		PnLComponents: map[string]any{"bank_flow_details": []any{}, "strategy_capital_net_flow": -18090000.0}}
