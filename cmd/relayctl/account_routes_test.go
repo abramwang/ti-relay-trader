@@ -57,3 +57,26 @@ func TestAccountRoutesCheckNoFallbackOrPartialOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountHandoffCheckRequiresExplicitSecuritiesInputs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "invalid.yaml")
+	if err := os.WriteFile(path, []byte("service: [redacted"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RELAY_CONFIG_PATH", path)
+	const catalog = "../../config/account-routes.example.yaml"
+	for _, args := range [][]string{
+		nil,
+		{"-config", catalog, "-profile", "securities-paper"},
+		{"-config", catalog, "-profile", "futures-paper", "-legacy-config", path},
+		{"-config", catalog, "-profile", "securities-paper", "-legacy-config", path},
+		{"-config", path, "-profile", "securities-paper", "-legacy-config", path},
+		{"-config", catalog, "-profile", "securities-paper", "-legacy-config", path, "redacted"},
+	} {
+		var out bytes.Buffer
+		err := runAccountHandoffCheck(args, &out)
+		if err == nil || out.Len() != 0 || strings.Contains(err.Error(), "redacted") {
+			t.Fatalf("unexpected output or error: %d bytes, %v", out.Len(), err)
+		}
+	}
+}

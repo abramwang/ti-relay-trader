@@ -38,21 +38,32 @@ func profileBinding(cfg config.Config, db int, prefix string) string {
 }
 
 func readProfileProof(ctx context.Context, conn *redis.Conn, cfg config.Config, binding string) (string, error) {
+	run, marker, err := readProfileInstance(ctx, conn)
+	if err != nil {
+		return "", err
+	}
+	if cfg.Redis.ProfileSourceID == "" || marker != cfg.Redis.Env+":"+cfg.Redis.ProfileSourceID {
+		return "", ledger.ErrLedgerCaptureBinding
+	}
+	return profileDigest(binding + ":" + run), nil
+}
+
+// A missing operator marker is diagnosable during a read-only preflight,
+// but is never sufficient to run a receiver or publisher.
+func readProfileInstance(ctx context.Context, conn *redis.Conn) (string, string, error) {
 	pipe := conn.Pipeline()
 	id := pipe.Get(ctx, ProfileSourceKey)
 	ttl := pipe.PTTL(ctx, ProfileSourceKey)
 	server := pipe.Info(ctx, "server")
 	role := pipe.Info(ctx, "replication")
 	_, err := pipe.Exec(ctx)
-	if err != nil {
-		if errors.Is(err, redis.Nil) {
-			return "", ledger.ErrLedgerCaptureBinding
-		}
-		return "", err
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return "", "", err
 	}
-	if cfg.Redis.ProfileSourceID == "" || id.Val() != cfg.Redis.Env+":"+cfg.Redis.ProfileSourceID || ttl.Val() != -1 ||
-		!strings.Contains(role.Val(), "\r\nrole:master\r\n") {
-		return "", ledger.ErrLedgerCaptureBinding
+	missing := errors.Is(id.Err(), redis.Nil) && ttl.Val() == -2
+	if ttl.Err() != nil || server.Err() != nil || role.Err() != nil ||
+		(!missing && (id.Err() != nil || ttl.Val() != -1 || id.Val() == "")) || !strings.Contains(role.Val(), "\r\nrole:master\r\n") {
+		return "", "", ledger.ErrLedgerCaptureBinding
 	}
 	for _, line := range strings.Split(server.Val(), "\r\n") {
 		run, ok := strings.CutPrefix(line, "run_id:")
@@ -62,9 +73,9 @@ func readProfileProof(ctx context.Context, conn *redis.Conn, cfg config.Config, 
 		if _, err := hex.DecodeString(run); err != nil || len(run) != 40 || run == strings.Repeat("0", 40) {
 			break
 		}
-		return profileDigest(binding + ":" + run), nil
+		return run, id.Val(), nil
 	}
-	return "", ledger.ErrLedgerCaptureBinding
+	return "", "", ledger.ErrLedgerCaptureBinding
 }
 
 type ConnectionGuard func(context.Context, *redis.Conn) error

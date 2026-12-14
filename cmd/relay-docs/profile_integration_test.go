@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,7 +153,8 @@ func startProfile(t *testing.T, cfg config.Config, health *worker.HealthState) <
 	return done
 }
 
-func TestProfileWorkerIsolated(t *testing.T) {
+func profileTestInputs(t *testing.T) (*pgx.ConnConfig, string) {
+	t.Helper()
 	dsn, binary := os.Getenv("RELAY_POSITION_BASELINE_ISOLATED_DATABASE_URL"), os.Getenv("RELAY_BASELINE_LOCAL_REDIS_SERVER")
 	if dsn == "" || binary == "" {
 		t.Skip("requires isolated PG harness and an explicit local Redis binary")
@@ -162,6 +164,11 @@ func TestProfileWorkerIsolated(t *testing.T) {
 		len(pg.Fallbacks) != 0 || !filepath.IsAbs(binary) {
 		t.Fatal("isolated local test inputs required")
 	}
+	return pg, binary
+}
+
+func TestProfileWorkerIsolated(t *testing.T) {
+	pg, binary := profileTestInputs(t)
 	ctx := t.Context()
 	liveURL, liveRedis, _, restartLive := profileRedis(t, binary)
 	paperURL, paperRedis, paperProcess, _ := profileRedis(t, binary)
@@ -286,7 +293,7 @@ accounts:
 	verifyProfileOrders(t, call, liveRedis, paperRedis)
 	emit := func(client *redis.Client, key, env, account, id string) {
 		t.Helper()
-		body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"reply","message_id":"reply-%s","action":"account.asset.query","result_type":"asset_page","status":"completed","produced_at":"2026-12-14T10:00:00+08:00","routing":{"env":"%s","broker_id":"huaxin","gateway_id":"shared","account_id":"%s"},"payload":{"account":{"account_id":"%s","cash_total":12,"cash_available":10,"net_asset":12}}}`, id, env, account, account)
+		body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"reply","message_id":"reply-%s","action":"account.asset.query","result_type":"asset_page","status":"completed","chunk":{"is_last":true},"produced_at":"2026-12-14T10:00:00+08:00","routing":{"env":"%s","broker_id":"huaxin","gateway_id":"shared","account_id":"%s"},"payload":{"account":{"account_id":"%s","cash_total":12,"cash_available":10,"net_asset":12}}}`, id, env, account, account)
 		body = strings.Replace(body, `"account":{"account_id":"900001"`, `"account":{"account_id":"070001A"`, 1)
 		body = " " + body + "\n"
 		if err := client.XAdd(ctx, &redis.XAddArgs{Stream: key, ID: id, Values: map[string]any{"body": body}}).Err(); err != nil {
@@ -403,6 +410,17 @@ accounts:
 	defer listener.Close(context.Background())
 	if _, err := listener.Exec(ctx, "LISTEN "+events.PostgresChannel); err != nil {
 		t.Fatal(err)
+	}
+	old := config.Config{Service: live.Service, Redis: live.Redis, Database: live.Database, Accounts: live.Accounts}
+	t.Run("bound but occupied", func(t *testing.T) {
+		startProfile(t, live, liveHealth)
+		r := redisstream.ReviewProfileHandoff(t.Context(), old, live)
+		if r.Decision != "blocked" || len(r.Streams) != 4 || r.Streams[0].State != "bound" || !slices.Contains(r.Streams[0].Problems, "writer_active") {
+			t.Fatalf("unexpected active writer review: %+v", r)
+		}
+	})
+	if r := redisstream.ReviewProfileHandoff(ctx, old, live); r.Decision != "binding_verified" || r.CutoverAuthorized {
+		t.Fatalf("unexpected quiescent review: %+v", r)
 	}
 	resumed := startProfile(t, live, liveHealth)
 	if countReplies() != 4 || checkpoint(liveDB, liveKey) != "4-0" {

@@ -257,6 +257,12 @@ func (routes *AccountRoutes) SecuritiesWorkerConfig(name, healthAddr string) (Co
 	return routes.securitiesConfig(name, healthAddr, ModeWorker)
 }
 
+// Project only the explicitly selected group, with its declared worker address.
+// A review never falls back to the first group or an API default.
+func (routes *AccountRoutes) SecuritiesReviewConfig(name string) (Config, error) {
+	return routes.SecuritiesWorkerConfig(name, routes.profiles[name].WorkerHealthAddr)
+}
+
 func validProfileAddress(addr string) bool {
 	host, port, err := net.SplitHostPort(addr)
 	n, portErr := strconv.ParseUint(port, 10, 16)

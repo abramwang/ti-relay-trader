@@ -73,15 +73,7 @@ func (r *RedisLedgerReceiptReader) Observe(ctx context.Context, key, cursor stri
 		if err != nil {
 			return out, err
 		}
-		rows, ok := response.([]any)
-		if !ok || len(rows) != 1 {
-			return out, errors.New("retained cursor entry missing")
-		}
-		entry, ok := rows[0].([]any)
-		if !ok || len(entry) != 2 || entry[0] != cursor {
-			return out, errors.New("retained cursor entry invalid")
-		}
-		body, err := ledgerReceiptBody(entry[1])
+		body, err := decodeLedgerAnchor(response, cursor)
 		if err != nil {
 			return out, err
 		}
@@ -89,6 +81,20 @@ func (r *RedisLedgerReceiptReader) Observe(ctx context.Context, key, cursor stri
 		out.AnchorSHA256 = hex.EncodeToString(sum[:])
 	}
 	return out, nil
+}
+
+// Decode the RESP2 field list without collapsing repeated body fields into
+// one map key. An ambiguous entry cannot prove a handoff.
+func decodeLedgerAnchor(response any, cursor string) ([]byte, error) {
+	rows, ok := response.([]any)
+	if !ok || len(rows) != 1 {
+		return nil, errors.New("retained cursor entry missing")
+	}
+	entry, ok := rows[0].([]any)
+	if !ok || len(entry) != 2 || entry[0] != cursor {
+		return nil, errors.New("retained cursor entry invalid")
+	}
+	return ledgerReceiptBody(entry[1])
 }
 
 func (r *RedisLedgerReceiptReader) Read(ctx context.Context, key, cursor string, limit int) (any, error) {

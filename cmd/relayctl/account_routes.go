@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"io"
 	"os"
+	"time"
 
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/redisstream"
 )
 
 // Project only routing metadata. Never serialize the profile or its addresses.
@@ -22,6 +25,44 @@ type accountRouteCheck struct {
 	Enabled            bool               `json:"enabled"`
 	TradingEnabled     bool               `json:"trading_enabled"`
 	PerformanceEnabled bool               `json:"performance_enabled"`
+}
+
+func runAccountHandoffCheck(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("account-handoff-check", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	path := fs.String("config", "", "account routing catalog")
+	profile := fs.String("profile", "", "one securities group")
+	legacy := fs.String("legacy-config", "", "existing service configuration")
+	if fs.Parse(args) != nil || fs.NArg() != 0 || *path == "" || *profile == "" || *legacy == "" {
+		return errors.New("usage: relayctl account-handoff-check -config FILE -profile NAME -legacy-config FILE")
+	}
+	f, err := os.Open(*path)
+	if err != nil {
+		return errors.New("cannot open account routing catalog")
+	}
+	defer f.Close()
+	routes, err := config.DecodeAccountRoutes(f)
+	if err != nil {
+		return errors.New("invalid account routing catalog")
+	}
+	next, err := routes.SecuritiesReviewConfig(*profile)
+	if err != nil {
+		return errors.New("invalid securities profile, source or worker address")
+	}
+	old, err := config.Load(*legacy)
+	if err != nil {
+		return errors.New("invalid legacy service configuration")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	report := redisstream.ReviewProfileHandoff(ctx, *old, next)
+	if err := json.NewEncoder(out).Encode(report); err != nil {
+		return err
+	}
+	if report.Decision == "blocked" {
+		return errors.New("handoff review blocked; see report")
+	}
+	return nil
 }
 
 func runAccountRoutesCheck(args []string, out io.Writer) error {

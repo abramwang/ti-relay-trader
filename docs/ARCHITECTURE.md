@@ -66,6 +66,25 @@ U2c 仅适用于新分组入口。离线解析不能证明运行绑定。启用�
 - 按物理流在原位点元数据中保存稳定绑定和最后一条 `body` 的 SHA256，随原文和投影一起提交。启动核对 PostgreSQL 归档；启动、读失败恢复及 Redis 实例变更时，核对 Redis 同一 ID 的原文。匹配则自动续读，无需人工传递新 `run_id`。旧位点无摘要、有归档无位点、原文缺失或不符时拒绝续读；不自动推断或重置。末条匹配不能证明中间从未删行。
 - 华鑫证券可在账户上显式配置 `broker_account_id`（带引号的原生资金号）。路由及 API 只接受逻辑 `account_id`；业务行只允许该逻辑号或其精确映射，不按前缀猜测。同环境同券商下不能与另一个账户的逻辑号或原生号冲突。保留原文，账本和提交后的 PostgreSQL 通知使用逻辑账户。停用账户的迟到回报单独通知，不恢复其权限。
 
+### 证券交接核对
+
+U2d 的 `account-handoff-check` **会连接**指定组的新旧 Redis 与 PostgreSQL，只读核对，不启动收发服务。仅校验清单请用离线的 `account-routes-check`。
+
+```bash
+relayctl account-handoff-check -config /private/account-routes.yaml \
+  -profile securities-paper -legacy-config /private/current-service.yaml
+```
+
+三项均须显式指定。先比对环境、逻辑账户和物理路由。共享网关不能遗漏停用账户；重新启用、扩大交易开关、在保留交易时更改旧报单时段均需单独处理。核对 Redis 主节点、DB、运行实例及持久来源标识；以只读可重复读事务核对 PostgreSQL 主库、schema、基线 epoch 和登记表保护。按账户核对归档中最近一笔已完成资金回报的末页及原生号；按 `reply/event/hb/dlq` 比对位点、末条归档、流尾 ID 和同 ID 唯一 `body` 的原字节摘要。
+
+| JSON decision | 含义 |
+| --- | --- |
+| `blocked` | 非零退出。看全局、账户和流的 `problems`。包括仍有写者、专用收件器、登记后发布未决、来源或原文无法核实等。输入无效时仅返回错误，不生成报告 |
+| `binding_required` | 退出 0。至少一条旧位点缺绑定摘要，其余检查通过；新 worker 仍拒绝直接续读，工具不会补写 |
+| `binding_verified` | 退出 0。已有位点绑定匹配，未使用的流单列 `unused` |
+
+报告的 `cutover_authorized` 始终为 false。不占写锁、不创建来源标识、不补发或改写命令。跨库和 Redis 的观察并非原子快照，末条吻合不能证明历史无缺口。登记后未发布数不涵盖旧未登记命令、柜台结果或消费组积压。真实交接须另行授权，在停写后重新核对。
+
 ## 交易与收件
 
 ### 编号与幂等边界
