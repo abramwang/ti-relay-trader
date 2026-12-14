@@ -68,7 +68,11 @@ class RelayHandler(BaseHTTPRequestHandler):
             )
             return
         if parsed.path == "/v1/accounts":
-            self._json({"ok": True, "data": {"accounts": [{"account_id": "acct-1", "enabled": True}]}})
+            accounts = [
+                {"account_id": "acct-1", "enabled": True, "environment": "test", "asset_class": "securities"},
+                {"account_id": "legacy", "simulated": False},
+            ]
+            self._json({"ok": True, "data": {"accounts": accounts}})
             return
         if parsed.path == "/v1/accounts/acct-1/readiness":
             ready = query.get("force", ["false"])[0] == "true"
@@ -1114,7 +1118,9 @@ class RelayClientTest(unittest.TestCase):
 
     def test_queries_return_models(self):
         self.assertEqual(self.client.status()["status"], "ok")
-        self.assertEqual(self.client.list_accounts()[0].account_id, "acct-1")
+        account, legacy = self.client.list_accounts()
+        self.assertEqual((account.account_id, account.environment, account.asset_class), ("acct-1", "test", "securities"))
+        self.assertEqual((legacy.environment, legacy.asset_class), ("", ""))
         asset = self.client.get_asset()
         self.assertEqual(asset.net_asset, 123.45)
         self.assertEqual(asset.reverse_repo_receivable, 100.0)

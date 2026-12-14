@@ -1,0 +1,53 @@
+# Offline routing check only. Never use this as RELAY_CONFIG_PATH.
+# Every profile owns one ledger. These are synthetic, non-routable examples.
+redis_profiles:
+  securities-live:
+    environment: production
+    asset_class: securities
+    url: redis://live-redis.invalid:6379/0
+    database:
+      dsn: postgres://live-db.invalid/relay_live
+      expected_name: relay_live
+  securities-paper:
+    environment: test
+    asset_class: securities
+    url: redis://paper-redis.invalid:6379/0
+    database:
+      dsn: postgres://paper-db.invalid/relay_stock_test
+      expected_name: relay_stock_test
+  futures-paper:
+    environment: test
+    asset_class: futures
+    url: redis://ctp-redis.invalid:6379/0
+    database:
+      dsn: postgres://ctp-db.invalid/relay_futures_test
+      expected_name: relay_futures_test
+
+accounts:
+  - account_id: "live-001"
+    environment: production
+    asset_class: securities
+    broker_id: huaxin
+    gateway_id: live-001
+    redis_profile: securities-live
+    enabled: true
+    trading_enabled: false
+    performance_enabled: true
+  - account_id: "paper-001"
+    environment: test
+    asset_class: securities
+    broker_id: huaxin
+    gateway_id: paper-001
+    redis_profile: securities-paper
+    enabled: true
+    trading_enabled: false
+    performance_enabled: false
+  - account_id: "paper-002"
+    environment: test
+    asset_class: futures
+    broker_id: ctp_example
+    gateway_id: paper-002
+    redis_profile: futures-paper
+    enabled: true
+    trading_enabled: false
+    performance_enabled: false

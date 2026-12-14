@@ -27,6 +27,19 @@
 | 交易日任务和净值 | [Python jobs](../src/relay/jobs/)、[relayctl](../cmd/relayctl/)、[performance](../internal/performance/)、[market](../internal/market/) | Python 负责编排和质量报告，不另算一套正式净值 |
 | 策略侧读取 | [历史持仓](../internal/ledger/position_baseline.go)、[当前账户基线](../internal/accountbaseline/)、[SDK](../sdk/python/relay_sdk/) | 独立查询、历史数量基线均不代替当前可执行资源证明 |
 
+## 账户路由预检
+
+[统一账户路线图](ROADMAP.md#u-统一账户路由)的第一步是离线检查配置。当前服务仍使用单环境配置，期货 TEST 仍从自己的清单读取。以下命令只解析[合成示例](../config/account-routes.example.yaml)，不加载默认配置，不连接 Redis、PostgreSQL 或柜台：
+
+```bash
+go run ./cmd/relayctl account-routes-check -config config/account-routes.example.yaml
+```
+
+- 以唯一 `account_id` 查找账户。显式指定 `environment`（`production` 或 `test`）、`asset_class`（`securities` 或 `futures`）和 `redis_profile`。重名、作用域不符、未知字段、额外 YAML 文档均拒绝，不选默认账户。
+- 每个连接配置指定 Redis URL 与独立的 PostgreSQL URL、`expected_name`。仅仿真库名以 `_test` 结尾。实盘和仿真不能共享同一 Redis 主机及端口，改变密码或 DB 编号不算隔离。离线检查不能证明 DNS 别名、代理后端、实际来源或可达性，运行时还要核验。
+- Stream 前缀由环境、券商、网关生成，显式填写必须一致。实盘前缀用 `prod`，仿真用 `test`。解析到路由不代表有交易权限；停用户仍保留身份。绩效必须显式选择，当前仅允许启用的非模拟实盘证券账户。
+- 输出只列账户路由及配置开关，不列连接地址和凭据。`offline_only=true` 不代表运行中账户状态。私有清单不入库，不能用它替换现行 `RELAY_CONFIG_PATH`。收发、凭据、账本和故障隔离通过 U2 验收后，才接入混合账户服务。
+
 ## 交易与收件
 
 ### 编号与幂等边界

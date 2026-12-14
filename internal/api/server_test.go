@@ -509,7 +509,7 @@ func TestAccountsFromConfig(t *testing.T) {
 			Alias:          "一号量化",
 			BrokerID:       "huaxin",
 			GatewayID:      "gw-1",
-			StreamPrefix:   "relay:prod:v1:huaxin:gw-1",
+			StreamPrefix:   "relay:test:v1:huaxin:gw-1",
 			Enabled:        true,
 			TradingEnabled: false,
 			Simulated:      false,
@@ -538,6 +538,9 @@ func TestAccountsFromConfig(t *testing.T) {
 	}
 	if len(envelope.Data.Accounts) != 1 || envelope.Data.Accounts[0].Alias != "一号量化" {
 		t.Fatalf("accounts = %#v", envelope.Data.Accounts)
+	}
+	if a := envelope.Data.Accounts[0]; a.Environment != "test" || a.AssetClass != "securities" || a.Simulated {
+		t.Fatalf("account scope must not depend on simulated: %#v", a)
 	}
 }
 
@@ -650,6 +653,9 @@ func TestAccountRoutesExposeRoutingAndPermissions(t *testing.T) {
 		t.Fatalf("routes = %#v", envelope.Data.Routes)
 	}
 	first := envelope.Data.Routes[0]
+	if first.Environment != "production" || first.AssetClass != "securities" {
+		t.Fatalf("first route scope = %#v", first)
+	}
 	if first.Alias != "落库别名" || !first.QueryEnabled || !first.ReadOnly || first.TradingEnabled {
 		t.Fatalf("first route permissions = %#v", first)
 	}
@@ -697,6 +703,9 @@ func TestUpdateAccountAliasPersistsToStore(t *testing.T) {
 	}
 	if envelope.Data.Account.Alias != "生产一号" {
 		t.Fatalf("alias = %q", envelope.Data.Account.Alias)
+	}
+	if a := envelope.Data.Account; a.Environment != "test" || a.AssetClass != "securities" {
+		t.Fatalf("alias must not change account scope: %#v", a)
 	}
 }
 

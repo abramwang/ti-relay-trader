@@ -1,6 +1,6 @@
 # relay Python SDK 当前实现
 
-更新时间：`2026-10-13`
+账户标识增量：`2026-12-14`（源码，尚未发布新版安装包）
 
 ## 目标
 
@@ -16,7 +16,9 @@ SDK 的定位：
 
 ## 当前状态
 
-源码包已落在 `sdk/python/relay_sdk`，当前版本号 `0.1.43`。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
+源码包位于 `sdk/python/relay_sdk`，版本号 `0.1.44`。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
+
+开发版 `client.list_accounts()` 返回的 `Account` 新增 `environment` 和 `asset_class`。旧服务未提供时均为空字符串，不默认实盘。两项只描述服务器返回的账户身份，不代表下单权限，也不改变客户端的默认选户范围。
 
 已实现能力：
 

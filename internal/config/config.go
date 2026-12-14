@@ -442,34 +442,41 @@ func (cfg Config) Validate() error {
 			return fmt.Errorf("duplicate account route for account_id %q", account.AccountID)
 		}
 		seenAccounts[account.AccountID] = struct{}{}
-		if strings.TrimSpace(account.BrokerID) == "" {
-			return fmt.Errorf("accounts[%d].broker_id is required", i)
-		}
-		if strings.TrimSpace(account.GatewayID) == "" {
-			return fmt.Errorf("accounts[%d].gateway_id is required", i)
-		}
-		if strings.TrimSpace(account.StreamPrefix) == "" {
-			return fmt.Errorf("accounts[%d].stream_prefix is required", i)
-		}
-		if account.TradingEnabled && !account.Enabled {
-			return fmt.Errorf("accounts[%d].trading_enabled requires enabled=true", i)
-		}
-		if cfg.Service.Environment == EnvironmentProduction && account.TradingEnabled && account.Simulated {
-			return fmt.Errorf("accounts[%d].simulated must be false when production trading is enabled", i)
-		}
-		if account.OrderEntrySchedule != nil {
-			if cfg.Service.Environment != EnvironmentTest {
-				return fmt.Errorf("accounts[%d].order_entry_schedule is only supported in the test environment", i)
-			}
-			if err := validateOrderEntrySchedule(*account.OrderEntrySchedule); err != nil {
-				return fmt.Errorf("accounts[%d].order_entry_schedule: %w", i, err)
-			}
-		}
-		if expected := streamPrefixForAccount(cfg.Redis.Env, account); expected != "" && account.StreamPrefix != expected {
-			return fmt.Errorf("accounts[%d].stream_prefix %q does not match expected %q", i, account.StreamPrefix, expected)
+		if err := validateAccountRoute(i, account, cfg.Service.Environment, cfg.Redis.Env); err != nil {
+			return err
 		}
 	}
 
+	return nil
+}
+
+func validateAccountRoute(i int, account AccountRouteConfig, environment Environment, redisEnv string) error {
+	if strings.TrimSpace(account.BrokerID) == "" {
+		return fmt.Errorf("accounts[%d].broker_id is required", i)
+	}
+	if strings.TrimSpace(account.GatewayID) == "" {
+		return fmt.Errorf("accounts[%d].gateway_id is required", i)
+	}
+	if strings.TrimSpace(account.StreamPrefix) == "" {
+		return fmt.Errorf("accounts[%d].stream_prefix is required", i)
+	}
+	if account.TradingEnabled && !account.Enabled {
+		return fmt.Errorf("accounts[%d].trading_enabled requires enabled=true", i)
+	}
+	if environment == EnvironmentProduction && account.TradingEnabled && account.Simulated {
+		return fmt.Errorf("accounts[%d].simulated must be false when production trading is enabled", i)
+	}
+	if account.OrderEntrySchedule != nil {
+		if environment != EnvironmentTest {
+			return fmt.Errorf("accounts[%d].order_entry_schedule is only supported in the test environment", i)
+		}
+		if err := validateOrderEntrySchedule(*account.OrderEntrySchedule); err != nil {
+			return fmt.Errorf("accounts[%d].order_entry_schedule: %w", i, err)
+		}
+	}
+	if expected := streamPrefixForAccount(redisEnv, account); expected != "" && account.StreamPrefix != expected {
+		return fmt.Errorf("accounts[%d].stream_prefix %q does not match expected %q", i, account.StreamPrefix, expected)
+	}
 	return nil
 }
 

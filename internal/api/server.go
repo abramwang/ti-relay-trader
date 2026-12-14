@@ -1506,6 +1506,22 @@ func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteOK(w, r, http.StatusOK, trading.Catalog())
 }
 
+// The legacy account list only serves the securities configuration. CTP
+// accounts still come from the separate futures terminal manifest.
+func (s *Server) securitiesAccountView(account config.AccountRouteConfig, alias string) AccountView {
+	return AccountView{
+		AccountID:      account.AccountID,
+		Alias:          alias,
+		BrokerID:       account.BrokerID,
+		GatewayID:      account.GatewayID,
+		Enabled:        account.Enabled,
+		TradingEnabled: account.TradingEnabled,
+		Simulated:      account.Simulated,
+		Environment:    string(s.cfg.Service.Environment),
+		AssetClass:     config.AssetSecurities,
+	}
+}
+
 func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		httpx.WriteMethodNotAllowed(w, r, http.MethodGet)
@@ -1515,15 +1531,7 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	aliasOverrides, source := s.accountAliasOverrides(r.Context())
 	accounts := make([]AccountView, 0, len(s.cfg.Accounts))
 	for _, account := range s.cfg.Accounts {
-		accounts = append(accounts, AccountView{
-			AccountID:      account.AccountID,
-			Alias:          effectiveAccountAlias(account, aliasOverrides),
-			BrokerID:       account.BrokerID,
-			GatewayID:      account.GatewayID,
-			Enabled:        account.Enabled,
-			TradingEnabled: account.TradingEnabled,
-			Simulated:      account.Simulated,
-		})
+		accounts = append(accounts, s.securitiesAccountView(account, effectiveAccountAlias(account, aliasOverrides)))
 	}
 
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
@@ -1543,17 +1551,10 @@ func (s *Server) handleAccountRoutes(w http.ResponseWriter, r *http.Request) {
 	for _, account := range s.cfg.Accounts {
 		streams := redisstream.NewStreams(account.StreamPrefix)
 		routes = append(routes, AccountRouteView{
-			AccountID:      account.AccountID,
-			Alias:          effectiveAccountAlias(account, aliasOverrides),
-			BrokerID:       account.BrokerID,
-			GatewayID:      account.GatewayID,
-			StreamPrefix:   streams.Prefix,
-			Enabled:        account.Enabled,
-			TradingEnabled: account.TradingEnabled,
-			QueryEnabled:   account.Enabled,
-			ReadOnly:       account.Enabled && !account.TradingEnabled,
-			Simulated:      account.Simulated,
-			Environment:    string(s.cfg.Service.Environment),
+			AccountView:  s.securitiesAccountView(account, effectiveAccountAlias(account, aliasOverrides)),
+			StreamPrefix: streams.Prefix,
+			QueryEnabled: account.Enabled,
+			ReadOnly:     account.Enabled && !account.TradingEnabled,
 			Streams: AccountRouteStreamsView{
 				CmdTrade: streams.CmdTrade,
 				CmdQuery: streams.CmdQuery,
@@ -2041,15 +2042,7 @@ func (s *Server) handleAccountAlias(w http.ResponseWriter, r *http.Request, acco
 		effectiveAlias = strings.TrimSpace(account.Alias)
 	}
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
-		"account": AccountView{
-			AccountID:      account.AccountID,
-			Alias:          effectiveAlias,
-			BrokerID:       account.BrokerID,
-			GatewayID:      account.GatewayID,
-			Enabled:        account.Enabled,
-			TradingEnabled: account.TradingEnabled,
-			Simulated:      account.Simulated,
-		},
+		"account": s.securitiesAccountView(account, effectiveAlias),
 	})
 }
 
@@ -5952,13 +5945,15 @@ type DependencyStatus struct {
 }
 
 type AccountView struct {
-	AccountID      string `json:"account_id"`
-	Alias          string `json:"alias,omitempty"`
-	BrokerID       string `json:"broker_id"`
-	GatewayID      string `json:"gateway_id"`
-	Enabled        bool   `json:"enabled"`
-	TradingEnabled bool   `json:"trading_enabled"`
-	Simulated      bool   `json:"simulated"`
+	Environment    string            `json:"environment"`
+	AssetClass     config.AssetClass `json:"asset_class"`
+	AccountID      string            `json:"account_id"`
+	Alias          string            `json:"alias,omitempty"`
+	BrokerID       string            `json:"broker_id"`
+	GatewayID      string            `json:"gateway_id"`
+	Enabled        bool              `json:"enabled"`
+	TradingEnabled bool              `json:"trading_enabled"`
+	Simulated      bool              `json:"simulated"`
 }
 
 type AccountReadinessView struct {
@@ -5997,18 +5992,11 @@ type OrderCancelAttemptPage struct {
 }
 
 type AccountRouteView struct {
-	AccountID      string                  `json:"account_id"`
-	Alias          string                  `json:"alias,omitempty"`
-	BrokerID       string                  `json:"broker_id"`
-	GatewayID      string                  `json:"gateway_id"`
-	StreamPrefix   string                  `json:"stream_prefix"`
-	Enabled        bool                    `json:"enabled"`
-	TradingEnabled bool                    `json:"trading_enabled"`
-	QueryEnabled   bool                    `json:"query_enabled"`
-	ReadOnly       bool                    `json:"read_only"`
-	Simulated      bool                    `json:"simulated"`
-	Environment    string                  `json:"environment"`
-	Streams        AccountRouteStreamsView `json:"streams"`
+	AccountView
+	StreamPrefix string                  `json:"stream_prefix"`
+	QueryEnabled bool                    `json:"query_enabled"`
+	ReadOnly     bool                    `json:"read_only"`
+	Streams      AccountRouteStreamsView `json:"streams"`
 }
 
 type AccountRouteStreamsView struct {

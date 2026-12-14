@@ -1,0 +1,199 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
+	"gopkg.in/yaml.v3"
+
+	"ti-relay-trader/internal/timeutil"
+)
+
+type AssetClass string
+
+const (
+	AssetSecurities AssetClass = "securities"
+	AssetFutures    AssetClass = "futures"
+)
+
+// AccountBinding contains no connection secrets. Never infer the scope from
+// Simulated: a TEST account may use a production-mode broker API.
+type AccountBinding struct {
+	AccountRouteConfig `yaml:",inline"`
+	Environment        Environment `yaml:"environment"`
+	AssetClass         AssetClass  `yaml:"asset_class"`
+	RedisProfile       string      `yaml:"redis_profile"`
+	PerformanceEnabled bool        `yaml:"performance_enabled"`
+}
+
+type RouteProfile struct {
+	Environment Environment    `yaml:"environment"`
+	AssetClass  AssetClass     `yaml:"asset_class"`
+	URL         string         `yaml:"url" json:"-"`
+	Database    DatabaseConfig `yaml:"database" json:"-"`
+}
+
+// Keep the mixed catalog separate from Config: single-connection services must
+// fail to load it until publishers, consumers and ledger reads are all scoped.
+type AccountRoutes struct {
+	accounts map[string]AccountBinding
+	profiles map[string]RouteProfile
+}
+
+func (env Environment) ProtocolEnv() (string, error) {
+	switch env {
+	case EnvironmentProduction:
+		return "prod", nil
+	case EnvironmentTest:
+		return "test", nil
+	default:
+		return "", fmt.Errorf("unsupported Relay environment %q", env)
+	}
+}
+
+var routeToken = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$`)
+
+func DecodeAccountRoutes(r io.Reader) (*AccountRoutes, error) {
+	var doc struct {
+		Profiles map[string]RouteProfile `yaml:"redis_profiles"`
+		Accounts []AccountBinding        `yaml:"accounts"`
+	}
+	decoder := yaml.NewDecoder(r)
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&doc); err != nil {
+		// YAML type errors may quote values from a private configuration.
+		return nil, errors.New("invalid account routing YAML: check field names, types and duplicate keys")
+	}
+	if decoder.Decode(new(any)) != io.EOF || len(doc.Profiles) == 0 || len(doc.Accounts) == 0 {
+		return nil, errors.New("one routing document with redis_profiles and accounts is required")
+	}
+	if err := validateRouteProfiles(doc.Profiles); err != nil {
+		return nil, err
+	}
+
+	out := &AccountRoutes{accounts: make(map[string]AccountBinding), profiles: doc.Profiles}
+	owners := make(map[string]string)
+	for i, a := range doc.Accounts {
+		if !routeToken.MatchString(a.AccountID) || !routeToken.MatchString(a.BrokerID) || !routeToken.MatchString(a.GatewayID) {
+			return nil, fmt.Errorf("accounts[%d]: invalid account_id, broker_id or gateway_id", i)
+		}
+		if _, exists := out.accounts[a.AccountID]; exists {
+			return nil, fmt.Errorf("accounts[%d]: duplicate account_id across routes", i)
+		}
+		p, ok := doc.Profiles[a.RedisProfile]
+		if !ok || p.Environment != a.Environment || p.AssetClass != a.AssetClass {
+			return nil, fmt.Errorf("accounts[%d]: redis_profile must exist and match environment and asset_class", i)
+		}
+		if a.PerformanceEnabled && (!a.Enabled || a.Simulated || a.Environment != EnvironmentProduction || a.AssetClass != AssetSecurities) {
+			return nil, fmt.Errorf("accounts[%d]: performance_enabled requires enabled non-simulated production securities", i)
+		}
+		if a.OrderEntrySchedule != nil && strings.TrimSpace(a.OrderEntrySchedule.Timezone) == "" {
+			a.OrderEntrySchedule.Timezone = timeutil.LocationName
+		}
+		env, err := a.Environment.ProtocolEnv()
+		if err != nil {
+			return nil, err
+		}
+		expected := streamPrefixForAccount(env, a.AccountRouteConfig)
+		if a.StreamPrefix != "" && a.StreamPrefix != expected {
+			return nil, fmt.Errorf("accounts[%d]: stream_prefix disagrees with account binding", i)
+		}
+		a.StreamPrefix = expected
+		if err := validateAccountRoute(i, a.AccountRouteConfig, a.Environment, env); err != nil {
+			return nil, err
+		}
+		if owner, exists := owners[expected]; exists && owner != a.RedisProfile {
+			return nil, fmt.Errorf("accounts[%d]: stream prefix has multiple profile owners", i)
+		}
+		owners[expected] = a.RedisProfile
+		out.accounts[a.AccountID] = a
+	}
+	return out, nil
+}
+
+func validateRouteProfiles(profiles map[string]RouteProfile) error {
+	endpoints := make(map[string]Environment)
+	databases := make(map[string]bool)
+	for name, p := range profiles {
+		if !routeToken.MatchString(name) || !p.Environment.Valid() || (p.AssetClass != AssetSecurities && p.AssetClass != AssetFutures) {
+			return errors.New("invalid redis_profiles key, environment or asset_class")
+		}
+		// Compare the Redis instance, not the URL (password, TLS and DB number
+		// cannot isolate two environments on the same instance).
+		u, err := url.Parse(p.URL)
+		if err != nil || (u.Scheme != "redis" && u.Scheme != "rediss") || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("redis_profiles.%s: invalid Redis URL", name)
+		}
+		opt, err := redis.ParseURL(p.URL)
+		if err != nil {
+			return fmt.Errorf("redis_profiles.%s: invalid Redis URL", name)
+		}
+		host, port, err := net.SplitHostPort(opt.Addr)
+		n, portErr := strconv.ParseUint(port, 10, 16)
+		host = strings.TrimSuffix(strings.ToLower(host), ".")
+		if err != nil || portErr != nil || host == "" || n == 0 || opt.DB < 0 {
+			return fmt.Errorf("redis_profiles.%s: invalid Redis address", name)
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			host = ip.String()
+			if ip.IsLoopback() {
+				host = "localhost"
+			}
+		}
+		endpoint := net.JoinHostPort(host, strconv.Itoa(int(n)))
+		if other, exists := endpoints[endpoint]; exists && other != p.Environment {
+			return errors.New("production and test cannot share a Redis endpoint")
+		}
+		endpoints[endpoint] = p.Environment
+
+		db := p.Database
+		dsn, err := url.Parse(db.DSN)
+		if err != nil || (dsn.Scheme != "postgres" && dsn.Scheme != "postgresql") || dsn.Hostname() == "" ||
+			!routeToken.MatchString(db.ExpectedName) || dsn.Path != "/"+db.ExpectedName ||
+			(db.Driver != "" && db.Driver != "postgres") ||
+			strings.HasSuffix(strings.ToLower(db.ExpectedName), "_test") != (p.Environment == EnvironmentTest) {
+			return fmt.Errorf("redis_profiles.%s: require a named PostgreSQL database with matching environment (_test for test only)", name)
+		}
+		parsed, err := pgx.ParseConfig(db.DSN)
+		if err != nil || parsed.Database != db.ExpectedName {
+			return fmt.Errorf("redis_profiles.%s: invalid DSN or database name mismatch", name)
+		}
+		if databases[db.ExpectedName] {
+			return errors.New("each profile requires a separate named ledger database")
+		}
+		databases[db.ExpectedName] = true
+	}
+	return nil
+}
+
+// Resolve never falls back to a default route. A binding is not trading permission.
+func (routes *AccountRoutes) Resolve(accountID string) (AccountBinding, RouteProfile, bool) {
+	binding, ok := routes.accounts[accountID]
+	if !ok {
+		return AccountBinding{}, RouteProfile{}, false
+	}
+	if schedule := binding.OrderEntrySchedule; schedule != nil {
+		cloned := *schedule
+		cloned.Windows = append([]OrderEntryWindowConfig(nil), schedule.Windows...)
+		binding.OrderEntrySchedule = &cloned
+	}
+	return binding, routes.profiles[binding.RedisProfile], true
+}
+
+func (routes *AccountRoutes) AccountIDs() []string {
+	ids := make([]string, 0, len(routes.accounts))
+	for id := range routes.accounts {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}

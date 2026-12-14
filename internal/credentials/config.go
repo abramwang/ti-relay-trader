@@ -18,14 +18,7 @@ const (
 )
 
 func ProtocolEnvironment(environment config.Environment) (string, error) {
-	switch environment {
-	case config.EnvironmentTest:
-		return "test", nil
-	case config.EnvironmentProduction:
-		return "prod", nil
-	default:
-		return "", fmt.Errorf("unsupported Relay environment %q", environment)
-	}
+	return environment.ProtocolEnv()
 }
 
 func LoadKeyMaterial(environment string) (KeyMaterial, error) {

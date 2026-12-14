@@ -1,0 +1,161 @@
+package config
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+const routingPlan = `
+redis_profiles:
+  live:
+    environment: production
+    asset_class: securities
+    url: redis://live.invalid
+    database: {dsn: "postgres://db.invalid/ledger", expected_name: ledger}
+  paper:
+    environment: test
+    asset_class: securities
+    url: redis://test.invalid/1
+    database: {dsn: "postgres://db.invalid/paper_test", expected_name: paper_test}
+accounts:
+  - account_id: simulated-01
+    environment: test
+    asset_class: securities
+    redis_profile: paper
+    broker_id: broker
+    gateway_id: gateway
+    simulated: false
+    enabled: true
+    order_entry_schedule:
+      counter_mode: test
+      windows: [{start: "09:00", end: "11:30"}]
+  - account_id: live-01
+    environment: production
+    asset_class: securities
+    redis_profile: live
+    broker_id: broker
+    gateway_id: gateway
+    enabled: true
+    performance_enabled: true
+`
+
+func TestAccountRoutesResolveAndIsolate(t *testing.T) {
+	if _, err := Decode(strings.NewReader(routingPlan)); err == nil {
+		t.Fatal("legacy single-connection configuration must reject the mixed catalog")
+	}
+	routes, err := DecodeAccountRoutes(strings.NewReader(routingPlan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := routes.AccountIDs(); strings.Join(ids, ",") != "live-01,simulated-01" {
+		t.Fatalf("account IDs: %v", ids)
+	}
+	live, lp, ok := routes.Resolve("live-01")
+	if !ok || live.StreamPrefix != "relay:prod:v1:broker:gateway" || !live.PerformanceEnabled ||
+		lp.Database.ExpectedName != "ledger" || lp.URL != "redis://live.invalid" {
+		t.Fatalf("live binding: %+v", live)
+	}
+	paper, pp, ok := routes.Resolve("simulated-01")
+	if !ok || paper.Environment != EnvironmentTest || paper.Simulated || paper.PerformanceEnabled ||
+		paper.StreamPrefix != "relay:test:v1:broker:gateway" || pp.Database.ExpectedName != "paper_test" ||
+		pp.URL != "redis://test.invalid/1" {
+		t.Fatalf("test binding: %+v", paper)
+	}
+	paper.OrderEntrySchedule.Windows[0].Start = "00:00"
+	again, _, _ := routes.Resolve("simulated-01")
+	if again.OrderEntrySchedule.Windows[0].Start != "09:00" || again.OrderEntrySchedule.Timezone != "Asia/Shanghai" {
+		t.Fatal("mutable or incomplete schedule in catalog")
+	}
+	for _, id := range []string{"", "live-01 ", "unknown"} {
+		if a, p, found := routes.Resolve(id); found || a.Enabled || p.URL != "" || p.Database.DSN != "" {
+			t.Fatalf("unexpected fallback for %q", id)
+		}
+	}
+	raw, err := json.Marshal(lp)
+	if err != nil || strings.Contains(string(raw), ".invalid") {
+		t.Fatalf("profile serialization exposed connection details or failed: %v", err)
+	}
+}
+
+func TestAccountRoutesDisabledBindingKeepsIdentityOnly(t *testing.T) {
+	plan := strings.Replace(routingPlan, "enabled: true\n    performance_enabled: true", "enabled: false", 1)
+	routes, err := DecodeAccountRoutes(strings.NewReader(plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, profile, found := routes.Resolve("live-01")
+	if !found || account.Enabled || account.TradingEnabled || account.PerformanceEnabled ||
+		account.StreamPrefix != "relay:prod:v1:broker:gateway" || profile.Database.ExpectedName != "ledger" {
+		t.Fatalf("disabled account lost its scope or retained permissions: %+v", account)
+	}
+}
+
+func TestAccountRoutesRejectUnsafePlan(t *testing.T) {
+	for _, tc := range []struct{ name, before, after string }{
+		{"second document", "performance_enabled: true", "performance_enabled: true\n---\n{}"},
+		{"unknown key", "simulated: false", "simulation: false"},
+		{"duplicate account across environments", "live-01", "simulated-01"},
+		{"invalid broker", "broker_id: broker", "broker_id: broker:fake"},
+		{"missing account environment", "    environment: test\n    asset_class: securities\n    redis_profile", "    asset_class: securities\n    redis_profile"},
+		{"wrong environment", "redis_profile: paper", "redis_profile: live"},
+		{"wrong asset class", "asset_class: securities\n    redis_profile", "asset_class: futures\n    redis_profile"},
+		{"unknown profile", "redis_profile: paper", "redis_profile: not-found"},
+		{"wrong prefix", "simulated: false", "stream_prefix: relay:prod:v1:broker:gateway"},
+		{"disabled trading", "enabled: true", "enabled: false\n    trading_enabled: true"},
+		{"simulated production trading", "performance_enabled: true", "trading_enabled: true\n    simulated: true"},
+		{"simulated performance", "simulated: false", "performance_enabled: true"},
+		{"simulated live performance", "performance_enabled: true", "performance_enabled: true\n    simulated: true"},
+		{"disabled performance", "enabled: true\n    performance_enabled: true", "enabled: false\n    performance_enabled: true"},
+		{"unknown class", "asset_class: securities", "asset_class: options"},
+		{"shared Redis instance", "redis://test.invalid/1", "rediss://user:redacted@LIVE.INVALID.:06379/4"},
+		{"Redis query override", "redis://test.invalid/1", "redis://test.invalid/1?addr=live.invalid"},
+		{"invalid Redis port", "redis://test.invalid/1", "redis://test.invalid:65536/1"},
+		{"bad Redis URL", "redis://test.invalid/1", "redis://user:redacted@%zz/0"},
+		{"wrong database", "expected_name: ledger", "expected_name: another"},
+		{"unbound database", "postgres://db.invalid/ledger", "postgres://db.invalid/"},
+		{"DSN override", "postgres://db.invalid/ledger", "postgres://db.invalid/ledger?dbname=other"},
+		{"not a test ledger", "environment: production", "environment: test"},
+		{"test ledger in production", "ledger\", expected_name: ledger", "bad_test\", expected_name: bad_test"},
+		{"bad DSN", "postgres://db.invalid/ledger", "postgres://user:redacted@%zz/ledger"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := strings.Replace(routingPlan, tc.before, tc.after, 1)
+			if src == routingPlan {
+				t.Fatal("invalid test mutation")
+			}
+			routes, err := DecodeAccountRoutes(strings.NewReader(src))
+			if err == nil || routes != nil || strings.Contains(err.Error(), "redacted") {
+				t.Fatalf("expected sanitized rejection, got %v", err)
+			}
+		})
+	}
+}
+
+func TestAccountRoutesSeparateLedgerAndStreamOwner(t *testing.T) {
+	extra := `
+  other:
+    environment: test
+    asset_class: securities
+    url: redis://other.invalid
+    database: {dsn: "postgres://db.invalid/other_test", expected_name: other_test}
+`
+	plan := strings.Replace(routingPlan, "\naccounts:", extra+"accounts:", 1)
+	if _, err := DecodeAccountRoutes(strings.NewReader(plan)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeAccountRoutes(strings.NewReader(strings.ReplaceAll(plan, "other_test", "paper_test"))); err == nil {
+		t.Fatal("same ledger used by two profiles")
+	}
+	plan += `
+  - account_id: other-01
+    environment: test
+    asset_class: securities
+    redis_profile: other
+    broker_id: broker
+    gateway_id: gateway
+`
+	if _, err := DecodeAccountRoutes(strings.NewReader(plan)); err == nil {
+		t.Fatal("same physical stream assigned to multiple profiles")
+	}
+}

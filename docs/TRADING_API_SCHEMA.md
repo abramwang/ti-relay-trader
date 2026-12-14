@@ -244,15 +244,17 @@ rejected
 
 ### Account
 
-账户对象描述 relay 内部可路由账户：
+账户对象描述 Relay 内部可路由账户。2026-12-14 源码增量（未部署）：`GET /v1/accounts`、`GET /v1/account-routes` 和账户别名更新响应均在每个账户上返回 `environment` 和 `asset_class`。当前证券入口来自单环境配置，不自动并入独立期货清单；字段为服务器返回的身份信息，不接受客户端用它们改写路由。旧响应缺字段时按未知处理，不从 `simulated` 反推环境。
+
+账户列表中的一条记录：
 
 ```json
 {
-  "account_id": "00030484",
+  "account_id": "paper-001",
+  "environment": "test",
+  "asset_class": "securities",
   "broker_id": "huaxin",
-  "gateway_id": "00030484",
-  "stream_prefix": "relay:prod:v1:huaxin:00030484",
-  "status": "enabled",
+  "gateway_id": "paper-001",
   "enabled": true,
   "trading_enabled": false,
   "simulated": false

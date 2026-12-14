@@ -143,6 +143,8 @@ class Account:
     trading_enabled: bool = False
     simulated: bool = False
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    environment: str = ""
+    asset_class: str = ""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "Account":
@@ -153,6 +155,8 @@ class Account:
             enabled=_bool(data, "enabled"),
             trading_enabled=_bool(data, "trading_enabled"),
             simulated=_bool(data, "simulated"),
+            environment=_text(data, "environment"),
+            asset_class=_text(data, "asset_class"),
             raw=dict(data),
         )
 
