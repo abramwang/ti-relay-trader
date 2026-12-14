@@ -1,35 +1,71 @@
 # Local runtime configuration may contain credentials.
 config/*.yaml
 config/*.yml
+config/*.json
 !config/*.example.yaml
 !config/*.example.yml
-config/relay.alerts.env
-!config/relay.alerts.env.example
-config/relay.credentials.env
-!config/relay.credentials.env.example
+!config/*.example.json
+*.env
+.env.*
+!.env.example
+config/*.bak
+config/*.local
 
 # Build and runtime artifacts.
 bin/
 dist/
 build/
-*.log
-!testdata/oc_ctp_cffex_facts_review_20261119/*.log
-!testdata/oc_ctp_cffex_execution_review_20261119/*.log
+/relayctl
+/relay-docs
+/relay-worker
+/relay-ctp-capture
+/relay-ctp-inspect
+/relay-ctp-query
+/relay-ctp-replies
+/relay-ctp-trade
+/relay-ctp-worker
 *.pid
 tmp/
-outputs/backups/
-outputs/jobs/
-outputs/recovery/
-outputs/restore-drills/
-outputs/ui/
-logs/futures-test/
+/outputs/
+/logs/
+/data/
 .runtime/
 
-# Broker delivery statements contain account transaction details and stay local.
+# All broker exports and incoming handoffs stay local. Reviewed fixtures live in testdata/.
 reference/
+
+# Only the exact offline fixture logs covered by the checked-in SHA256SUMS are tracked.
+*.log
+!testdata/oc_ctp_cffex_execution_review_20261119/body-verification.log
+!testdata/oc_ctp_cffex_execution_review_20261119/ctp-cffex-identity-20261119.log
+!testdata/oc_ctp_cffex_execution_review_20261119/ctp-cffex-resident-final-20261119.log
+!testdata/oc_ctp_cffex_execution_review_20261119/ctp-cffex-resident-first-20261119.log
+!testdata/oc_ctp_cffex_execution_review_20261119/ctp-cffex-runtime-final-20261119.log
+!testdata/oc_ctp_cffex_execution_review_20261119/ctp-cffex-runtime-first-20261119.log
+!testdata/oc_ctp_cffex_execution_review_20261119/example.log
+!testdata/oc_ctp_cffex_facts_review_20261119/ctest.log
+!testdata/oc_ctp_cffex_facts_review_20261119/example.log
+!testdata/oc_execution_authority_review_20261118/ctp-authority-asset-ctest.log
+!testdata/oc_execution_authority_review_20261118/ctp-authority-ctest.log
+!testdata/oc_execution_authority_review_20261118/ctp-authority-full-build.log
+!testdata/oc_execution_authority_review_20261118/ctp-authority-prepare-build.log
+!testdata/oc_execution_authority_review_20261118/ctp-authority-prepare-ctest.log
+!testdata/oc_query_runtime_review_20261118/command-rejections.log
+!testdata/oc_query_runtime_review_20261118/heartbeat-examples.log
+!testdata/oc_query_runtime_review_20261118/native_facts_runtime.log
+!testdata/oc_resident_heartbeat_review_20261118/runtime.log
+!testdata/oc_resident_progress_20261118/ctp-resident-blocked-build.log
+!testdata/oc_resident_progress_20261118/ctp-resident-build.log
+!testdata/oc_resident_progress_20261118/ctp-resident-regression.log
+!testdata/oc_resident_progress_20261118/ctp-resident-scenarios.log
+!testdata/oc_responsibility_review_20261118/async-business-failures.log
+!testdata/oc_responsibility_review_20261118/command-business-failures.log
+!testdata/oc_responsibility_review_20261118/readiness.log
 
 # Python cache and local environments.
 __pycache__/
+*.py[cod]
+*.whl
 .pytest_cache/
 .venv/
 venv/

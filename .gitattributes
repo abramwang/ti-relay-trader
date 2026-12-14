@@ -1,3 +1,8 @@
 # Preserve original OC review bytes and digests, including log whitespace.
 testdata/oc_ctp_cffex_execution_review_20261119/* -text -whitespace
 testdata/oc_ctp_cffex_facts_review_20261119/* -text -whitespace
+testdata/oc_execution_authority_review_20261118/* -text -whitespace
+testdata/oc_query_runtime_review_20261118/* -text -whitespace
+testdata/oc_resident_heartbeat_review_20261118/* -text -whitespace
+testdata/oc_resident_progress_20261118/* -text -whitespace
+testdata/oc_responsibility_review_20261118/* -text -whitespace

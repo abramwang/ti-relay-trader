@@ -51,6 +51,7 @@ Relay 负责账户路由、交易命令、可靠收件、账本、交易日任�
 
 ```bash
 git status --short --untracked-files=all
+git ls-files --cached --ignored --exclude-standard  # 应为空；忽略规则不会自动解除旧文件跟踪
 scripts/relay-runtime-service.sh status
 curl -fsS http://127.0.0.1:9092/healthz
 curl -fsS http://127.0.0.1:9092/v1/status
