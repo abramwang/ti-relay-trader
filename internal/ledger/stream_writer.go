@@ -76,6 +76,30 @@ func (w *LedgerStreamWriter) Receipts() *LedgerReceiptStore { return &LedgerRece
 
 func (w *LedgerStreamWriter) Check(ctx context.Context) error { return w.conn.PingContext(ctx) }
 
+func (w *LedgerStreamWriter) CheckDatabase(ctx context.Context, expected string) error {
+	var actual string
+	if err := w.conn.QueryRowContext(ctx, "SELECT current_database()").Scan(&actual); err != nil {
+		return err
+	}
+	if expected == "" || actual != expected {
+		return ErrLedgerCaptureBinding
+	}
+	return nil
+}
+
+// Keep projections and their checkpoint on the same session as the stream locks.
+func (w *LedgerStreamWriter) ApplyBatch(ctx context.Context, fn func(*Repository) error) error {
+	tx, err := w.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(NewRepository(tx)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (w *LedgerStreamWriter) Close() {
 	if w.conn == nil {
 		return

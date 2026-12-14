@@ -24,6 +24,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 
 type RunOptions struct {
 	OnReady       func()
+	OnUnavailable func()
 	PublishEvents bool
 }
 
@@ -61,23 +62,21 @@ func RunWithOptions(ctx context.Context, cfg config.Config, logger *slog.Logger,
 
 	repo := ledger.NewRepository(db)
 	eventNotifier := events.NewPostgresNotifier(db)
-	publisher, err := redisstream.OpenRedisCommandPublisher(cfg.Redis)
-	if err != nil {
-		return err
-	}
-	defer publisher.Close()
-
-	orders, err := orderflow.New(orderflow.Options{
-		Config:    cfg,
-		Ledger:    repo,
-		Publisher: publisher,
-	})
-	if err != nil {
-		return err
-	}
-
 	var autoRefresh *orderflow.AutoRefreshScheduler
-	if cfg.AutoRefreshEnabled() {
+	if cfg.AccountProfile() == "" && cfg.AutoRefreshEnabled() {
+		publisher, err := redisstream.OpenRedisCommandPublisher(cfg.Redis)
+		if err != nil {
+			return err
+		}
+		defer publisher.Close()
+		orders, err := orderflow.New(orderflow.Options{
+			Config:    cfg,
+			Ledger:    repo,
+			Publisher: publisher,
+		})
+		if err != nil {
+			return err
+		}
 		autoRefresh = orderflow.NewAutoRefreshScheduler(orderflow.AutoRefreshSchedulerOptions{
 			Refresher: orders,
 			Logger:    logger.With("component", "worker-auto-refresh"),
@@ -93,7 +92,7 @@ func RunWithOptions(ctx context.Context, cfg config.Config, logger *slog.Logger,
 		)
 	}
 
-	if cfg.Worker.LedgerReceiptManifest == "" && opts.OnReady != nil {
+	if cfg.AccountProfile() == "" && cfg.Worker.LedgerReceiptManifest == "" && opts.OnReady != nil {
 		opts.OnReady()
 	}
 
@@ -128,6 +127,11 @@ func RunWithOptions(ctx context.Context, cfg config.Config, logger *slog.Logger,
 				}
 			}
 		},
+	}
+	if cfg.AccountProfile() != "" {
+		syncOpts.OnReady = opts.OnReady
+		syncOpts.OnUnavailable = opts.OnUnavailable
+		logger = logger.With("account_profile", cfg.AccountProfile(), "environment", cfg.Service.Environment)
 	}
 	if cfg.Worker.LedgerReceiptManifest != "" {
 		err = redisstream.RunLedgerReceiptLoop(ctx, cfg, repo, syncOpts, logger.With("component", "worker-ledger-receipts"), opts.OnReady)

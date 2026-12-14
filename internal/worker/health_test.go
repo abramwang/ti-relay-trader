@@ -41,3 +41,26 @@ func TestHealthCheckRejectsWrongEnvironment(t *testing.T) {
 		t.Fatal("expected environment mismatch")
 	}
 }
+
+func TestScopedHealthCannotSatisfyAnotherProfileOrLegacyWorker(t *testing.T) {
+	state := NewProfileHealthState("test", "paper")
+	server := httptest.NewServer(state.Handler())
+	defer server.Close()
+	url := server.URL + "/readyz"
+	check := ProfileHealthCheckURL(url, "test", "paper")
+	state.MarkReady()
+	if err := check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if HealthCheckURL(url, "test")(t.Context()) == nil || ProfileHealthCheckURL(url, "test", "other")(t.Context()) == nil {
+		t.Fatal("worker reported ready for the wrong profile")
+	}
+	state.MarkUnavailable()
+	if check(t.Context()) == nil {
+		t.Fatal("worker remained ready after read failure")
+	}
+	state.MarkReady()
+	if err := check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

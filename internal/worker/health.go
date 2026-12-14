@@ -16,17 +16,32 @@ import (
 
 type HealthState struct {
 	environment string
+	profile     string
 	started     time.Time
-	ready       atomic.Bool
+	status      atomic.Uint32
 }
 
+const (
+	starting uint32 = iota
+	ready
+	unavailable
+)
+
 func NewHealthState(environment string) *HealthState {
-	return &HealthState{environment: environment, started: timeutil.Now()}
+	return NewProfileHealthState(environment, "")
+}
+
+func NewProfileHealthState(environment, profile string) *HealthState {
+	return &HealthState{environment: environment, profile: profile, started: timeutil.Now()}
+}
+
+func (state *HealthState) MarkUnavailable() {
+	state.status.Store(unavailable)
 }
 
 func (state *HealthState) MarkReady() {
 	if state != nil {
-		state.ready.Store(true)
+		state.status.Store(ready)
 	}
 }
 
@@ -42,24 +57,31 @@ func (state *HealthState) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (state *HealthState) handleReady(w http.ResponseWriter, _ *http.Request) {
-	if !state.ready.Load() {
+	switch state.status.Load() {
+	case starting:
 		state.write(w, http.StatusServiceUnavailable, "starting")
-		return
+	case ready:
+		state.write(w, http.StatusOK, "ready")
+	default:
+		state.write(w, http.StatusServiceUnavailable, "unavailable")
 	}
-	state.write(w, http.StatusOK, "ready")
 }
 
 func (state *HealthState) write(w http.ResponseWriter, status int, value string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	body := map[string]any{
 		"ok":          status < http.StatusBadRequest,
 		"service":     "relay-worker",
 		"environment": state.environment,
 		"status":      value,
 		"started_at":  state.started,
 		"time":        timeutil.Now(),
-	})
+	}
+	if state.profile != "" {
+		body["account_profile"] = state.profile
+	}
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 func ListenHealth(addr string, handler http.Handler) (net.Listener, *http.Server, error) {
@@ -75,6 +97,14 @@ func ListenHealth(addr string, handler http.Handler) (net.Listener, *http.Server
 }
 
 func HealthCheckURL(rawURL string, expectedEnvironment ...string) func(context.Context) error {
+	var env string
+	if len(expectedEnvironment) > 0 {
+		env = expectedEnvironment[0]
+	}
+	return ProfileHealthCheckURL(rawURL, env, "")
+}
+
+func ProfileHealthCheckURL(rawURL, environment, profile string) func(context.Context) error {
 	transport := &http.Transport{Proxy: nil}
 	client := &http.Client{Transport: transport}
 	return func(ctx context.Context) error {
@@ -97,6 +127,7 @@ func HealthCheckURL(rawURL string, expectedEnvironment ...string) func(context.C
 		var body struct {
 			Service     string `json:"service"`
 			Environment string `json:"environment"`
+			Profile     string `json:"account_profile"`
 			Status      string `json:"status"`
 		}
 		if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
@@ -105,8 +136,11 @@ func HealthCheckURL(rawURL string, expectedEnvironment ...string) func(context.C
 		if body.Service != "relay-worker" || body.Status != "ready" {
 			return errors.New("worker health response has unexpected identity or status")
 		}
-		if len(expectedEnvironment) > 0 && expectedEnvironment[0] != "" && body.Environment != expectedEnvironment[0] {
+		if environment != "" && body.Environment != environment {
 			return errors.New("worker environment does not match API environment")
+		}
+		if body.Profile != profile {
+			return errors.New("worker account profile does not match API profile")
 		}
 		return nil
 	}

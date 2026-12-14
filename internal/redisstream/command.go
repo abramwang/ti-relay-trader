@@ -52,6 +52,8 @@ func NewRedisCommandPublisher(client *redis.Client) *RedisCommandPublisher {
 	if client != nil {
 		opts := *client.Options()
 		opts.MaxRetries = -1
+		// The source client's processor already owns its connection-pool handlers.
+		opts.PushNotificationProcessor = nil
 		p.onceClient = redis.NewClient(&opts)
 	}
 	return p

@@ -197,3 +197,48 @@ func (routes *AccountRoutes) AccountIDs() []string {
 	sort.Strings(ids)
 	return ids
 }
+
+// AccountProfile is set only by projection from a validated catalog. It is not
+// a switch that a legacy YAML configuration can use to select another scope.
+func (cfg Config) AccountProfile() string { return cfg.accountProfile }
+
+// SecuritiesWorkerConfig projects exactly one connection and its accounts.
+// Disabled accounts remain in the receiver to collect late broker outputs.
+func (routes *AccountRoutes) SecuritiesWorkerConfig(name, healthAddr string) (Config, error) {
+	p, ok := routes.profiles[name]
+	if !ok || p.AssetClass != AssetSecurities {
+		return Config{}, errors.New("a known securities profile is required for relay-worker")
+	}
+	host, port, err := net.SplitHostPort(healthAddr)
+	n, portErr := strconv.ParseUint(port, 10, 16)
+	if err != nil || !isLoopbackHost(host) || portErr != nil || n == 0 {
+		return Config{}, errors.New("profile worker requires an explicit loopback health address and port")
+	}
+	env, err := p.Environment.ProtocolEnv()
+	if err != nil {
+		return Config{}, err
+	}
+	// Do not inherit a default account, Redis URL, jobs or automatic queries.
+	cfg := Config{
+		accountProfile: name,
+		Service:        ServiceConfig{Mode: ModeWorker, Environment: p.Environment},
+		Redis:          RedisConfig{URL: p.URL, Env: env},
+		Database:       p.Database,
+		Worker:         WorkerConfig{HealthAddr: healthAddr, HealthURL: "http://" + healthAddr + "/readyz", EmbeddedLedgerSync: new(bool)},
+		AutoRefresh:    AutoRefreshConfig{Enabled: new(bool)},
+	}
+	for _, id := range routes.AccountIDs() {
+		a, _, _ := routes.Resolve(id)
+		if a.RedisProfile == name {
+			cfg.Accounts = append(cfg.Accounts, a.AccountRouteConfig)
+		}
+	}
+	if len(cfg.Accounts) == 0 {
+		return Config{}, errors.New("profile has no assigned accounts")
+	}
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}

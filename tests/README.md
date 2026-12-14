@@ -231,6 +231,19 @@ LD_LIBRARY_PATH=/home/ti-relay-trader/.runtime/redis-isolated-tools/extracted/us
 
 11-21续读增量完成后，上述扩大回归`-race`通过（190.000秒），全量`go test ./...`、`go vet ./...`及CTP worker/capture构建通过；共享Redis用例仍跳过，所有容量/故障输入仅临时PG和本地Redis合成数据。
 
+## 证券账户组隔离
+
+普通回归：`go test ./cmd/relay-worker ./internal/worker ./internal/redisstream ./internal/config`。完整隔离演练需指定本地服务程序，不接收共享 Redis URL：
+
+```bash
+RELAY_TEST_PG_BIN=/absolute/path/to/postgresql/bin \
+RELAY_BASELINE_LOCAL_REDIS_SERVER=/absolute/path/to/redis-server \
+RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated$' \
+  bash scripts/test-position-baseline-postgres.sh
+```
+
+核对该用例确实 PASS 而非 SKIP。脚本创建临时 Unix socket PostgreSQL，测试在其中创建两库及迁移，启动两个带随机口令的临时回环 Redis；只用合成账户，同一网关号、请求号和 Stream ID 分别验证查询选路、资产回报及独立位点。终止临时仿真实例，验证另一侧继续收件；注入位点写入失败，验证回滚、重启续读与跨组错投停止。不是柜台联调或生产接管演练。
+
 ## 证券发送前登记
 
 `registration_integration_test.go`在隔离PG迁移至000058，验证并发登记/唯一发送尝试、报单/批量/撤单成功与丢响应、重建Service重试不重发、原意图冲突、关闭开关防旧路径绕行、缺schema拒发、归档失败事务回滚、原文字节及固定基线历史、不可变/修订/降级保护。`command_registration_test.go`覆盖TEST/数据库/发布器启用限制，HTTP回归检查未知发布返回409及不要重发提示。

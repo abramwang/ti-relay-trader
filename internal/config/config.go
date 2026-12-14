@@ -28,6 +28,7 @@ const (
 )
 
 type Config struct {
+	accountProfile  string
 	Service         ServiceConfig         `yaml:"service"`
 	Database        DatabaseConfig        `yaml:"database"`
 	Redis           RedisConfig           `yaml:"redis"`

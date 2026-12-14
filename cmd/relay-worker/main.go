@@ -18,14 +18,22 @@ import (
 )
 
 func main() {
-	configPath := flag.String("config", os.Getenv(relayconfig.EnvPath), "relay config file path")
+	configPath := flag.String("config", "", "relay config file path (defaults to RELAY_CONFIG_PATH)")
+	routesPath := flag.String("account-routes", "", "account routing catalog; requires -profile and -health-addr")
+	profile := flag.String("profile", "", "one securities profile for isolated receipt only")
 	healthAddr := flag.String("health-addr", "", "worker health listen address")
 	flag.Parse()
-
-	if strings.TrimSpace(*configPath) == "" {
-		exitError("config path is required")
+	// Empty shell variables must not send a scoped worker down the legacy
+	// RELAY_CONFIG_PATH path.
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name != "health-addr" && strings.TrimSpace(f.Value.String()) == "" {
+			exitError("-%s cannot be empty", f.Name)
+		}
+	})
+	if flag.NArg() != 0 {
+		exitError("unexpected positional arguments")
 	}
-	cfg, err := relayconfig.Load(*configPath)
+	cfg, err := loadWorkerConfig(*configPath, *routesPath, *profile, *healthAddr)
 	if err != nil {
 		exitError("load config: %v", err)
 	}
@@ -44,11 +52,40 @@ func main() {
 	}
 }
 
+func loadWorkerConfig(path, routesPath, profile, healthAddr string) (*relayconfig.Config, error) {
+	if routesPath == "" && profile == "" {
+		if path == "" {
+			path = os.Getenv(relayconfig.EnvPath)
+		}
+		if strings.TrimSpace(path) == "" {
+			return nil, fmt.Errorf("config path is required")
+		}
+		return relayconfig.Load(path)
+	}
+	if path != "" || routesPath == "" || profile == "" {
+		return nil, fmt.Errorf("use -account-routes with -profile, without -config")
+	}
+	f, err := os.Open(routesPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	routes, err := relayconfig.DecodeAccountRoutes(f)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := routes.SecuritiesWorkerConfig(profile, healthAddr)
+	if err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
 func run(cfg relayconfig.Config, healthAddr string, logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	health := worker.NewHealthState(string(cfg.Service.Environment))
+	health := worker.NewProfileHealthState(string(cfg.Service.Environment), cfg.AccountProfile())
 	listener, healthServer, err := worker.ListenHealth(healthAddr, health.Handler())
 	if err != nil {
 		return fmt.Errorf("listen worker health: %w", err)
@@ -68,6 +105,7 @@ func run(cfg relayconfig.Config, healthAddr string, logger *slog.Logger) error {
 	go func() {
 		workerDone <- worker.RunWithOptions(ctx, cfg, logger, worker.RunOptions{
 			OnReady:       health.MarkReady,
+			OnUnavailable: health.MarkUnavailable,
 			PublishEvents: true,
 		})
 	}()

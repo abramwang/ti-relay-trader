@@ -289,6 +289,40 @@ func ReceiveLedgerStreamOnce(ctx context.Context, store *ledger.LedgerReceiptSto
 	return finish("", nil)
 }
 
+// Validate the wire routing before the legacy decoder can fill missing fields
+// from the physical key or normalize account IDs inside the payload.
+func validatedLedgerRouting(body []byte, role string) (Routing, error) {
+	var raw struct {
+		Protocol    string          `json:"protocol"`
+		MessageType string          `json:"message_type"`
+		MessageID   string          `json:"message_id"`
+		Action      string          `json:"action"`
+		ResultType  string          `json:"result_type"`
+		Status      string          `json:"status"`
+		Routing     Routing         `json:"routing"`
+		Payload     json.RawMessage `json:"payload"`
+	}
+	if err := ledger.ValidateCurrentBaselineSourceJSON(body); err != nil {
+		return Routing{}, err
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return Routing{}, err
+	}
+	expected := map[string]string{"reply": "reply", "event": "event", "hb": "heartbeat", "dlq": "deadletter"}[role]
+	if raw.Protocol != Protocol || raw.MessageID == "" || expected == "" || raw.MessageType != expected {
+		return Routing{}, errors.New("invalid message envelope for captured stream")
+	}
+	if err := checkReceiptPayloadAccount(raw.Payload, raw.Routing.AccountID); err != nil {
+		return Routing{}, err
+	}
+	if role == "reply" && raw.Status != "failed" && raw.Status != "rejected" && (raw.Action == ActionAccountAsset || raw.ResultType == "asset_page") {
+		if err := checkReceiptAssetFields(raw.Payload); err != nil {
+			return Routing{}, err
+		}
+	}
+	return raw.Routing, nil
+}
+
 func ledgerReceiptApplication(b ledger.LedgerStreamBinding, key, start string) ledger.LedgerReadApply {
 	return func(ctx context.Context, repo *ledger.Repository, inputs []ledger.LedgerStreamInput) (json.RawMessage, error) {
 		messages := make([]redis.XMessage, 0, len(inputs))
@@ -297,31 +331,9 @@ func ledgerReceiptApplication(b ledger.LedgerStreamBinding, key, start string) l
 			env = "prod"
 		}
 		for _, r := range inputs {
-			var raw struct {
-				Protocol    string          `json:"protocol"`
-				MessageType string          `json:"message_type"`
-				MessageID   string          `json:"message_id"`
-				Action      string          `json:"action"`
-				ResultType  string          `json:"result_type"`
-				Status      string          `json:"status"`
-				Routing     Routing         `json:"routing"`
-				Payload     json.RawMessage `json:"payload"`
-			}
-			err := ledger.ValidateCurrentBaselineSourceJSON(r.Body)
-			if err == nil {
-				err = json.Unmarshal(r.Body, &raw)
-			}
-			if err == nil && (raw.Protocol != Protocol || raw.MessageID == "" || raw.MessageType != map[string]string{"reply": "reply", "event": "event", "hb": "heartbeat", "dlq": "deadletter"}[b.Role]) {
-				err = errors.New("invalid message envelope for captured stream")
-			}
-			if err == nil && (raw.Routing.Env != env || raw.Routing.BrokerID != b.BrokerID || raw.Routing.GatewayID != b.GatewayID || raw.Routing.AccountID != b.AccountID) {
+			route, err := validatedLedgerRouting(r.Body, b.Role)
+			if err == nil && (route.Env != env || route.BrokerID != b.BrokerID || route.GatewayID != b.GatewayID || route.AccountID != b.AccountID) {
 				err = ledger.ErrLedgerCaptureBinding
-			}
-			if err == nil {
-				err = checkReceiptPayloadAccount(raw.Payload, b.AccountID)
-			}
-			if err == nil && b.Role == "reply" && raw.Status != "failed" && raw.Status != "rejected" && (raw.Action == ActionAccountAsset || raw.ResultType == "asset_page") {
-				err = checkReceiptAssetFields(raw.Payload)
 			}
 			if err != nil {
 				report, _ := json.Marshal(map[string]string{"entry_id": r.EntryID, "validation_error": err.Error()})
@@ -370,6 +382,15 @@ func checkReceiptPayloadAccount(raw json.RawMessage, account string) error {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return err
 	}
+	// The projection uses struct tags, which match case-insensitively. Do
+	// not let an alternate spelling evade the map-based account checks.
+	for key := range p {
+		for _, canonical := range []string{"account_id", "account", "items", "component_transfers", "orders"} {
+			if key != canonical && strings.EqualFold(key, canonical) {
+				return ledger.ErrLedgerCaptureBinding
+			}
+		}
+	}
 	if v, ok := p["account_id"]; ok {
 		var a string
 		if json.Unmarshal(v, &a) != nil || a != account {
@@ -381,7 +402,11 @@ func checkReceiptPayloadAccount(raw json.RawMessage, account string) error {
 			return err
 		}
 	}
-	if rawItems, ok := p["items"]; ok {
+	for _, key := range []string{"items", "component_transfers", "orders"} {
+		rawItems, ok := p[key]
+		if !ok {
+			continue
+		}
 		var items []json.RawMessage
 		if err := json.Unmarshal(rawItems, &items); err != nil {
 			return err

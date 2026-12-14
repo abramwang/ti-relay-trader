@@ -3,6 +3,7 @@ package redisstream
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -22,6 +23,8 @@ type LedgerSyncLoopOptions struct {
 	Checkpoints    LedgerCheckpointStore
 	OnTradeChange  func(context.Context, LedgerTradeChange)
 	OnLedgerChange func(context.Context, LedgerChange)
+	OnReady        func()
+	OnUnavailable  func()
 }
 
 type LedgerCheckpointStore interface {
@@ -63,6 +66,10 @@ type ledgerStreamCursor struct {
 }
 
 func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWriter, opts LedgerSyncLoopOptions, logger *slog.Logger) error {
+	scoped := cfg.AccountProfile() != ""
+	if scoped && (len(opts.Prefixes) != 0 || opts.Checkpoints == nil || (opts.StartID != "" && opts.StartID != "0")) {
+		return errors.New("profile worker requires configured streams and persistent checkpoints without cursor overrides")
+	}
 	if cfg.Worker.LedgerReceiptManifest != "" {
 		return errors.New("durable ledger receipts require the dedicated external worker; legacy sync refused")
 	}
@@ -95,6 +102,11 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 		return err
 	}
 	defer lease.Close()
+	if scoped {
+		if err := lease.CheckDatabase(ctx, cfg.Database.ExpectedName); err != nil {
+			return err
+		}
+	}
 	writer = lease.Repository()
 	if opts.Checkpoints != nil {
 		opts.Checkpoints = lease.Repository()
@@ -131,6 +143,9 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 				case err == nil && strings.TrimSpace(checkpoint.LastStreamID) != "":
 					cursorStartID = checkpoint.LastStreamID
 				case err != nil && !errors.Is(err, ledger.ErrStreamCheckpointNotFound):
+					if scoped {
+						return fmt.Errorf("read profile checkpoint %s: %w", name, err)
+					}
 					logger.Warn("relay_ledger_checkpoint_read_failed",
 						"stream", name,
 						"role", role,
@@ -156,35 +171,65 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 		"count", count,
 		"block", block.String(),
 	)
+	ready := false
+	setReady := func(value bool) {
+		if ready == value {
+			return
+		}
+		ready = value
+		if ready && opts.OnReady != nil {
+			opts.OnReady()
+		}
+		if !ready && opts.OnUnavailable != nil {
+			opts.OnUnavailable()
+		}
+	}
+	defer setReady(false)
 	for ctx.Err() == nil {
 		if err := lease.Check(ctx); err != nil {
 			return err
 		}
-		reports, err := readAndProcessStreams(ctx, client, writer, cursors, count, block)
+		streams, err := readLedgerStreams(ctx, client, cursors, count, block)
 		if err != nil {
 			if ctx.Err() != nil {
 				break
 			}
+			setReady(false)
 			logger.Warn("relay_ledger_sync_read_failed", "error", err)
 			if !waitForLedgerSyncRetry(ctx, block) {
 				break
 			}
 			continue
 		}
-		for _, report := range reports {
+		for _, stream := range streams {
 			if ctx.Err() != nil {
 				break
 			}
-			i, ok := cursorIndexes[report.Name]
+			i, ok := cursorIndexes[stream.Stream]
 			if !ok {
-				logger.Warn("relay_ledger_sync_unknown_stream", "stream", report.Name)
+				if scoped {
+					return ledger.ErrLedgerCaptureBinding
+				}
+				logger.Warn("relay_ledger_sync_unknown_stream", "stream", stream.Stream)
 				continue
+			}
+			cursor := cursors[i]
+			var report LedgerStreamReport
+			if scoped {
+				report, err = applyProfileBatch(ctx, cfg, lease, cursor, stream.Messages, logger)
+				if err != nil {
+					return err
+				}
+			} else {
+				report = processLedgerStreamMessages(ctx, writer, cursor.name, cursor.role, cursor.lastID, stream.Messages)
 			}
 			if report.Totals.LastStreamID != "" {
 				cursors[i].lastID = report.Totals.LastStreamID
 			}
-			if err := saveLedgerCheckpoint(ctx, opts.Checkpoints, cursors[i], report, logger); err != nil {
-				return err
+			if !scoped {
+				if err := saveLedgerCheckpoint(ctx, opts.Checkpoints, cursors[i], report, logger); err != nil {
+					return err
+				}
 			}
 			if report.Count > 0 || len(report.Errors) > 0 {
 				logger.Info("relay_ledger_sync_stream_batch",
@@ -211,6 +256,9 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 				)
 			}
 			notifyLedgerChanges(ctx, opts, report)
+		}
+		if ctx.Err() == nil {
+			setReady(true)
 		}
 	}
 	logger.Info("relay_ledger_sync_loop_stopped", "reason", ctx.Err())
@@ -255,14 +303,13 @@ func notifyLedgerChanges(ctx context.Context, opts LedgerSyncLoopOptions, report
 	}
 }
 
-func readAndProcessStreams(
+func readLedgerStreams(
 	ctx context.Context,
 	client *redis.Client,
-	writer LedgerWriter,
 	cursors []ledgerStreamCursor,
 	count int64,
 	block time.Duration,
-) ([]LedgerStreamReport, error) {
+) ([]redis.XStream, error) {
 	streams := xReadStreams(cursors)
 	if len(streams) == 0 {
 		return nil, nil
@@ -279,26 +326,7 @@ func readAndProcessStreams(
 		return nil, err
 	}
 
-	cursorByName := make(map[string]ledgerStreamCursor, len(cursors))
-	for _, cursor := range cursors {
-		cursorByName[cursor.name] = cursor
-	}
-	reports := make([]LedgerStreamReport, 0, len(result))
-	for _, stream := range result {
-		cursor, ok := cursorByName[stream.Stream]
-		if !ok {
-			continue
-		}
-		reports = append(reports, processLedgerStreamMessages(
-			ctx,
-			writer,
-			stream.Stream,
-			cursor.role,
-			cursor.lastID,
-			stream.Messages,
-		))
-	}
-	return reports, nil
+	return result, nil
 }
 
 func xReadStreams(cursors []ledgerStreamCursor) []string {
