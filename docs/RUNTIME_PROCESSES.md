@@ -1,6 +1,6 @@
 # Relay 常驻进程
 
-当前拓扑核对：`2026-12-11`；下方生产双进程机制最初记录于 `2026-08-02`。
+当前拓扑核对：`2026-12-14`；下方生产双进程机制最初记录于 `2026-08-02`。
 
 ## 当前部署边界
 
@@ -9,6 +9,9 @@
 - 最新源码、生产 API/worker、TEST API/收件器和 SDK 不一定同版。下列启停/回滚命令是运维说明，不是本次文档阅读的执行步骤；操作前核对目标进程、发布基线、配置、迁移和授权。
 - 最新任务与验收缺口见[路线图](ROADMAP.md)，TEST 入口见[终端说明](TRADING_TERMINAL.md)。PID、session 和 run_id 读取实际运行状态，不在本页维护易过期副本。
 - 12月11日生产API仅在12月9日已部署源码快照上加入账户启停API/页面；不是整个HEAD发布。实际API摘要为 `7328d6c019329d20f33e46d8cdc256851d8896bf92d87ae36aa5f04305a46130`，源码快照/旧程序留存于私有 `.runtime/performance-lifecycle-release-20261211/`。worker未重启，配置及6/3/2账户权限不变；仅迁移69及六条历史补录，见[部署与修复记录](PERFORMANCE_BLOCK_REVIEW_20261211.md)。
+
+- 12月14日09:52（北京时间）在上述 API 发布源码副本上仅应用 `53f3f99` 的 `internal/api` 和 `internal/performance` 变更。仅重启 API，校验运行文件 SHA256 为 `446f80c32252b2d6b21297580b6d32cafbd6189a50cc56d6f8e9faf52f5631c5`。盘后 `.runtime/bin/relayctl` 单独由干净的 `53f3f99` 构建，SHA256 为 `f9d29be1f763d141ac8750e9d432b97c6dd959d44147ab73b5ffeac8a479f76a`。两者原程序均已备份，发布源码副本、测试及核对材料在本机私有 `.runtime/debt5-release-20261214/`。未重启 worker、操作 TEST、改配置或迁移数据库。
+- 重启前后 API 为 production，账号字段逐项一致，数据库、Redis、行情、事件桥和外置 worker 正常。业务摘要仍为 `degraded`：涌盈未完成柜台登录，五条流的原错误标识、计数未变。债享、富盈在线，核验时命令 pending 和总 lag 为 0。历史复算及新日验收边界见[绩效核验记录](PERFORMANCE_BLOCK_REVIEW_20261211.md#债享12月14日补发布)。
 
 ## 生产拓扑
 
