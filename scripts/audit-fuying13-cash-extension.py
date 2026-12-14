@@ -28,9 +28,9 @@ def signature(raw):
             for k, v in raw.items() if k not in DISPLAY_FIELDS}
 
 
-def read_cash(path):
+def read_cash(path, account=BROKER.ACCOUNT):
     result = []
-    for number, raw in BROKER.rows(path, "cash_flows"):
+    for number, raw in BROKER.rows(path, "cash_flows", account):
         day, at = BROKER.date(raw["交易日期"]), BROKER.clock(raw["交易时间"])
         incoming, outgoing = BROKER.cents(raw["入金"]), BROKER.cents(raw["出金"])
         if incoming < 0 or outgoing < 0 or incoming and outgoing:
@@ -40,7 +40,7 @@ def read_cash(path):
         origin = BROKER.source_trade_date(raw["操作摘要"]) if etf else None
         if origin and origin > day:
             raise ValueError("source date after cash posting")
-        result.append({"account_id": BROKER.ACCOUNT, "source_row": number,
+        result.append({"account_id": account, "source_row": number,
                        "broker_flow_id": raw["流水号"], "raw_fields": raw,
                        "actual_amount": BROKER.money(incoming - outgoing),
                        "cash_posted_at": datetime.strptime(day + at, "%Y%m%d%H:%M:%S").replace(
@@ -49,18 +49,18 @@ def read_cash(path):
     return result
 
 
-def unique_rows(rows):
+def unique_rows(rows, account=BROKER.ACCOUNT):
     result = {}
     for row in rows:
         identity = row["broker_flow_id"]
-        if row["account_id"] != BROKER.ACCOUNT or not identity or identity in result:
+        if row["account_id"] != account or not identity or identity in result:
             raise ValueError("wrong account or missing/duplicate cash identity")
         result[identity] = row
     return result
 
 
-def compare_exports(old, new):
-    old, new = unique_rows(old), unique_rows(new)
+def compare_exports(old, new, account=BROKER.ACCOUNT):
+    old, new = unique_rows(old, account), unique_rows(new, account)
     if not new:
         raise ValueError("empty new export")
     first, last = min(r["raw_fields"]["交易日期"] for r in new.values()), max(

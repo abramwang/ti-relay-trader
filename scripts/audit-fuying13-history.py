@@ -78,7 +78,7 @@ def dump_line(target, item: dict) -> None:
     target.write(json.dumps(item, ensure_ascii=False, sort_keys=True) + "\n")
 
 
-def rows(path: Path, kind: str):
+def rows(path: Path, kind: str, account: str = ACCOUNT):
     opener = gzip.open if path.suffix == ".gz" else open
     with opener(path, "rt", encoding="utf-8-sig", newline="") as source:
         reader = csv.reader(source)
@@ -93,9 +93,9 @@ def rows(path: Path, kind: str):
                 raise ValueError(f"{kind} row {row_number}: unexpected CSV width")
             item = {k: v.strip() for k, v in zip(columns, values) if k}
             if kind == "cash_flows":
-                if item["投资者"] != ACCOUNT or item["资金账户"] != ACCOUNT + "01":
+                if item["投资者"] != account or item["资金账户"] != account + "01":
                     raise ValueError("cash-flow account mismatch")
-            elif item["客户号"] != ACCOUNT:
+            elif item["客户号"] != account:
                 raise ValueError(f"{kind} account mismatch")
             yield row_number, item
 

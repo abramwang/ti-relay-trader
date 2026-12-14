@@ -19,15 +19,15 @@ NAMES = {"funds": "资金", "cash_flows": "资金流水", "settlements": "交割
 BASE = Path("outputs/recovery/broker_refresh_20261110/corrected_768")
 
 
-def execution_fees(executions, settlements):
+def execution_fees(executions, settlements, account=B.ACCOUNT):
     """Associate fee amounts without inventing a delivery-row identity."""
     if len(executions) + len(settlements) > 100000:
         raise ValueError("fee evidence row limit exceeded")
-    settlement_fees(settlements)
+    settlement_fees(settlements, account)
     left, right = collections.defaultdict(list), collections.defaultdict(list)
     orders, identities, fills = {}, {}, set()
     for line, row in executions:
-        if row["客户号"] != B.ACCOUNT:
+        if row["客户号"] != account:
             raise ValueError("execution account mismatch")
         if row["方向"] not in ("买入", "卖出", "通用回购逆回购"):
             continue
@@ -45,7 +45,7 @@ def execution_fees(executions, settlements):
             raise ValueError("order identity reused across security/side")
         identities[identity] = (security, side)
         order = orders.setdefault(identity, {
-            "account_id": B.ACCOUNT, "trade_date": day, "security_id": security,
+            "account_id": account, "trade_date": day, "security_id": security,
             "side": side, "broker_order_id": order_id, "quantity": 0,
             "gross_cents": 0, "fee_components_cents": dict.fromkeys(FEES, 0),
             "execution_rows": [], "match_groups": [], "unresolved_groups": [],
@@ -97,7 +97,7 @@ def execution_fees(executions, settlements):
         order["order_terminal_verified"] = False
         order["execution_rows"].sort(key=lambda r: r["row"])
         result.append(order)
-    return {"schema": "relay.broker_execution_fee_association.v1", "account_id": B.ACCOUNT,
+    return {"schema": "relay.broker_execution_fee_association.v1", "account_id": account,
             "orders": result, "match_groups": groups,
             "summary": {"execution_rows": sum(len(v) for v in left.values()), "orders": len(result),
                         "resolved_orders": sum(o["fee_amount_resolved"] for o in result),
@@ -155,11 +155,11 @@ def compare_execution_snapshot(report, snapshot):
             "scope": "observed order executions and fee amounts; not order terminal or private clearing finality"}
 
 
-def settlement_fees(rows):
+def settlement_fees(rows, account=B.ACCOUNT):
     result = {}
     for line, raw in rows:
         day = B.date(raw["成交日期"])
-        if raw["客户号"] != B.ACCOUNT:
+        if raw["客户号"] != account:
             raise ValueError("settlement account mismatch")
         fees = {key: B.cents(raw[key]) for key in FEES}
         if min(fees.values()) < 0:

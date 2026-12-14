@@ -28,6 +28,11 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "performance-broker-period-recover":
+		if err := runBrokerPeriodRecovery(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "ledger-receipts":
 		if err := runLedgerReceipts(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -714,6 +719,7 @@ func usage() {
   performance-gold-import  Validate or import versioned manual NAV gold
   performance-gold-compare Compare database NAV gold with economic NAV previews
   performance-broker-statement  Audit a complete broker export and optionally publish confirmed account NAV
+  performance-broker-period-recover  Preview or append reviewed provisional NAV from a bounded broker export
   performance-broker-funds-audit  One-time recovery of broker asset bases and external flows
   performance-broker-basis-20261110  Reviewed broker asset bases only; does not publish economic NAV
   performance-settlement-20261110  Preview or apply the reviewed November ETF settlement recovery

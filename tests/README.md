@@ -411,6 +411,8 @@ RELAY_FUTURES_TEST_REDIS_WRITES=development-keys-only \
 - 已增加 Python 交易日任务测试，覆盖非交易日跳过、账户级异常隔离和快照流程关键语义。
 - 已增加 Python DataFrame 版本策略测试，固定 `pandas==2.3.3` constraints，并防止纯标准库 `relay-sdk` 无意引入 pandas/NumPy/PyArrow/Polars。
 - `test_fuying13_history_audit.py` 覆盖一次性券商历史审计的非零锚点、另一策略债券退出、成交/交割/现金双桥、原始身份、逆回购单位、未知委托终态及失败证据包；脚本无网络和数据库写入口，不进入每日任务。
+- `python3 -m unittest discover -s tests/unit -p 'test_broker_period_review.py'` 覆盖多账户滚动券商导出、只读PG证据、现金/成交/持仓差异、缺行不当空仓及UTF-8清单。旧 `test_fuying13*.py` 默认账户保护继续回归。
+- `go test ./cmd/relayctl -run TestBrokerPeriod` 覆盖受限暂定NAV续接；`RELAY_TEST_PG_BIN=/path/to/postgres/bin bash scripts/test-broker-period-postgres.sh` 使用一次性Unix socket PG及race验证真实事务回滚、现金/NAV原子追加、幂等和旧值不变，不读取业务DSN。未设置隔离测试库的普通Go运行会skip数据库用例。详见[三户恢复记录](../docs/BROKER_PERIOD_NAV_RECOVERY_20261214.md)。
 - `test_fuying13_history_rebuild.py` 覆盖原生ETF分类、股份余额、同日内部转托、除权日生效、实际逆回购本金/利息、日线范围与完整性、分红权益时点、缺页不当空仓，以及明确源日的实际ETF现金权责试算；脚本只有Meridian GET，不连接柜台或写库。
 - `test_fuying13_carveout.py` 覆盖债券剔除子组合的真实收付、策略资本/银证分离、两种日度计权、观察锚点、交接连续性、非正分母和未知业务门禁；全部结果仅为有条件的收付预览，不发布产品净值。
 - `test_fuying13_etf_origins.py` 的10项测试覆盖实际ETF流水源日与历史委托原标识精确关联、编号复用/不匹配/未来日期失败关闭、显式冲突、全历史已发布/缺失区段、响应截断和账户隔离；审计只读、不发布NAV、不把全部原始行匹配视为唯一会计门槛。
