@@ -306,7 +306,7 @@ func (service *Service) calculateCostLedger(ctx context.Context, accountID, trad
 	result.QualityFlags = appendUnique(result.QualityFlags, componentLinks.flags...)
 	ordinaryFills := fills[:0]
 	for _, fill := range fills {
-		if strings.TrimSpace(fill.Symbol) == reverseRepoSymbol && fill.Exchange == trading.ExchangeSH {
+		if isOneDayReverseRepo(fill.Symbol, fill.Exchange) {
 			result.QualityFlags = appendUnique(result.QualityFlags, "reverse_repo_excluded_from_position_cost")
 			continue
 		}

@@ -1018,6 +1018,7 @@ func TestAccountAssetIncludesReverseRepoPrincipalReceivable(t *testing.T) {
 		listFillsResult: orderflow.ListFillsResult{Fills: []trading.Fill{
 			{FillID: "fill-1", AccountID: "acct-1", GatewayOrderID: "repo-1", Symbol: "204001", Exchange: trading.ExchangeSH, TradeSide: trading.TradeSideSell, Price: 1.5, Qty: 10},
 			{FillID: "relay-summary:repo-1", AccountID: "acct-1", GatewayOrderID: "repo-1", Symbol: "204001", Exchange: trading.ExchangeSH, TradeSide: trading.TradeSideSell, Price: 1.5, Qty: 10},
+			{FillID: "fill-2", AccountID: "acct-1", GatewayOrderID: "repo-2", Symbol: "131810", Exchange: trading.ExchangeSZ, TradeSide: trading.TradeSideSell, Price: 1.1, Qty: 20},
 		}},
 	}
 	handler := NewWithDependencies(config.Default(), slog.New(slog.NewTextHandler(io.Discard, nil)), Dependencies{Orders: service})
@@ -1027,10 +1028,10 @@ func TestAccountAssetIncludesReverseRepoPrincipalReceivable(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 	}
-	if service.fillQuery.Symbol != "204001" || service.fillQuery.Exchange != trading.ExchangeSH || service.fillQuery.TradeDate == "" {
+	if service.fillQuery.Symbol != "131810" || service.fillQuery.Exchange != trading.ExchangeSZ || service.fillQuery.TradeDate == "" {
 		t.Fatalf("reverse repo fill query = %#v", service.fillQuery)
 	}
-	if !strings.Contains(rec.Body.String(), `"reverse_repo_receivable":1000`) || !strings.Contains(rec.Body.String(), `"net_asset":2000`) {
+	if !strings.Contains(rec.Body.String(), `"reverse_repo_receivable":3000`) || !strings.Contains(rec.Body.String(), `"net_asset":4000`) {
 		t.Fatalf("response missing reverse repo asset: %s", rec.Body.String())
 	}
 }

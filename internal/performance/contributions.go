@@ -45,6 +45,7 @@ type ContributionResult struct {
 	QualityFlags       []string               `json:"quality_flags,omitempty"`
 	GeneratedAt        time.Time              `json:"generated_at"`
 	AttributionLinkIDs []string               `json:"attribution_link_ids,omitempty"`
+	repoPreview        []ledger.ReverseRepoAccrual
 }
 
 type ContributionSummary struct {
@@ -322,6 +323,9 @@ func (service *Service) calculateContributions(ctx context.Context, accountID, n
 	}
 
 	buckets := buildContributionBuckets(orders, fills, openPositions, closePositions)
+	for _, product := range OneDayReverseRepos() {
+		delete(buckets, product.securityID())
+	}
 	securityIDs := make([]string, 0, len(buckets))
 	for securityID := range buckets {
 		securityIDs = append(securityIDs, securityID)
@@ -443,9 +447,6 @@ func (service *Service) calculateContributions(ctx context.Context, accountID, n
 		bucket := buckets[securityID]
 		filteredOrders := filterContributionOrders(bucket.orders, consumedOrders)
 		filteredFills := filterContributionFills(bucket.fills, consumedFills)
-		if securityID == reverseRepoSecurityID {
-			continue
-		}
 		if len(filteredOrders) == 0 && len(filteredFills) == 0 && !bucket.hasOpen && !bucket.hasClose {
 			continue
 		}
@@ -490,10 +491,16 @@ func (service *Service) calculateContributions(ctx context.Context, accountID, n
 		result.QualityFlags = appendUnique(result.QualityFlags, item.QualityFlags...)
 	}
 
-	repoItem, ok := service.calculateCashManagementContribution(ctx, accountID, normalizedDate, result.Summary.OpenEconomicNAV)
-	if ok {
-		result.Contributions = append(result.Contributions, repoItem)
-		result.QualityFlags = appendUnique(result.QualityFlags, repoItem.QualityFlags...)
+	repos, err := service.CalculateReverseRepo(ctx, accountID, normalizedDate, false)
+	if err != nil {
+		return ContributionResult{}, fmt.Errorf("calculate reverse repo accruals: %w", err)
+	}
+	result.repoPreview = repos.Accruals
+	for _, product := range OneDayReverseRepos() {
+		if item, ok := cashManagementContribution(product, repos.Accruals, result.Summary.OpenEconomicNAV); ok {
+			result.Contributions = append(result.Contributions, item)
+			result.QualityFlags = appendUnique(result.QualityFlags, item.QualityFlags...)
+		}
 	}
 
 	finalizeContributionResult(&result)
@@ -1594,48 +1601,49 @@ func calculateOrdinaryContribution(
 	return item
 }
 
-func (service *Service) calculateCashManagementContribution(ctx context.Context, accountID, tradeDate string, openNAV float64) (SecurityContribution, bool) {
-	result, err := service.CalculateReverseRepo(ctx, accountID, tradeDate, false)
-	if err != nil || result.Orders == 0 {
+func cashManagementContribution(product ReverseRepoProduct, accruals []ledger.ReverseRepoAccrual, openNAV float64) (SecurityContribution, bool) {
+	item := SecurityContribution{
+		SecurityID:       product.securityID(),
+		Symbol:           product.Symbol,
+		Exchange:         string(product.Exchange),
+		Name:             product.Name,
+		InstrumentType:   "reverse_repo",
+		StrategyType:     StrategyCashManagement,
+		PnLStatus:        "calculated",
+		EstimationMethod: "actual_occupation_days_interest",
+	}
+	var gross, net float64
+	for _, row := range accruals {
+		if row.SecurityID != item.SecurityID {
+			continue
+		}
+		item.Orders++
+		fillCount, _ := row.SourcePayload["fill_count"].(int)
+		item.Fills += fillCount
+		item.SellAmount += row.Principal
+		gross += row.GrossInterest
+		net += row.NetInterest
+		item.EffectiveFee += row.EffectiveFee
+		item.FeeSource = mergeContributionFeeSource(item.FeeSource, row.FeeSource)
+		item.QualityFlags = appendUnique(item.QualityFlags, row.QualityFlags...)
+		if row.ActualFee != nil {
+			item.ActualFee += *row.ActualFee
+		}
+		if row.EstimatedFee != nil {
+			item.EstimatedFee += *row.EstimatedFee
+		}
+	}
+	if item.Orders == 0 {
 		return SecurityContribution{}, false
 	}
-	net := result.NetInterest
-	gross := result.GrossInterest
-	feeSource := ""
-	actualFee := 0.0
-	estimatedFee := 0.0
-	for _, accrual := range result.Accruals {
-		feeSource = mergeContributionFeeSource(feeSource, accrual.FeeSource)
-		if accrual.ActualFee != nil {
-			actualFee += *accrual.ActualFee
-		}
-		if accrual.EstimatedFee != nil {
-			estimatedFee += *accrual.EstimatedFee
-		}
-	}
-	item := SecurityContribution{
-		SecurityID:        reverseRepoSecurityID,
-		Symbol:            reverseRepoSymbol,
-		Exchange:          string(trading.ExchangeSH),
-		Name:              "上交所质押式回购",
-		InstrumentType:    "reverse_repo",
-		StrategyType:      StrategyCashManagement,
-		SellQuantity:      int64(math.Round(result.Principal / reverseRepoCashMultiple)),
-		SellAmount:        result.Principal,
-		Turnover:          result.Principal,
-		ActualFee:         roundMoney(actualFee),
-		EstimatedFee:      roundMoney(estimatedFee),
-		EffectiveFee:      result.EffectiveFee,
-		FeeSource:         firstNonBlank(feeSource, "missing"),
-		GrossContribution: floatPointer(gross),
-		NetContribution:   floatPointer(net),
-		ContributionBPS:   contributionBPSPointer(net, openNAV),
-		PnLStatus:         "calculated",
-		EstimationMethod:  "actual_occupation_days_interest",
-		Orders:            result.Orders,
-		Fills:             result.Fills,
-		QualityFlags:      result.QualityFlags,
-	}
+	item.SellQuantity = int64(math.Round(item.SellAmount / reverseRepoCashMultiple))
+	item.Turnover = item.SellAmount
+	item.ActualFee = roundMoney(item.ActualFee)
+	item.EstimatedFee = roundMoney(item.EstimatedFee)
+	item.EffectiveFee = roundMoney(item.EffectiveFee)
+	item.GrossContribution = floatPointer(roundMoney(gross))
+	item.NetContribution = floatPointer(roundMoney(net))
+	item.ContributionBPS = contributionBPSPointer(roundMoney(net), openNAV)
 	return item, true
 }
 

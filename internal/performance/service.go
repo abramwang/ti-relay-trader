@@ -22,8 +22,6 @@ import (
 )
 
 const (
-	reverseRepoSymbol       = "204001"
-	reverseRepoSecurityID   = "204001.SH"
 	reverseRepoCashMultiple = 100.0
 	reverseRepoYearDays     = 365.0
 	fillPageLimit           = 500
@@ -267,8 +265,36 @@ type ReverseRepoResult struct {
 	QualityFlags       []string                    `json:"quality_flags,omitempty"`
 }
 
+type ReverseRepoProduct struct {
+	Symbol   string
+	Exchange trading.Exchange
+	Name     string
+}
+
+// OneDayReverseRepos lists only products using the overnight settlement schedule.
+func OneDayReverseRepos() []ReverseRepoProduct {
+	return []ReverseRepoProduct{
+		{"204001", trading.ExchangeSH, "上交所质押式回购"},
+		{"131810", trading.ExchangeSZ, "深交所质押式回购"},
+	}
+}
+
+func (p ReverseRepoProduct) securityID() string {
+	return contributionSecurityID(p.Symbol, p.Exchange)
+}
+
+func isOneDayReverseRepo(symbol string, exchange trading.Exchange) bool {
+	for _, product := range OneDayReverseRepos() {
+		if strings.TrimSpace(symbol) == product.Symbol && exchange == product.Exchange {
+			return true
+		}
+	}
+	return false
+}
+
 type repoFillGroup struct {
 	gatewayOrderID string
+	securityID     string
 	fills          []trading.Fill
 }
 
@@ -599,7 +625,7 @@ func (service *Service) CalculateEconomicNAV(ctx context.Context, accountID, tra
 		result.QualityFlags = appendUnique(result.QualityFlags, "internal_transfer_unbalanced")
 	}
 
-	repoSummary, repoFlags := service.reverseRepoForEconomicNAV(ctx, accountID, normalizedDate)
+	repoSummary, repoFlags := service.reverseRepoForEconomicNAV(ctx, accountID, normalizedDate, contribution.repoPreview)
 	estimatedCashManagementPnL := strategyNetContribution(contribution, StrategyCashManagement)
 	formalStrategyPnL := roundMoney(contribution.Summary.NetContribution - estimatedCashManagementPnL)
 	formalAttributedPnL := roundMoney(formalStrategyPnL + incomeExpense + etfSettlement.SettlementVariance)
@@ -620,7 +646,7 @@ func (service *Service) CalculateEconomicNAV(ctx context.Context, accountID, tra
 	result.ReverseRepo = repoSummary
 	result.QualityFlags = appendUnique(result.QualityFlags, repoFlags...)
 	result.QualityFlags = appendUnique(result.QualityFlags, principalFlags...)
-	if repoSummary.PrincipalTreatment == "ambiguous" {
+	if repoSummary.PrincipalTreatment == "ambiguous" || repoSummary.Source == "unavailable" {
 		status = "blocked"
 	} else if repoSummary.Orders > 0 && status == "finalized" {
 		status = "provisional"
@@ -1086,13 +1112,22 @@ func (service *Service) CalculateReverseRepo(ctx context.Context, accountID, tra
 	}
 	authoritativeFees := authoritativeOrderFees(feeRecords)
 	result := ReverseRepoResult{
-		AccountID:  accountID,
-		TradeDate:  normalizedDate,
-		SecurityID: reverseRepoSecurityID,
-		Accruals:   make([]ledger.ReverseRepoAccrual, 0, len(groups)),
+		AccountID: accountID,
+		TradeDate: normalizedDate,
+		Accruals:  make([]ledger.ReverseRepoAccrual, 0, len(groups)),
 	}
 	if len(groups) == 0 {
 		return result, nil
+	}
+	result.SecurityID = groups[0].securityID
+	for i, group := range groups {
+		// The persistence key is account/day/order, not account/day/order/product.
+		if i > 0 && group.gatewayOrderID == groups[i-1].gatewayOrderID {
+			return ReverseRepoResult{}, fmt.Errorf("reverse repo order %q spans multiple securities", group.gatewayOrderID)
+		}
+		if group.securityID != result.SecurityID {
+			result.SecurityID = ""
+		}
 	}
 	if service.calendar == nil {
 		return ReverseRepoResult{}, errors.New("meridian trading calendar is unavailable")
@@ -1121,7 +1156,9 @@ func (service *Service) CalculateReverseRepo(ctx context.Context, accountID, tra
 
 	for _, group := range groups {
 		orderFee, hasOrderFee := authoritativeFees[group.gatewayOrderID]
-		accrual := calculateRepoGroup(accountID, normalizedDate, occupationDays, firstSettlement, maturitySettlement, group, orderFee, hasOrderFee, rule, ruleErr == nil, service.now())
+		market := strings.TrimSpace(rule.Market)
+		hasRule := ruleErr == nil && (market == "" || market == "*" || strings.EqualFold(market, string(group.fills[0].Exchange)))
+		accrual := calculateRepoGroup(accountID, normalizedDate, occupationDays, firstSettlement, maturitySettlement, group, orderFee, hasOrderFee, rule, hasRule, service.now())
 		if persist {
 			if err := service.store.UpsertReverseRepoAccrual(ctx, accrual); err != nil {
 				return ReverseRepoResult{}, err
@@ -1644,26 +1681,35 @@ func resolveReverseRepoPrincipal(
 	return flags
 }
 
-func (service *Service) reverseRepoForEconomicNAV(ctx context.Context, accountID, tradeDate string) (EconomicNAVReverseRepoSummary, []string) {
+func (service *Service) reverseRepoForEconomicNAV(ctx context.Context, accountID, tradeDate string, preview []ledger.ReverseRepoAccrual) (EconomicNAVReverseRepoSummary, []string) {
 	flags := make([]string, 0)
 	accruals, err := service.store.ListReverseRepoAccruals(ctx, accountID, tradeDate)
 	source := "ledger"
 	if err != nil {
 		return EconomicNAVReverseRepoSummary{Source: "unavailable"}, appendUnique(flags, "reverse_repo_accrual_list_failed")
 	}
+	// Older ledgers can contain just the SH orders on a mixed-market day.
+	// Preserve existing rows (including voids); only supplement missing orders.
+	stored := make(map[string]ledger.ReverseRepoAccrual, len(accruals))
+	for _, row := range accruals {
+		stored[row.GatewayOrderID] = row
+	}
+	for _, row := range preview {
+		if existing, found := stored[row.GatewayOrderID]; found {
+			if existing.SecurityID != row.SecurityID || (existing.Status != "voided" && existing.Principal != row.Principal) {
+				return EconomicNAVReverseRepoSummary{Source: "unavailable"}, []string{"reverse_repo_accrual_conflict"}
+			}
+			continue
+		}
+		accruals = append(accruals, row)
+		source = "preview"
+		if len(stored) > 0 {
+			source = "ledger_and_preview"
+		}
+		flags = appendUnique(flags, "reverse_repo_accrual_preview")
+	}
 	if len(accruals) == 0 {
-		result, err := service.CalculateReverseRepo(ctx, accountID, tradeDate, false)
-		if err != nil {
-			return EconomicNAVReverseRepoSummary{Source: "unavailable"}, appendUnique(flags, "reverse_repo_accrual_preview_failed")
-		}
-		accruals = result.Accruals
-		if len(accruals) > 0 {
-			source = "preview"
-			flags = appendUnique(flags, "reverse_repo_accrual_preview")
-			flags = appendUnique(flags, result.QualityFlags...)
-		} else {
-			source = "none"
-		}
+		source = "none"
 	}
 	summary := EconomicNAVReverseRepoSummary{Orders: len(accruals), Source: source}
 	for _, accrual := range accruals {
@@ -2013,18 +2059,18 @@ func (service *Service) nextTradingDay(ctx context.Context, after time.Time) (ti
 }
 
 func reverseRepoGroups(fills []trading.Fill) []repoFillGroup {
-	grouped := make(map[string][]trading.Fill)
+	type orderKey struct{ orderID, securityID string }
+	grouped := make(map[orderKey][]trading.Fill)
 	for _, fill := range fills {
-		if strings.TrimSpace(fill.Symbol) != reverseRepoSymbol ||
-			fill.Exchange != trading.ExchangeSH ||
+		if !isOneDayReverseRepo(fill.Symbol, fill.Exchange) ||
 			fill.TradeSide != trading.TradeSideSell ||
 			fill.Qty <= 0 ||
 			fill.Price < 0 {
 			continue
 		}
-		key := strings.TrimSpace(fill.GatewayOrderID)
-		if key == "" {
-			key = "fill:" + strings.TrimSpace(fill.FillID)
+		key := orderKey{strings.TrimSpace(fill.GatewayOrderID), contributionSecurityID(fill.Symbol, fill.Exchange)}
+		if key.orderID == "" {
+			key.orderID = "fill:" + strings.TrimSpace(fill.FillID)
 		}
 		grouped[key] = append(grouped[key], fill)
 	}
@@ -2046,7 +2092,7 @@ func reverseRepoGroups(fills []trading.Fill) []repoFillGroup {
 			filtered = append(filtered, fill)
 		}
 		if len(filtered) > 0 {
-			groups = append(groups, repoFillGroup{gatewayOrderID: key, fills: filtered})
+			groups = append(groups, repoFillGroup{gatewayOrderID: key.orderID, securityID: key.securityID, fills: filtered})
 		}
 	}
 	sort.Slice(groups, func(i, j int) bool {
@@ -2123,7 +2169,7 @@ func calculateRepoGroup(
 		AccountID:              accountID,
 		TradeDate:              tradeDate,
 		GatewayOrderID:         group.gatewayOrderID,
-		SecurityID:             reverseRepoSecurityID,
+		SecurityID:             group.securityID,
 		Principal:              roundMoney(principal),
 		WeightedRatePct:        weightedRate,
 		ActualOccupationDays:   occupationDays,

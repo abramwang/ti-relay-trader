@@ -22,7 +22,9 @@ func TestSettlementUsesCashTimeNotBatchCompletion(t *testing.T) {
 		wantError     bool
 	}{
 		{"cash before repo", batch.Add(-19 * time.Second), 0, false},
-		{"cash after repo", batch.Add(-time.Second), 1000, false},
+		{"cash between SH and SZ repos", batch.Add(-3 * time.Second), 1000, false},
+		{"cash at SZ repo", batch.Add(-2 * time.Second), 3000, false},
+		{"cash after both repos", batch.Add(-time.Second), 3000, false},
 		{"missing source time fails closed", time.Time{}, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -31,6 +33,9 @@ func TestSettlementUsesCashTimeNotBatchCompletion(t *testing.T) {
 				orders: &fakeOrderSubmitter{listFillsResult: orderflow.ListFillsResult{Fills: []trading.Fill{{
 					FillID: "repo", GatewayOrderID: "repo", AccountID: "acct", Symbol: "204001", Exchange: trading.ExchangeSH,
 					TradeSide: trading.TradeSideSell, Qty: 10, Price: 1.4, MatchedAt: batch.Add(-4 * time.Second),
+				}, {
+					FillID: "repo-sz", GatewayOrderID: "repo-sz", AccountID: "acct", Symbol: "131810", Exchange: trading.ExchangeSZ,
+					TradeSide: trading.TradeSideSell, Qty: 20, Price: 1.1, MatchedAt: batch.Add(-2 * time.Second),
 				}}}},
 			}
 			result := server.buildAccountSettlementSnapshot(context.Background(), "acct", "2026-10-21", "close", "broker_close", "test", "test", false, false, batch, batch.Add(-time.Hour))

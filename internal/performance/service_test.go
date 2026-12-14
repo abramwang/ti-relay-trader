@@ -1364,6 +1364,98 @@ func TestCalculateReverseRepoAggregatesFillsAndPersists(t *testing.T) {
 	}
 }
 
+func TestShenzhenOvernightRepoUsesActualFillsAndOrderFee(t *testing.T) {
+	fill := trading.Fill{
+		AccountID: "acct-1", GatewayOrderID: "sz-repo", Symbol: "131810", Exchange: trading.ExchangeSZ,
+		TradeSide: trading.TradeSideSell, Price: 1.085, Qty: 60, FillID: "a",
+		MatchedAt: time.Date(2026, 12, 4, 6, 44, 0, 0, time.UTC),
+	}
+	second, summary := fill, fill
+	second.FillID, second.Qty, second.MatchedAt = "b", 40, fill.MatchedAt.Add(time.Minute)
+	summary.FillID, summary.Qty, summary.MatchedAt = "relay-summary:sz-repo", 100, second.MatchedAt
+	wrongExchange, longerTerm, buy := fill, fill, fill
+	wrongExchange.Exchange = trading.ExchangeSH
+	longerTerm.Symbol = "131811"
+	buy.TradeSide = trading.TradeSideBuy
+	fills := []trading.Fill{summary, fill, second, wrongExchange, longerTerm, buy}
+	assertClose(t, ReverseRepoPrincipalFromFillsAsOf(fills, fill.MatchedAt), 6000)
+	assertClose(t, ReverseRepoPrincipalFromFills(fills), 10000)
+	store := &fakePerformanceStore{
+		fills: fills,
+		orderFees: []ledger.OrderFeeRecord{{
+			GatewayOrderID: "sz-repo", FeeComplete: true, AssociationComplete: true,
+			FeeSource: "broker_order_fund_detail", TotalFee: 0.1,
+		}},
+	}
+	service, err := New(Options{Store: store, Calendar: weekdayCalendar{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.CalculateReverseRepo(context.Background(), "acct-1", "20261204", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.SecurityID != "131810.SZ" || result.Fills != 2 || result.Orders != 1 || result.OccupationDays != 1 ||
+		len(store.upserts) != 1 || store.upserts[0].SecurityID != "131810.SZ" {
+		t.Fatalf("unexpected SZ accrual: %+v", result)
+	}
+	assertClose(t, result.Principal, 10000)
+	assertClose(t, result.GrossInterest, 0.297260)
+	assertClose(t, result.EffectiveFee, 0.1)
+}
+
+func TestMixedOvernightReposKeepProductIdentityAndSupplementStoredOrders(t *testing.T) {
+	store := &fakePerformanceStore{
+		fills: []trading.Fill{
+			{FillID: "a", GatewayOrderID: "sh", Symbol: "204001", Exchange: trading.ExchangeSH, TradeSide: trading.TradeSideSell, Price: 1.2, Qty: 20},
+			{FillID: "b", GatewayOrderID: "sz", Symbol: "131810", Exchange: trading.ExchangeSZ, TradeSide: trading.TradeSideSell, Price: 1.5, Qty: 50},
+		},
+		repoRule:     ledger.FeeRule{RuleID: "sh-only", Market: "SH", RepoFeeRate: 0.00005},
+		repoAccruals: []ledger.ReverseRepoAccrual{{GatewayOrderID: "sh", SecurityID: "204001.SH", Principal: 2000, EffectiveFee: 0.08}},
+	}
+	service, err := New(Options{Store: store, Calendar: weekdayCalendar{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	result, err := service.CalculateContributions(ctx, "acct-1", "20261204")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Contributions) != 2 || len(result.Strategies) != 1 || result.Strategies[0].StrategyType != StrategyCashManagement {
+		t.Fatalf("mixed contribution: %+v", result)
+	}
+	for _, item := range result.Contributions {
+		if item.Fills != 1 || item.Orders != 1 || item.InstrumentType != "reverse_repo" {
+			t.Fatalf("unexpected repo counts: %+v", item)
+		}
+		switch item.SecurityID {
+		case "204001.SH":
+			assertClose(t, item.SellAmount, 2000)
+			assertClose(t, item.EstimatedFee, 0.1)
+		case "131810.SZ":
+			assertClose(t, item.SellAmount, 5000)
+			if item.FeeSource != "missing" || !containsString(item.QualityFlags, "missing_repo_fee") {
+				t.Fatalf("unexpected SZ fee: %+v", item)
+			}
+		default:
+			t.Fatalf("unknown product: %+v", item)
+		}
+	}
+	nav, _ := service.reverseRepoForEconomicNAV(ctx, "acct-1", "2026-12-04", result.repoPreview)
+	if nav.Source != "ledger_and_preview" || nav.Orders != 2 || nav.Principal != 7000 || nav.Fee != 0.08 {
+		t.Fatalf("stored principal must not be duplicated: %+v", nav)
+	}
+	store.repoAccruals[0].Principal++
+	if nav, _ := service.reverseRepoForEconomicNAV(ctx, "acct-1", "2026-12-04", result.repoPreview); nav.Source != "unavailable" {
+		t.Fatalf("accepted conflicting stored principal: %+v", nav)
+	}
+	store.fills[1].GatewayOrderID = "sh"
+	if _, err := service.CalculateReverseRepo(ctx, "acct-1", "20261204", true); err == nil || len(store.upserts) > 0 {
+		t.Fatal("cross-product order ID collision must fail before persistence")
+	}
+}
+
 func TestCalculateReverseRepoMarksMissingFeeRule(t *testing.T) {
 	store := &fakePerformanceStore{
 		fills: []trading.Fill{{
@@ -2383,6 +2475,7 @@ func TestCalculateCostLedgerRollsTrustedOpeningCostWithMovingAverage(t *testing.
 		fills: []trading.Fill{
 			{FillID: "buy", AccountID: "acct-1", GatewayOrderID: "buy-order", Symbol: "600000", Exchange: trading.ExchangeSH, TradeSide: trading.TradeSideBuy, BusinessType: trading.BusinessTypeStock, Price: 12, Qty: 100, Fee: 2},
 			{FillID: "sell", AccountID: "acct-1", GatewayOrderID: "sell-order", Symbol: "600000", Exchange: trading.ExchangeSH, TradeSide: trading.TradeSideSell, BusinessType: trading.BusinessTypeStock, Price: 14, Qty: 50, Fee: 1},
+			{FillID: "repo", AccountID: "acct-1", GatewayOrderID: "repo-order", Symbol: "131810", Exchange: trading.ExchangeSZ, TradeSide: trading.TradeSideSell, BusinessType: trading.BusinessTypeStock, Price: 1.085, Qty: 100},
 		},
 	}
 	marketClient := &fakeContributionMarket{
@@ -2404,6 +2497,9 @@ func TestCalculateCostLedgerRollsTrustedOpeningCostWithMovingAverage(t *testing.
 	}
 	if result.Status != "calculated" || !result.Persisted || len(result.Positions) != 1 {
 		t.Fatalf("result = %#v", result)
+	}
+	if !containsString(result.QualityFlags, "reverse_repo_excluded_from_position_cost") {
+		t.Fatalf("missing repo exclusion: %v", result.QualityFlags)
 	}
 	item := result.Positions[0]
 	if item.CloseQuantity != 150 || item.QuantityResidual != 0 {

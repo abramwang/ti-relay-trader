@@ -2353,29 +2353,36 @@ func applyReverseRepoReceivableToAsset(asset trading.Asset, principal float64) t
 }
 
 func (s *Server) listReverseRepoFills(ctx context.Context, accountID string, tradeDate string) ([]trading.Fill, error) {
-	query := trading.FillQuery{
-		AccountID: accountID,
-		TradeDate: tradeDate,
-		Symbol:    "204001",
-		Exchange:  trading.ExchangeSH,
-		History:   true,
-		Limit:     settlementPageLimit,
-	}
 	fills := make([]trading.Fill, 0)
-	for {
-		result, err := s.orders.ListFills(ctx, query)
-		if err != nil {
-			return nil, err
+	for _, product := range relayperformance.OneDayReverseRepos() {
+		query := trading.FillQuery{
+			AccountID: accountID,
+			TradeDate: tradeDate,
+			Symbol:    product.Symbol,
+			Exchange:  product.Exchange,
+			History:   true,
+			Limit:     settlementPageLimit,
 		}
-		fills = append(fills, result.Fills...)
-		if result.NextCursor == "" {
-			return fills, nil
+		for {
+			result, err := s.orders.ListFills(ctx, query)
+			if err != nil {
+				return nil, err
+			}
+			for _, fill := range result.Fills {
+				if strings.TrimSpace(fill.Symbol) == query.Symbol && fill.Exchange == query.Exchange {
+					fills = append(fills, fill)
+				}
+			}
+			if len(fills) > settlementMaxRows || (result.NextCursor != "" && result.NextCursor == query.Cursor) {
+				return nil, fmt.Errorf("reverse repo fill pagination incomplete for %s", product.Symbol)
+			}
+			if result.NextCursor == "" {
+				break
+			}
+			query.Cursor = result.NextCursor
 		}
-		if len(fills) >= settlementMaxRows {
-			return nil, fmt.Errorf("reverse repo fill query exceeded %d rows", settlementMaxRows)
-		}
-		query.Cursor = result.NextCursor
 	}
+	return fills, nil
 }
 
 func (s *Server) collectCurrentPositions(ctx context.Context, accountID string) ([]trading.Position, error) {
