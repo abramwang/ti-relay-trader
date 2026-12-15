@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -106,6 +107,7 @@ func bindSecuritiesJobs(mux *http.ServeMux, accounts map[string]*Server) {
 	bind("GET /v1/jobs/{job}/status", true)
 	bind("GET /v1/jobs/{job}/runs", false)
 	bind("POST /v1/jobs/{job}/runs", false)
+	bind("POST /v1/jobs/{job}/snapshots", false)
 }
 
 func (job securitiesJob) scope() map[string]any {
@@ -148,6 +150,10 @@ func (job securitiesJob) read(w http.ResponseWriter, r *http.Request, query ledg
 	})
 }
 
+type brokerClosePublisher interface {
+	PublishBrokerClose(context.Context, ledger.JobRun, []ledger.BrokerCloseRoute) (ledger.JobRun, error)
+}
+
 func (job securitiesJob) record(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
@@ -160,12 +166,31 @@ func (job securitiesJob) record(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, err := jobRunFromRequest(req)
-	if err != nil || run.JobName != job.name || !job.matchesReport(run) {
+	publish := strings.HasSuffix(r.URL.Path, "/snapshots")
+	_, supplied := run.Report["broker_close_snapshot"]
+	if err != nil || run.JobName != job.name || !job.matchesReport(run) || supplied ||
+		(publish && (job.name != "post_close_capture" || !job.matchesSelection(run.Report["accounts"], true))) {
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "report does not match job scope", nil)
 		return
 	}
 	run.ScopeDigest = job.digest
-	saved, err := job.server.jobs.UpsertJobRun(r.Context(), run)
+	var saved ledger.JobRun
+	if publish {
+		store, ok := job.server.jobs.(brokerClosePublisher)
+		if !ok {
+			httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "broker close publisher unavailable", nil)
+			return
+		}
+		routes := make([]ledger.BrokerCloseRoute, 0, len(job.ids))
+		for _, id := range job.ids {
+			a, _ := job.server.cfg.AccountRoute(id)
+			routes = append(routes, ledger.BrokerCloseRoute{AccountID: id, NativeAccountID: a.NativeAccountID,
+				BrokerID: a.BrokerID, GatewayID: a.GatewayID, ReplyStream: a.StreamPrefix + ":reply"})
+		}
+		saved, err = store.PublishBrokerClose(r.Context(), run, routes)
+	} else {
+		saved, err = job.server.jobs.UpsertJobRun(r.Context(), run)
+	}
 	if err != nil {
 		writeJobLedgerError(w, r, err)
 		return
@@ -175,6 +200,8 @@ func (job securitiesJob) record(w http.ResponseWriter, r *http.Request) {
 
 func writeJobLedgerError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, ledger.ErrBrokerCloseConflict):
+		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeConflict, "broker close snapshot or run already exists", nil)
 	case errors.Is(err, ledger.ErrJobRunScopeConflict):
 		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeConflict, "job run identity conflict", nil)
 	case errors.Is(err, ledger.ErrInvalidLedgerInput):

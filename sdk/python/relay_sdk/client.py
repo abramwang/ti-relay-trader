@@ -1103,7 +1103,7 @@ class RelayClient:
                 or scope.get("asset_class") != "securities" or scope.get("account_ids") != ids
                 or scope.get("job_name") != job or scope.get("performance_only") is not job.startswith("performance_")):
             raise mismatch
-        if resource == "runs":
+        if resource in {"runs", "snapshots"}:
             rows = [data.get("run")] if payload is not None else data.get("runs")
             if not isinstance(rows, list) or (payload is None and data.get("count") != len(rows)):
                 raise mismatch
@@ -1115,6 +1115,58 @@ class RelayClient:
                 if not isinstance(selected, list) or not all(isinstance(i, str) for i in selected) or sorted(selected) != ids:
                     raise mismatch
         return data
+
+    def publish_broker_close(
+        self, report: Mapping[str, Any], *, run_id: str, account_ids: Iterable[str],
+    ) -> Mapping[str, Any]:
+        """Publish a new grouped capture from archived replies, not a close valuation.
+
+        A failed batch can contain committed accounts. Inspect snapshot_account_ids
+        and the per-account errors; do not retry with a new run ID after a timeout.
+        """
+        job = "post_close_capture"
+        if (not isinstance(run_id, str) or not run_id or run_id.strip() != run_id
+                or report.get("run_id", run_id) != run_id or report.get("dry_run") is not False
+                or report.get("skip_refresh") is not False or report.get("skipped")
+                or any(key in report for key in ("broker_close_snapshot", "broker_close_snapshot_run_id",
+                                                 "snapshot_account_ids", "relay_job_scope"))):
+            raise ValueError("a new run ID and an unpublished, refreshed capture report are required")
+        payload = {"run_id": run_id, "job_name": job, "report": dict(report), "started_at": report.get("started_at")}
+        data = self._scoped_job_request(job, account_ids, "snapshots", payload=payload)
+        run = data["run"]
+        mismatch = RelayError("inconsistent broker close receipt; reconcile by run ID", code="ACCOUNT_SCOPE_MISMATCH")
+        saved = run["report"]
+        wrapper = saved.get("broker_close_snapshot")
+        result = wrapper.get("result") if isinstance(wrapper, Mapping) else None
+        day = report.get("trading_day")
+        target = day.get("target_trade_date") if isinstance(day, Mapping) else None
+        if (run.get("run_id") != run_id or not isinstance(result, Mapping) or result.get("run_id") != run_id
+                or result.get("snapshot_type") != "broker_close" or not isinstance(target, str)
+                or str(result.get("trade_date")).replace("-", "") != target.replace("-", "")
+                or result.get("snapshot_only") is not True or result.get("dry_run") is not False):
+            raise mismatch
+        rows = result.get("accounts")
+        ids = data["scope"]["account_ids"]
+        if (not isinstance(rows, list) or len(rows) != len(ids)
+                or any(not isinstance(row, Mapping) or row.get("account_id") != account
+                       for row, account in zip(rows, ids))):
+            raise mismatch
+        written = []
+        for row in rows:
+            if row.get("asset_snapshot_written") is True:
+                n = row.get("positions_count")
+                if type(n) is not int or n < 0 or row.get("position_snapshots_written") != n or row.get("errors"):
+                    raise mismatch
+                written.append(row["account_id"])
+            elif row.get("asset_snapshot_written") is not False or not row.get("errors"):
+                raise mismatch
+        complete = written == ids
+        if (saved.get("snapshot_account_ids") != written or result.get("asset_snapshots") != len(written)
+                or result.get("account_error_count") != len(ids) - len(written)
+                or wrapper.get("ok") is not complete or result.get("status") != ("completed" if complete else "failed")
+                or (not complete and (run.get("status") != "failed" or saved.get("ok") is not False))):
+            raise mismatch
+        return run
 
     def record_job_run(
         self,

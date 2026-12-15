@@ -30,8 +30,13 @@
 - GET `/v1/jobs/{job}/status`：本组服务依赖、该批账户最近一次同名任务摘要及 `execution_enabled=false`，不执行任务。
 - GET `/v1/jobs/{job}/runs`：仅该范围的 `runs/count`，默认最新一条；可传 `trade_date`（默认 100 条）及 `limit=1..500`。无记录返回空列表，查不到不借用其他批次或旧历史。
 - POST `/v1/jobs/{job}/runs`：沿用任务请求体，`report` 必须含 `job`、`ok`、`trading_day.target_trade_date`、`account_scope`（production/securities 及匹配的 `performance_only`）、`selected_account_ids`。若有 `accounts` 须逐户覆盖；快照及异常列表允许子集，不接受外部账户。仅保存报告，202 返回 `run`。无明确选户的早期失败或跳过不写入此接口。可用同一编号补记同范围同日的告警结果。
+- POST `/v1/jobs/post_close_capture/snapshots`：**写入原始收盘快照和报告**，不发查询，不估值。仅此任务可用，不能先向 `runs` 登记同一编号。详见[收盘原始采集](TRADING_DAY_WORKFLOW.md#分组收盘原始采集)。
 
 响应 `data.scope` 回显 `environment/asset_class/job_name/account_ids/performance_only`，不返回内部绑定值。无效范围、报告或筛选参数返回 400，同库已有编号与日期、任务、范围冲突返回 409，账本不可用返回 503。
+
+收盘原始采集沿用任务请求体，要求显式新 `run_id`，非跳过，报告内 `dry_run=false`、`skip_refresh=false`。每户 `accounts[].refresh_freshness` 需有 `ok/asset_fresh/positions_fresh/refresh_started_at` 及 `query_terminals.asset/positions`，包含该户原查询的 `account_id/action/origin_message_id/terminal/success/terminal_count/reply_count` 和矛盾标志（如有）。不接受预填的快照结果、发布编号或发布账户列表。`broker_close_snapshot` 由服务端生成，不能经普通报告写入或修改，含该证明的报告不可补写告警。
+
+202 返回 `data.run`，**可能为 failed**。实际写入账户取 `report.snapshot_account_ids`，每户写入状态、持仓数和失败原因取 `report.broker_close_snapshot.result.accounts`。仅完整空页可以产生零行成功。已有任务编号、成功户已有同日 `broker_close` 或 `close` 资金或持仓行时拒绝发布（409）；存储异常整笔回滚，提交响应不明先按完整选户和日期核对历史，不自动重发。
 
 ## 账户启停历史（源码增量，待部署）
 

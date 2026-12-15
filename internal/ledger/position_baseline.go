@@ -92,6 +92,7 @@ type baselineSnapshot struct {
 	Exists     bool
 	CapturedAt time.Time
 	Raw        struct {
+		JobScope          string         `json:"relay_job_scope"`
 		RunID             string         `json:"run_id"`
 		InputSnapshotType string         `json:"input_snapshot_type"`
 		Source            string         `json:"source"`
@@ -148,9 +149,10 @@ type baselineJobReport struct {
 		Result baselineSnapshotResult `json:"result"`
 	} `json:"broker_close_snapshot"`
 	Accounts []struct {
-		AccountID string   `json:"account_id"`
-		Errors    []string `json:"errors"`
-		Freshness struct {
+		AccountID       string   `json:"account_id"`
+		Errors          []string `json:"errors"`
+		SnapshotBlocked bool     `json:"snapshot_blocked"`
+		Freshness       struct {
 			OK             bool                                             `json:"ok"`
 			AssetFresh     bool                                             `json:"asset_fresh"`
 			PositionsFresh bool                                             `json:"positions_fresh"`
@@ -348,7 +350,18 @@ func loadBaselineJob(ctx context.Context, q Queryer, date, key, runID string) (b
 }
 
 func loadBaselineReplies(ctx context.Context, q Queryer, accountID, messageID string) ([]baselineRawReply, error) {
-	rows, err := q.QueryContext(ctx, `SELECT body, COALESCE(parse_error,''),received_at FROM raw_stream_messages WHERE account_id=$1 AND origin_message_id=$2 AND stream_role='reply' ORDER BY received_at,raw_message_pk LIMIT $3`, accountID, messageID, positionBaselineMaxReplies+1)
+	return loadRoutedBaselineReplies(ctx, q, accountID, messageID, "")
+}
+
+func loadRoutedBaselineReplies(ctx context.Context, q Queryer, accountID, messageID, stream string) ([]baselineRawReply, error) {
+	fields := "body, COALESCE(parse_error,'')"
+	args := []any{accountID, messageID, positionBaselineMaxReplies + 1}
+	if stream != "" {
+		// Do not filter away an unexpected page with the same message identity.
+		fields = "body_text, CASE WHEN stream_key=$4 AND direction='out' THEN COALESCE(parse_error,'') ELSE 'unexpected stream' END"
+		args = append(args, stream)
+	}
+	rows, err := q.QueryContext(ctx, `SELECT `+fields+`,received_at FROM raw_stream_messages WHERE account_id=$1 AND origin_message_id=$2 AND stream_role='reply' ORDER BY received_at,raw_message_pk LIMIT $3`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -435,6 +448,156 @@ func baselineCashObservationLinked(query PositionBaselineQuery, close, broker ba
 	return at.Format("2006-01-02") == query.TradeDate && (query.Environment != "production" || at.Hour() >= 15)
 }
 
+// Source capture and later baseline verification must agree on the same
+// terminal counts, page sequence, routing, session and observation interval.
+func inspectBaselineArchive(meta *PositionBaseline, query PositionBaselineQuery, asOf time.Time, captureJob baselineJobReport, replies, assetReplies []baselineRawReply) (map[string]PositionBaselineRow, *trading.Asset, time.Time, error) {
+	fail := func(flag string) { meta.QualityFlags = append(meta.QualityFlags, flag) }
+	var positionsTerminal baselineQueryTerminal
+	var assetTerminal baselineQueryTerminal
+	for _, account := range captureJob.Accounts {
+		if account.AccountID != query.AccountID {
+			continue
+		}
+		f := account.Freshness
+		positionsTerminal = f.Terminals.Positions
+		assetTerminal = f.Terminals.Asset
+		meta.CollectionStartedAt = f.StartedAt
+		meta.PositionQueryMessageID, meta.AssetQueryMessageID = f.Terminals.Positions.MessageID, f.Terminals.Asset.MessageID
+		validTerminal := func(t baselineQueryTerminal, action string) bool {
+			return t.AccountID == query.AccountID && t.Action == action && t.Success && t.Terminal && !t.Contradictory && t.TerminalCount == 1 && t.MessageID != "" && t.ReplyCount > 0
+		}
+		meta.Proof["asset_query_completed"] = f.OK && f.AssetFresh && len(account.Errors) == 0 && validTerminal(f.Terminals.Asset, "account.asset.query")
+		meta.Proof["positions_query_completed"] = f.OK && f.PositionsFresh && len(account.Errors) == 0 && validTerminal(f.Terminals.Positions, "account.positions.query")
+	}
+	if !meta.Proof["asset_query_completed"] || !meta.Proof["positions_query_completed"] {
+		fail("account_query_incomplete")
+	}
+	startedAt, err := time.Parse(time.RFC3339Nano, meta.CollectionStartedAt)
+	if err != nil || startedAt.After(asOf) {
+		fail("collection_time_unproven")
+	}
+	expected := make(map[string]PositionBaselineRow)
+	seen := make(map[string]bool)
+	seenMessages := make(map[string]bool)
+	finals := 0
+	missingSessions := 0
+	archiveValid := len(replies) > 0 && len(replies) == positionsTerminal.ReplyCount
+	wireEnv := query.Environment
+	if wireEnv == "production" {
+		wireEnv = "prod"
+	}
+	for index, raw := range replies {
+		var reply baselineReplyEnvelope
+		if raw.ParseError != "" || json.Unmarshal(raw.Body, &reply) != nil {
+			archiveValid = false
+			continue
+		}
+		if reply.Protocol != "relay.stream.v1" || reply.MessageType != "reply" || reply.Action != "account.positions.query" || reply.ResultType != "position_page" || reply.OriginMessageID != meta.PositionQueryMessageID || reply.Route.AccountID != query.AccountID || reply.Route.BrokerID != query.BrokerID || reply.Route.GatewayID != query.GatewayID || reply.Route.Env != wireEnv || reply.MessageID == "" || seenMessages[reply.MessageID] {
+			archiveValid = false
+		}
+		seenMessages[reply.MessageID] = true
+		if raw.ReceivedAt.Before(startedAt) || raw.ReceivedAt.After(asOf) || reply.ProducedAt.IsZero() {
+			archiveValid = false
+		}
+		if reply.Status == "completed" && reply.Chunk.IsLast {
+			finals++
+			meta.CollectionCompletedAt = baselineTime(raw.ReceivedAt)
+			if index != len(replies)-1 {
+				archiveValid = false
+			}
+		} else if reply.Status != "partial" || reply.Chunk.IsLast {
+			archiveValid = false
+		}
+		frameSession := false
+		for _, sid := range []string{reply.CounterSessionID, reply.Payload.CounterSessionID, reply.AdapterContext.CounterSessionID} {
+			if sid == "" {
+				continue
+			}
+			frameSession = true
+			if meta.CounterSessionID != "" && meta.CounterSessionID != sid {
+				archiveValid = false
+			}
+			meta.CounterSessionID = sid
+		}
+		if !frameSession {
+			missingSessions++
+		}
+		if reply.Payload.Items == nil {
+			archiveValid = false
+			continue
+		}
+		for _, position := range *reply.Payload.Items {
+			key := position.Symbol + "." + string(position.Exchange)
+			if position.AccountID != query.AccountID || position.Symbol == "" || !position.Exchange.Valid() || position.Quantity < 0 || position.SellableQty < 0 || seen[key] {
+				archiveValid = false
+			}
+			seen[key] = true
+			if position.Quantity > 0 {
+				expected[key] = PositionBaselineRow{SecurityID: key, Symbol: position.Symbol, Exchange: string(position.Exchange), Quantity: position.Quantity, SellableQty: position.SellableQty, SourceUpdatedAt: baselineTime(reply.ProducedAt)}
+			}
+			if len(expected) > PositionBaselineMaxRows {
+				return nil, nil, time.Time{}, ErrPositionBaselineTooLarge
+			}
+		}
+	}
+	meta.Proof["archive_pages_closed"] = archiveValid && finals == 1
+	if !meta.Proof["archive_pages_closed"] {
+		fail("query_archive_incomplete_or_inconsistent")
+	}
+	assetArchiveValid := len(assetReplies) == 1 && assetTerminal.ReplyCount == 1
+	var archivedAsset *trading.Asset
+	for _, raw := range assetReplies {
+		var reply baselineReplyEnvelope
+		if raw.ParseError != "" || json.Unmarshal(raw.Body, &reply) != nil {
+			assetArchiveValid = false
+			continue
+		}
+		if reply.Protocol != "relay.stream.v1" || reply.MessageType != "reply" || reply.Action != "account.asset.query" || reply.ResultType != "asset_page" || reply.OriginMessageID != meta.AssetQueryMessageID || reply.Route.AccountID != query.AccountID || reply.Route.BrokerID != query.BrokerID || reply.Route.GatewayID != query.GatewayID || reply.Route.Env != wireEnv || reply.MessageID == "" || reply.Status != "completed" || !reply.Chunk.IsLast || reply.Payload.Account == nil || raw.ReceivedAt.Before(startedAt) || raw.ReceivedAt.After(asOf) || reply.ProducedAt.IsZero() {
+			assetArchiveValid = false
+		}
+		if reply.Payload.Account != nil {
+			meta.SourceBrokerAccountID = reply.Payload.Account.AccountID
+			projection := *reply.Payload.Account
+			projection.AccountID = reply.Route.AccountID
+			projection.UpdatedAt = reply.ProducedAt
+			projection.ReverseRepoReceivable = 0
+			// Ledger monetary columns are NUMERIC(20,6). OC's binary-double
+			// serialization can carry extra tail digits; compare at stored precision.
+			for _, value := range []*float64{&projection.CashAvailable, &projection.CashTotal, &projection.NetAsset, &projection.MarketValue, &projection.StockValue, &projection.FundValue, &projection.Commission, &projection.Credit} {
+				*value = math.Round(*value*1_000_000) / 1_000_000
+			}
+			archivedAsset = &projection
+		}
+		if assetArchiveValid {
+			completed, _ := time.Parse(time.RFC3339Nano, meta.CollectionCompletedAt)
+			if raw.ReceivedAt.After(completed) {
+				meta.CollectionCompletedAt = baselineTime(raw.ReceivedAt)
+			}
+		}
+		frameSession := false
+		for _, sid := range []string{reply.CounterSessionID, reply.Payload.CounterSessionID, reply.AdapterContext.CounterSessionID} {
+			frameSession = frameSession || sid != ""
+			if sid != "" && meta.CounterSessionID != "" && sid != meta.CounterSessionID {
+				assetArchiveValid = false
+			}
+			if sid != "" && meta.CounterSessionID == "" {
+				meta.CounterSessionID = sid
+			}
+		}
+		if !frameSession {
+			missingSessions++
+		}
+	}
+	if meta.CounterSessionID != "" && missingSessions > 0 {
+		fail("counter_session_coverage_incomplete")
+	}
+	meta.Proof["asset_archive_closed"] = assetArchiveValid
+	if !assetArchiveValid {
+		fail("asset_query_archive_incomplete_or_inconsistent")
+	}
+	return expected, archivedAsset, startedAt, nil
+}
+
 func assemblePositionBaseline(query PositionBaselineQuery, closeSnapshot, broker baselineSnapshot, closeJob, captureJob baselineJobReport, replies, assetReplies []baselineRawReply) (PositionBaselinePage, error) {
 	if len(closeSnapshot.Rows) > PositionBaselineMaxRows || len(broker.Rows) > PositionBaselineMaxRows || len(replies) > positionBaselineMaxReplies {
 		return PositionBaselinePage{}, ErrPositionBaselineTooLarge
@@ -443,6 +606,14 @@ func assemblePositionBaseline(query PositionBaselineQuery, closeSnapshot, broker
 	out := PositionBaselinePage{Positions: []PositionBaselineRow{}}
 	fail := func(flag string) { meta.QualityFlags = append(meta.QualityFlags, flag) }
 	meta.BusinessAsOf = baselineTime(broker.CapturedAt)
+	if broker.Raw.JobScope != "" || closeSnapshot.Raw.JobScope != "" {
+		// An unscoped publication with a matching run_id is not proof of a
+		// grouped snapshot. Grouped reads require their own scope verification.
+		fail("snapshot_job_scope_mismatch")
+		closeJob.Settlement.Result = baselineSnapshotResult{}
+		closeJob.RecoveryPublication = nil
+		captureJob = baselineJobReport{}
+	}
 	if !closeSnapshot.Exists {
 		fail("close_asset_missing")
 		if len(closeSnapshot.Rows) == 0 {
@@ -489,150 +660,11 @@ func assemblePositionBaseline(query PositionBaselineQuery, closeSnapshot, broker
 		fail("snapshot_publication_unproven")
 	}
 	meta.GeneratedAt = publication.CompletedAt
-	var positionsTerminal baselineQueryTerminal
-	var assetTerminal baselineQueryTerminal
-	for _, account := range captureJob.Accounts {
-		if account.AccountID != query.AccountID {
-			continue
-		}
-		f := account.Freshness
-		positionsTerminal = f.Terminals.Positions
-		assetTerminal = f.Terminals.Asset
-		meta.CollectionStartedAt = f.StartedAt
-		meta.PositionQueryMessageID, meta.AssetQueryMessageID = f.Terminals.Positions.MessageID, f.Terminals.Asset.MessageID
-		validTerminal := func(t baselineQueryTerminal, action string) bool {
-			return t.AccountID == query.AccountID && t.Action == action && t.Success && t.Terminal && !t.Contradictory && t.TerminalCount == 1 && t.MessageID != "" && t.ReplyCount > 0
-		}
-		meta.Proof["asset_query_completed"] = f.OK && f.AssetFresh && len(account.Errors) == 0 && validTerminal(f.Terminals.Asset, "account.asset.query")
-		meta.Proof["positions_query_completed"] = f.OK && f.PositionsFresh && len(account.Errors) == 0 && validTerminal(f.Terminals.Positions, "account.positions.query")
+	expected, archivedAsset, startedAt, err := inspectBaselineArchive(&meta, query, broker.CapturedAt, captureJob, replies, assetReplies)
+	if err != nil {
+		return out, err
 	}
-	if !meta.Proof["asset_query_completed"] || !meta.Proof["positions_query_completed"] {
-		fail("account_query_incomplete")
-	}
-	startedAt, err := time.Parse(time.RFC3339Nano, meta.CollectionStartedAt)
-	if err != nil || startedAt.After(broker.CapturedAt) {
-		fail("collection_time_unproven")
-	}
-	expected := make(map[string]PositionBaselineRow)
-	seen := make(map[string]bool)
-	seenMessages := make(map[string]bool)
-	finals := 0
-	missingSessions := 0
-	archiveValid := len(replies) > 0 && len(replies) == positionsTerminal.ReplyCount
-	wireEnv := query.Environment
-	if wireEnv == "production" {
-		wireEnv = "prod"
-	}
-	for index, raw := range replies {
-		var reply baselineReplyEnvelope
-		if raw.ParseError != "" || json.Unmarshal(raw.Body, &reply) != nil {
-			archiveValid = false
-			continue
-		}
-		if reply.Protocol != "relay.stream.v1" || reply.MessageType != "reply" || reply.Action != "account.positions.query" || reply.ResultType != "position_page" || reply.OriginMessageID != meta.PositionQueryMessageID || reply.Route.AccountID != query.AccountID || reply.Route.BrokerID != query.BrokerID || reply.Route.GatewayID != query.GatewayID || reply.Route.Env != wireEnv || reply.MessageID == "" || seenMessages[reply.MessageID] {
-			archiveValid = false
-		}
-		seenMessages[reply.MessageID] = true
-		if raw.ReceivedAt.Before(startedAt) || raw.ReceivedAt.After(broker.CapturedAt) || reply.ProducedAt.IsZero() {
-			archiveValid = false
-		}
-		if reply.Status == "completed" && reply.Chunk.IsLast {
-			finals++
-			meta.CollectionCompletedAt = baselineTime(raw.ReceivedAt)
-			if index != len(replies)-1 {
-				archiveValid = false
-			}
-		} else if reply.Status != "partial" || reply.Chunk.IsLast {
-			archiveValid = false
-		}
-		frameSession := false
-		for _, sid := range []string{reply.CounterSessionID, reply.Payload.CounterSessionID, reply.AdapterContext.CounterSessionID} {
-			if sid == "" {
-				continue
-			}
-			frameSession = true
-			if meta.CounterSessionID != "" && meta.CounterSessionID != sid {
-				archiveValid = false
-			}
-			meta.CounterSessionID = sid
-		}
-		if !frameSession {
-			missingSessions++
-		}
-		if reply.Payload.Items == nil {
-			archiveValid = false
-			continue
-		}
-		for _, position := range *reply.Payload.Items {
-			key := position.Symbol + "." + string(position.Exchange)
-			if position.AccountID != query.AccountID || position.Symbol == "" || !position.Exchange.Valid() || position.Quantity < 0 || position.SellableQty < 0 || seen[key] {
-				archiveValid = false
-			}
-			seen[key] = true
-			if position.Quantity > 0 {
-				expected[key] = PositionBaselineRow{SecurityID: key, Symbol: position.Symbol, Exchange: string(position.Exchange), Quantity: position.Quantity, SellableQty: position.SellableQty, SourceUpdatedAt: baselineTime(reply.ProducedAt)}
-			}
-			if len(expected) > PositionBaselineMaxRows {
-				return out, ErrPositionBaselineTooLarge
-			}
-		}
-	}
-	meta.Proof["archive_pages_closed"] = archiveValid && finals == 1
-	if !meta.Proof["archive_pages_closed"] {
-		fail("query_archive_incomplete_or_inconsistent")
-	}
-	assetArchiveValid := len(assetReplies) == 1 && assetTerminal.ReplyCount == 1
-	var archivedAsset *trading.Asset
-	for _, raw := range assetReplies {
-		var reply baselineReplyEnvelope
-		if raw.ParseError != "" || json.Unmarshal(raw.Body, &reply) != nil {
-			assetArchiveValid = false
-			continue
-		}
-		if reply.Protocol != "relay.stream.v1" || reply.MessageType != "reply" || reply.Action != "account.asset.query" || reply.ResultType != "asset_page" || reply.OriginMessageID != meta.AssetQueryMessageID || reply.Route.AccountID != query.AccountID || reply.Route.BrokerID != query.BrokerID || reply.Route.GatewayID != query.GatewayID || reply.Route.Env != wireEnv || reply.MessageID == "" || reply.Status != "completed" || !reply.Chunk.IsLast || reply.Payload.Account == nil || raw.ReceivedAt.Before(startedAt) || raw.ReceivedAt.After(broker.CapturedAt) || reply.ProducedAt.IsZero() {
-			assetArchiveValid = false
-		}
-		if reply.Payload.Account != nil {
-			meta.SourceBrokerAccountID = reply.Payload.Account.AccountID
-			projection := *reply.Payload.Account
-			projection.AccountID = reply.Route.AccountID
-			projection.UpdatedAt = reply.ProducedAt
-			projection.ReverseRepoReceivable = 0
-			// Ledger monetary columns are NUMERIC(20,6). OC's binary-double
-			// serialization can carry extra tail digits; compare at stored precision.
-			for _, value := range []*float64{&projection.CashAvailable, &projection.CashTotal, &projection.NetAsset, &projection.MarketValue, &projection.StockValue, &projection.FundValue, &projection.Commission, &projection.Credit} {
-				*value = math.Round(*value*1_000_000) / 1_000_000
-			}
-			archivedAsset = &projection
-		}
-		if assetArchiveValid {
-			completed, _ := time.Parse(time.RFC3339Nano, meta.CollectionCompletedAt)
-			if raw.ReceivedAt.After(completed) {
-				meta.CollectionCompletedAt = baselineTime(raw.ReceivedAt)
-			}
-		}
-		frameSession := false
-		for _, sid := range []string{reply.CounterSessionID, reply.Payload.CounterSessionID, reply.AdapterContext.CounterSessionID} {
-			frameSession = frameSession || sid != ""
-			if sid != "" && meta.CounterSessionID != "" && sid != meta.CounterSessionID {
-				assetArchiveValid = false
-			}
-			if sid != "" && meta.CounterSessionID == "" {
-				meta.CounterSessionID = sid
-			}
-		}
-		if !frameSession {
-			missingSessions++
-		}
-	}
-	if meta.CounterSessionID != "" && missingSessions > 0 {
-		fail("counter_session_coverage_incomplete")
-	}
-	meta.Proof["asset_archive_closed"] = assetArchiveValid
-	if !assetArchiveValid {
-		fail("asset_query_archive_incomplete_or_inconsistent")
-	}
-	cashLinked := assetArchiveValid && baselineCashObservationLinked(query, closeSnapshot, broker, archivedAsset, startedAt)
+	cashLinked := meta.Proof["asset_archive_closed"] && baselineCashObservationLinked(query, closeSnapshot, broker, archivedAsset, startedAt)
 	meta.Proof["cash_observation_time_linked"] = cashLinked
 	meta.Proof["source_generation_verified"] = closeSnapshot.Raw.InputSnapshotType == "broker_close" && (closeSnapshot.CapturedAt.Equal(broker.CapturedAt) || cashLinked)
 	if cashLinked {

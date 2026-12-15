@@ -176,6 +176,13 @@ Pass the same explicit `account_ids` to `record_job_run(report, account_ids=ids)
 Omitting `account_ids` on existing list/write methods retains the legacy endpoint.
 Never retry a failed scoped request without its selection.
 
+`client.publish_broker_close(report, run_id=run_id, account_ids=ids)` is a separate **write** on
+the grouped API. Supply a fresh run ID and the pre-publication capture report, including the
+asset and position query terminals. It uses archived replies, not the latest account view.
+Do not register this ID with `record_job_run` first. A failed run can include committed accounts:
+inspect `run["report"]["snapshot_account_ids"]` and `broker_close_snapshot.result.accounts`.
+This is not an official close valuation. After an ambiguous response, reconcile by ID and date.
+
 ## Recoverable Event Stream
 
 On the opt-in grouped securities API, specify one logical account per stream

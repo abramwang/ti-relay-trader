@@ -535,6 +535,10 @@ accounts:
 	if err := worker.RunWithOptions(limited, live, logger, worker.RunOptions{}); !errors.Is(err, ledger.ErrLedgerCaptureBinding) || checkpoint(liveDB, liveKey) != "" {
 		t.Fatalf("missing checkpoint with archived receipts treated as first boot: %v", err)
 	}
+	// Only use archived fixtures after all stream continuity checks have finished.
+	t.Run("broker close from archived pages", func(t *testing.T) {
+		verifyProfileBrokerClose(t, profileRequest(t, handler), liveDB, paperDB)
+	})
 }
 
 func profileSSE(t *testing.T, server *httptest.Server, account, cursor string) func(string, string, string) string {

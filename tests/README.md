@@ -239,6 +239,8 @@ U3b 复用下方 `TestProfileWorkerIsolated`。通过回环 HTTP 验证各组真
 
 U3c 同一隔离演练中，`production_job_history_during_paper_outage` 在仿真 Redis 中断期间验证生产组任务状态、完整选户与子集隔离、告警回写、旧新编号冲突、日期冲突和两库行数。上方 Python 回归另覆盖 SDK 范围校验及五类任务的只读预检，未执行线上任务。
 
+`broker_close_from_archived_pages` 在流检查结束后向临时库写入合成归档，覆盖完整空持仓和缺末页同批、跨流、资金市值不符、旧快照及编号冲突。第二户持仓写入故障必须回滚前一户资金、持仓和任务报告。只验证归档到快照，不代表柜台查询或正式收盘估值验收。
+
 普通回归：`go test ./cmd/relay-docs ./cmd/relay-worker ./internal/api ./internal/worker ./internal/redisstream ./internal/config`。完整隔离演练需指定本地服务程序，不接收共享 Redis URL：
 
 ```bash
