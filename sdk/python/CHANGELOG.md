@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `preview_securities_performance` for a grouped, read-only cost and NAV preview
+  pinned to one production account, ledger fingerprint, snapshot group and close baseline.
+
 - Add grouped securities `get_performance_scope` and optional `expected_scope_sha256`
   on daily, series, NAV and reconciliation reads. Unpinned legacy reads remain supported.
 

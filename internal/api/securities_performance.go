@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/hex"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"ti-relay-trader/internal/httpx"
 	"ti-relay-trader/internal/ledger"
@@ -42,6 +44,19 @@ func validPerformanceFilters(kind string, q url.Values) bool {
 			return false
 		}
 	}
+	if kind == "preview" {
+		validDigest := func(v string) bool {
+			if len(v) != 64 {
+				return false
+			}
+			_, err := hex.DecodeString(v)
+			return err == nil && v == strings.ToLower(v)
+		}
+		_, err := normalizeAPIDate(q.Get("trade_date"))
+		baseline, ok := strings.CutPrefix(q.Get("baseline_id"), "pb-")
+		return len(q) == 4 && q.Has("account_ids") && err == nil &&
+			ok && validDigest(baseline) && validDigest(q.Get("expected_scope_sha256"))
+	}
 	// Require either one explicit day or a complete interval. No relative
 	// defaults, benchmark lookups or account overrides in the grouped API.
 	day := len(q) == 1 && q.Has("trade_date")
@@ -60,6 +75,11 @@ func (s *Server) handleProfilePerformance(w http.ResponseWriter, r *http.Request
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid performance filters", nil)
 		return
 	}
+	if kind == "preview" {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 	repo, _ := s.settles.(*ledger.Repository)
 	read, err := redisstream.BeginPerformanceRead(r.Context(), s.cfg, repo, id)
 	if err != nil {
@@ -69,6 +89,8 @@ func (s *Server) handleProfilePerformance(w http.ResponseWriter, r *http.Request
 	defer read.Close()
 	h := performanceHistory{settles: read.Store, nav: read.Store, scope: &read.Scope}
 	switch kind {
+	case "preview":
+		s.previewPerformance(w, r, read.Store, read.Scope)
 	case "scope":
 		h.write(w, r, map[string]any{})
 	case "daily":

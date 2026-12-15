@@ -11,6 +11,7 @@ import (
 
 	"ti-relay-trader/internal/httpx"
 	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/market"
 	relayperformance "ti-relay-trader/internal/performance"
 	"ti-relay-trader/internal/trading"
 )
@@ -72,9 +73,26 @@ func (job securitiesJob) publishClose(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) verifiedClosingQuotes(ctx context.Context, ids []string, day string) (map[string]positionMarketQuote, error) {
-	quotes := make(map[string]positionMarketQuote, len(ids))
+	bars, err := verifiedDailyBars(ctx, s.market, ids, day)
+	if err != nil {
+		return nil, err
+	}
+	quotes := make(map[string]positionMarketQuote, len(bars))
+	for id, row := range bars {
+		price, _ := floatFromAny(row["close"])
+		quote := positionMarketQuote{last: price, hasLast: true}
+		if open, ok := floatFromAny(row["open"]); ok && open > 0 && !math.IsInf(open, 0) {
+			quote.open, quote.hasOpen = open, true
+		}
+		quotes[id] = quote
+	}
+	return quotes, nil
+}
+
+func verifiedDailyBars(ctx context.Context, client *market.MeridianClient, ids []string, day string) (map[string]map[string]any, error) {
+	bars := make(map[string]map[string]any, len(ids))
 	for chunk := range slices.Chunk(ids, 200) {
-		res, err := s.market.HistoricalDailyBars(ctx, chunk, strings.ReplaceAll(day, "-", ""))
+		res, err := client.HistoricalDailyBars(ctx, chunk, strings.ReplaceAll(day, "-", ""))
 		if err != nil || res.StatusCode != http.StatusOK || res.Payload["error"] != nil || res.Payload["ok"] == false {
 			return nil, ledger.ErrClosePriceUnavailable
 		}
@@ -91,18 +109,14 @@ func (s *Server) verifiedClosingQuotes(ctx context.Context, ids []string, day st
 				return nil, ledger.ErrClosePriceUnavailable
 			}
 			date, err := normalizeAPIDate(stringFromAny(row["trade_date"]))
-			_, seen := quotes[id]
+			_, seen := bars[id]
 			price, valid := floatFromAny(row["close"])
 			if err != nil || date != day || seen || !slices.Contains(chunk, id) || !valid || price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) ||
 				(row["frequency"] != nil && row["frequency"] != "1d") || (row["adjustment"] != nil && row["adjustment"] != "none") {
 				return nil, ledger.ErrClosePriceUnavailable
 			}
-			quote := positionMarketQuote{last: price, hasLast: true}
-			if open, ok := floatFromAny(row["open"]); ok && open > 0 && !math.IsInf(open, 0) {
-				quote.open, quote.hasOpen = open, true
-			}
-			quotes[id] = quote
+			bars[id] = row
 		}
 	}
-	return quotes, nil
+	return bars, nil
 }

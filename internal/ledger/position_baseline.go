@@ -118,18 +118,20 @@ type baselineSnapshot struct {
 }
 
 type baselineSnapshotResult struct {
-	RunID             string   `json:"run_id"`
-	SnapshotType      string   `json:"snapshot_type"`
-	InputSnapshotType string   `json:"input_snapshot_type"`
-	CompletedAt       string   `json:"completed_at"`
-	TradeDate         string   `json:"trade_date"`
-	Source            string   `json:"source"`
-	Status            string   `json:"status"`
-	DryRun            *bool    `json:"dry_run"`
-	SnapshotOnly      *bool    `json:"snapshot_only"`
-	Errors            []string `json:"errors"`
-	AccountErrors     *int     `json:"account_error_count"`
-	Accounts          []struct {
+	ValuationTradeDate string   `json:"valuation_trade_date"`
+	ValuationSource    string   `json:"valuation_source"`
+	RunID              string   `json:"run_id"`
+	SnapshotType       string   `json:"snapshot_type"`
+	InputSnapshotType  string   `json:"input_snapshot_type"`
+	CompletedAt        string   `json:"completed_at"`
+	TradeDate          string   `json:"trade_date"`
+	Source             string   `json:"source"`
+	Status             string   `json:"status"`
+	DryRun             *bool    `json:"dry_run"`
+	SnapshotOnly       *bool    `json:"snapshot_only"`
+	Errors             []string `json:"errors"`
+	AccountErrors      *int     `json:"account_error_count"`
+	Accounts           []struct {
 		AccountID    string         `json:"account_id"`
 		Asset        *trading.Asset `json:"asset"`
 		AssetWritten bool           `json:"asset_snapshot_written"`
@@ -147,6 +149,10 @@ func (r baselineSnapshotResult) validScopedPublication(day, kind string) bool {
 	if kind == "broker_close" {
 		return *r.SnapshotOnly && r.Source == "post_close_capture" && r.InputSnapshotType == ""
 	}
+	if kind == "open" {
+		return !*r.SnapshotOnly && r.Source == "pre_open_init" && r.InputSnapshotType == "" &&
+			r.ValuationSource == "meridian_1d_previous_close" && r.ValuationTradeDate != "" && r.ValuationTradeDate < day
+	}
 	return kind == "close" && !*r.SnapshotOnly && r.Source == "post_close_settlement" && r.InputSnapshotType == "broker_close"
 }
 
@@ -162,6 +168,9 @@ type baselineQueryTerminal struct {
 }
 
 type baselineJobReport struct {
+	Open struct {
+		Result baselineSnapshotResult `json:"result"`
+	} `json:"open_snapshot"`
 	CaptureRunID        string                  `json:"capture_run_id"`
 	RecoveryPublication *baselineSnapshotResult `json:"-"`
 	Settlement          struct {
@@ -378,6 +387,8 @@ func loadBaselineJob(ctx context.Context, q Queryer, date, key, runID, scope str
 	job := "post_close_capture"
 	if key == "settlement_snapshot" {
 		job = "post_close_settlement"
+	} else if key == "open_snapshot" {
+		job = "pre_open_init"
 	}
 	filter := "NOT (report_json ? 'relay_job_scope')"
 	args := []any{date, key, runID, job}
@@ -656,6 +667,22 @@ func inspectBaselineArchive(meta *PositionBaseline, query PositionBaselineQuery,
 	return expected, archivedAsset, startedAt, nil
 }
 
+func (query PositionBaselineQuery) published(result baselineSnapshotResult, snapshot baselineSnapshot, kind string) bool {
+	if query.Group != nil && !result.validScopedPublication(query.TradeDate, kind) {
+		return false
+	}
+	completedAt, timeErr := time.Parse(time.RFC3339Nano, result.CompletedAt)
+	if result.RunID == "" || result.RunID != snapshot.Raw.RunID || result.SnapshotType != kind || timeErr != nil || completedAt.Before(snapshot.CapturedAt) {
+		return false
+	}
+	for _, a := range result.Accounts {
+		if a.AccountID == query.AccountID {
+			return a.AssetWritten && len(a.Errors) == 0 && a.Count != nil && a.Written != nil && *a.Count == len(snapshot.Rows) && *a.Written == len(snapshot.Rows)
+		}
+	}
+	return false
+}
+
 func assemblePositionBaseline(query PositionBaselineQuery, closeSnapshot, broker baselineSnapshot, closeJob, captureJob baselineJobReport, replies, assetReplies []baselineRawReply) (PositionBaselinePage, error) {
 	if len(closeSnapshot.Rows) > PositionBaselineMaxRows || len(broker.Rows) > PositionBaselineMaxRows || len(replies) > positionBaselineMaxReplies {
 		return PositionBaselinePage{}, ErrPositionBaselineTooLarge
@@ -687,21 +714,7 @@ func assemblePositionBaseline(query PositionBaselineQuery, closeSnapshot, broker
 			fail("historical_close_business_time_unproven")
 		}
 	}
-	checkPublished := func(result baselineSnapshotResult, snapshot baselineSnapshot, kind string) bool {
-		if query.Group != nil && !result.validScopedPublication(query.TradeDate, kind) {
-			return false
-		}
-		completedAt, timeErr := time.Parse(time.RFC3339Nano, result.CompletedAt)
-		if result.RunID == "" || result.RunID != snapshot.Raw.RunID || result.SnapshotType != kind || timeErr != nil || completedAt.Before(snapshot.CapturedAt) {
-			return false
-		}
-		for _, a := range result.Accounts {
-			if a.AccountID == query.AccountID {
-				return a.AssetWritten && len(a.Errors) == 0 && a.Count != nil && a.Written != nil && *a.Count == len(snapshot.Rows) && *a.Written == len(snapshot.Rows)
-			}
-		}
-		return false
-	}
+	checkPublished := query.published
 	meta.Proof["close_snapshot_published"] = checkPublished(closeJob.Settlement.Result, closeSnapshot, "close") && closeJob.Settlement.Result.InputSnapshotType == "broker_close"
 	publication := closeJob.Settlement.Result
 	if meta.Proof["close_snapshot_published"] {

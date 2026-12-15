@@ -213,7 +213,14 @@ func (repo *Repository) PublishSecuritiesClose(ctx context.Context, b Securities
 func (b SecuritiesClose) matchesSource(s baselineSnapshot, obs brokerObservation) bool {
 	if !s.Exists || !snapshotScopeMatches(s, b.CaptureScope) || s.Raw.RunID != b.CaptureRunID || s.Raw.Source != "post_close_capture" ||
 		s.Raw.CaptureRunID != "" || s.Raw.InputSnapshotType != "" || !s.CapturedAt.Equal(obs.capturedAt) ||
-		!baselineAssetFactEqual(s.Raw.Asset, &obs.asset) || !baselineAssetFactEqual(s.Raw.BrokerAsset, &obs.asset) || len(s.Rows) != len(obs.positions) {
+		!baselineAssetFactEqual(s.Raw.Asset, &obs.asset) || !baselineAssetFactEqual(s.Raw.BrokerAsset, &obs.asset) {
+		return false
+	}
+	return s.matchesPositions(obs)
+}
+
+func (s baselineSnapshot) matchesPositions(obs brokerObservation) bool {
+	if len(s.Rows) != len(obs.positions) {
 		return false
 	}
 	byID := make(map[string]trading.Position, len(obs.positions))
@@ -223,7 +230,7 @@ func (b SecuritiesClose) matchesSource(s baselineSnapshot, obs brokerObservation
 	for _, row := range s.Rows {
 		p, ok := byID[row.Symbol+"."+row.Exchange]
 		if !ok || p.Quantity != row.Quantity || p.SellableQty != row.SellableQty || !row.CapturedAt.Equal(s.CapturedAt) ||
-			row.Raw.RunID != b.CaptureRunID || row.Raw.InputSnapshotType != "" {
+			row.Raw.RunID != s.Raw.RunID || row.Raw.InputSnapshotType != "" {
 			return false
 		}
 	}

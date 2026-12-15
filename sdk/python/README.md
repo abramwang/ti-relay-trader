@@ -221,6 +221,24 @@ or a complete date interval; no benchmark on grouped reads. A pinned request rej
 responses, wrong accounts, dates or counts, and changed bindings, without retrying. The pin
 does not prove data freshness, publication status or permission to rebuild.
 
+### Grouped performance preview
+
+Use the verified `args` above. Include the original snapshot group, even accounts not
+participating in performance. The target account must be eligible for performance.
+
+```python
+group = [account_id, capture_only_account_id]
+snapshot = client.get_position_baseline(account_id, trade_date=day, account_ids=group)
+preview = client.preview_securities_performance(
+    **args, trade_date=day, account_ids=group, baseline_id=snapshot.baseline.baseline_id,
+)
+print(preview["status"], preview["cost_ledger"]["status"], preview["economic_nav"]["status"])
+```
+
+This grouped GET validates opening and closing publications and uses Meridian for pricing.
+`blocked` returns diagnostic results, not a successful calculation. Neither status writes
+costs, NAV or reconciliation records. There is no legacy or unpinned fallback.
+
 ## Recoverable Event Stream
 
 On the opt-in grouped securities API, specify one logical account per stream

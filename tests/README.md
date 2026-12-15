@@ -260,6 +260,8 @@ RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated(Handoff|Publication|Bind
 
 [位点交接](../cmd/relay-docs/profile_binding_test.go)使用真实旧收件循环建立两条合成位点。验证命令未读或待 ACK、结果未知、批单少子单终态、旧写者在用、核对摘要过期、删除中间记录等拒绝条件。第二条位点写失败时第一条也回滚；成功后再执行不移动位点，不给空流建位点，旧收发入口被拒绝。两次启动新组只新增一次投影。另以实际 CLI 的 `-verify-history` 区分末条一致但历史缺行与逐条一致。仅测试夹具模拟 OC 管理本地命令组，不操作账户命令。
 
+[绩效预演](../cmd/relay-docs/profile_preview_test.go)沿用上述临时库、归档页和本地行情替身。覆盖缺起点阻断、完整空仓、同一交易日共用日线、错行情日、错误指纹及组、开盘数量或收盘现金变化。检查成本、净值、对账没有新增记录，不调用业务库或真实行情服务。
+
 [分组绩效](../cmd/relay-docs/profile_performance_test.go)在上述双库演练中向两个临时库写入同逻辑号不同净值，并给同网关另一户写入不同记录。仿真 Redis 停止后核对四种绩效读数及空结果，编译并运行 `relayctl performance-scope-check`。覆盖错误来源、原生资金号变化、错误指纹、位点正常推进、归档摘要不符和缺失位点；不运行复算或调用真实账户。
 
 ## 证券发送前登记

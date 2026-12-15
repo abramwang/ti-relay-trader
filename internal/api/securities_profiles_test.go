@@ -13,7 +13,27 @@ import (
 
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/trading"
 )
+
+func TestPreviewRejectsUnverifiedPositionSources(t *testing.T) {
+	store := previewStore{accountID: "a", day: "2026-10-09"}
+	for _, q := range []trading.PositionQuery{
+		{AccountID: "a", TradeDate: "2026-10-08", SnapshotType: "close", History: true},
+		{AccountID: "a", TradeDate: "2026-10-12", SnapshotType: "open", History: true},
+		{AccountID: "a", TradeDate: store.day, SnapshotType: "broker_close", History: true},
+		{AccountID: "a", TradeDate: store.day, SnapshotType: "close"},
+		{AccountID: "b", TradeDate: store.day, SnapshotType: "open", History: true},
+	} {
+		if _, err := store.ListPositionSnapshots(t.Context(), q); !errors.Is(err, ledger.ErrPerformanceInputs) {
+			t.Fatalf("unexpected snapshot access: %+v", q)
+		}
+	}
+	prices := &previewMarket{}
+	if _, err := prices.MarketSnapshots(t.Context(), nil); err == nil || !prices.failed {
+		t.Fatal("preview allowed live fallback")
+	}
+}
 
 func TestSecuritiesProfileDispatch(t *testing.T) {
 	f, err := os.Open("../../config/account-routes.example.yaml")
@@ -44,6 +64,8 @@ func TestSecuritiesProfileDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	preview := "/v1/accounts/live-001/performance/preview?account_ids=live-001&trade_date=20261215&baseline_id=pb-" +
+		strings.Repeat("b", 64) + "&expected_scope_sha256=" + strings.Repeat("c", 64)
 	for _, tc := range []struct {
 		method, path, body string
 		status             int
@@ -61,6 +83,13 @@ func TestSecuritiesProfileDispatch(t *testing.T) {
 		{"GET", "/v1/accounts/live-001/readiness", "", 503, ""},
 		{"GET", "/v1/accounts/live-001/performance/lifecycle?account_id=paper-001", "", 400, ""},
 		{"GET", "/v1/accounts/live-001/performance/scope", "", 503, ""},
+		{"GET", preview, "", 503, ""},
+		{"GET", preview + "&persist=true", "", 400, ""},
+		{"GET", strings.Replace(preview, "pb-", "x-", 1), "", 400, ""},
+		{"GET", strings.Replace(preview, "20261215", "20260229", 1), "", 400, ""},
+		{"GET", strings.Replace(preview, "sha256=c", "sha256=C", 1), "", 400, ""},
+		{"GET", strings.ReplaceAll(preview, "live-001", "paper-001"), "", 403, ""},
+		{"POST", preview, "{}", 404, ""},
 		{"GET", "/v1/accounts/live-001/performance/daily?trade_date=20261215", "", 503, ""},
 		{"GET", "/v1/accounts/paper-001/performance/economic-nav?trade_date=20261215", "", 403, ""},
 		{"GET", "/v1/accounts/live-001/performance/series?trade_date=20261215&environment=production", "", 400, ""},

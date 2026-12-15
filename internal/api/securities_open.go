@@ -15,29 +15,37 @@ var (
 	errUnverifiedCalendar = errors.New("opening valuation calendar unavailable")
 )
 
-func (s *Server) openingValuation(ctx context.Context, day string, ids []string) (ledger.OpeningValuation, error) {
-	ctx, cancel := context.WithTimeout(ctx, settlementValuationTimeout)
-	defer cancel()
+func (s *Server) verifiedOpeningDate(ctx context.Context, day string) (string, error) {
 	target, err := time.ParseInLocation("2006-01-02", day, timeutil.Location())
 	if err != nil {
-		return ledger.OpeningValuation{}, ledger.ErrInvalidLedgerInput
+		return "", ledger.ErrInvalidLedgerInput
 	}
 	status, err := s.market.VerifiedTradingDayStatus(ctx, day)
 	if err != nil {
-		return ledger.OpeningValuation{}, errUnverifiedCalendar
+		return "", errUnverifiedCalendar
 	}
 	if !status.IsTradingDay {
-		return ledger.OpeningValuation{}, errNotTradingDay
+		return "", errNotTradingDay
 	}
 
 	// previous_or_current on the target day itself would give today's close.
 	prior, err := s.market.VerifiedTradingDayStatus(ctx, target.AddDate(0, 0, -1).Format("20060102"))
 	if err != nil {
-		return ledger.OpeningValuation{}, errUnverifiedCalendar
+		return "", errUnverifiedCalendar
 	}
 	previous, err := normalizeAPIDate(prior.PreviousOrCurrentTradingDate)
 	if err != nil || previous >= day {
-		return ledger.OpeningValuation{}, errUnverifiedCalendar
+		return "", errUnverifiedCalendar
+	}
+	return previous, nil
+}
+
+func (s *Server) openingValuation(ctx context.Context, day string, ids []string) (ledger.OpeningValuation, error) {
+	ctx, cancel := context.WithTimeout(ctx, settlementValuationTimeout)
+	defer cancel()
+	previous, err := s.verifiedOpeningDate(ctx, day)
+	if err != nil {
+		return ledger.OpeningValuation{}, err
 	}
 	quotes, err := s.verifiedClosingQuotes(ctx, ids, previous)
 	if err != nil {

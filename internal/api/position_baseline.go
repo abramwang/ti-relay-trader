@@ -16,6 +16,18 @@ type positionBaselineStore interface {
 	GetPositionBaseline(context.Context, ledger.PositionBaselineQuery) (ledger.PositionBaselinePage, error)
 }
 
+func (s *Server) snapshotGroup(accountID, selected string) (securitiesJob, *ledger.PositionBaselineGroup) {
+	accounts := make(map[string]*Server, len(s.cfg.Accounts))
+	for _, a := range s.cfg.Accounts {
+		accounts[a.AccountID] = s
+	}
+	job, valid := resolveSecuritiesJob(accounts, "post_close_settlement", selected)
+	if !valid || !slices.Contains(job.ids, accountID) {
+		return securitiesJob{}, nil
+	}
+	return job, &ledger.PositionBaselineGroup{CaptureScope: job.captureDigest, CloseScope: job.digest, Route: job.route(accountID)}
+}
+
 func (s *Server) handlePositionBaseline(w http.ResponseWriter, r *http.Request, accountID string) {
 	w.Header().Set("Cache-Control", "no-store")
 	route, exists := s.cfg.AccountRoute(accountID)
@@ -32,17 +44,13 @@ func (s *Server) handlePositionBaseline(w http.ResponseWriter, r *http.Request, 
 	var group *ledger.PositionBaselineGroup
 	var ids []string
 	if s.cfg.AccountProfile() != "" {
-		accounts := make(map[string]*Server, len(s.cfg.Accounts))
-		for _, a := range s.cfg.Accounts {
-			accounts[a.AccountID] = s
-		}
-		job, valid := resolveSecuritiesJob(accounts, "post_close_settlement", values.Get("account_ids"))
-		if !valid || len(values["account_ids"]) != 1 || !slices.Contains(job.ids, accountID) {
+		var job securitiesJob
+		job, group = s.snapshotGroup(accountID, values.Get("account_ids"))
+		if group == nil || len(values["account_ids"]) != 1 {
 			httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "exact baseline account group required", nil)
 			return
 		}
 		ids = job.ids
-		group = &ledger.PositionBaselineGroup{CaptureScope: job.captureDigest, CloseScope: job.digest, Route: job.route(accountID)}
 		delete(values, "account_ids")
 	}
 	for key := range values {

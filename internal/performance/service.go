@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/market"
 	"ti-relay-trader/internal/timeutil"
@@ -95,6 +96,14 @@ type Options struct {
 	ComponentResidualPreview   bool
 	ClosedDayT0PoolPreviewDate string
 	OvernightT0Allocations     []OvernightT0Allocation
+}
+
+func ConfiguredOptions(cfg config.PerformanceConfig) Options {
+	return Options{
+		FormulaVersion: cfg.FormulaVersion, ETFT0FrictionRate: cfg.ETFT0FrictionRate,
+		AutoToleranceCNY: cfg.AutoToleranceCNY, AutoToleranceBP: cfg.AutoToleranceBP,
+		WarningToleranceCNY: cfg.WarningToleranceCNY, WarningToleranceBP: cfg.WarningToleranceBP,
+	}
 }
 
 type Service struct {

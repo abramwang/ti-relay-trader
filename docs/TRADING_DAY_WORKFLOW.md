@@ -51,6 +51,12 @@ relayctl performance-scope-check -config "$ACCOUNT_ROUTES" -account "$ACCOUNT_ID
 
 这不是复算命令，不给旧 `performance-rebuild` 增加写权限或自动切换账本。分组绩效发布和日任务执行尚未接入。
 
+## 分组绩效预演
+
+在上述比对通过后，用[SDK 示例](../sdk/python/README.md#grouped-performance-preview)获取该日完整收盘基线，再对同一户调用 `preview_securities_performance`。传盘前、盘后采集和收盘估值共用的原始账户集合，即便其中部分账户不参与绩效。三次选户不一致时暂不支持预演。接口只算目标户，允许其他户失败，但目标户的开闭盘发布及查询证据必须完整。
+
+预演需访问 Meridian，不向柜台查询。先看 `status`，再分别看 `cost_ledger` 和 `economic_nav` 的状态与质量标记。任一阻断则整体为 `blocked`，不能视为成功；`preview` 也不构成发布凭证。不要把暂定净值、估算成本或空仓解释为已完成权威复算。
+
 ## 时间口径
 
 relay 的业务时间统一使用 `Asia/Shanghai`，即东八区 UTC+8。A 股没有夏令时，后续文档、配置、页面、API 业务字段、报表和 cron 调度都应使用这个时区，不使用容易歧义的三字母时区缩写。

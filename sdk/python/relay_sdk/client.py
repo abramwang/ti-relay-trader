@@ -1382,7 +1382,7 @@ class RelayClient:
                 or not isinstance(scope.get("scope_sha256"), str) or not re.fullmatch("[0-9a-f]{64}", scope["scope_sha256"])
                 or (pinned and scope["scope_sha256"] != expected)):
             raise mismatch
-        if kind == "scope":
+        if kind in {"scope", "preview"}:
             return data
         start = canonical_date(query.get("trade_date") or query.get("date_from"))
         end = canonical_date(query.get("trade_date") or query.get("date_to"))
@@ -1408,6 +1408,54 @@ class RelayClient:
                 raise mismatch from exc
             if not start <= day <= end:
                 raise mismatch
+        return data
+
+    def preview_securities_performance(
+        self, *, account_id: str, account_ids: Iterable[str], trade_date: str,
+        baseline_id: str, expected_scope_sha256: str,
+    ) -> Mapping[str, Any]:
+        """Preview one production account using its original snapshot group, without publishing."""
+        ids = self._job_account_ids(account_ids)
+        day = canonical_date(trade_date)
+        if account_id not in ids or expected_scope_sha256 is None:
+            raise ValueError("the selected account and a pinned performance scope are required")
+        if not isinstance(baseline_id, str) or not re.fullmatch("pb-[0-9a-f]{64}", baseline_id):
+            raise ValueError("an explicit close baseline ID is required")
+        data = self._performance_read("preview", account_id, {
+            "account_ids": ",".join(ids), "trade_date": day, "baseline_id": baseline_id,
+            "expected_scope_sha256": expected_scope_sha256,
+        }, expected_scope_sha256)
+        mismatch = RelayError("unverified performance preview", code="ACCOUNT_SCOPE_MISMATCH")
+        inputs = data.get("inputs")
+        if (data.get("trade_date") != day or data.get("account_ids") != ids
+                or data.get("preview_only") is not True or data.get("persisted") is not False
+                or not isinstance(inputs, Mapping) or inputs.get("baseline_id") != baseline_id
+                or any(not isinstance(inputs.get(k), str) or not inputs[k].strip()
+                       for k in ("open_run_id", "capture_run_id", "close_run_id"))):
+            raise mismatch
+        try:
+            previous = canonical_date(inputs.get("opening_valuation_date"))
+        except ValueError as exc:
+            raise mismatch from exc
+        if previous >= day:
+            raise mismatch
+
+        def matches(row: Any) -> bool:
+            return isinstance(row, Mapping) and row.get("account_id") == account_id and row.get("trade_date") == day
+
+        cost, nav = data.get("cost_ledger"), data.get("economic_nav")
+        if (not matches(cost) or not matches(nav) or cost.get("persisted") is not False
+                or nav.get("persisted") is not False or not matches(nav.get("nav"))
+                or nav["nav"].get("status") != nav.get("status")
+                or cost.get("status") not in ("calculated", "estimated", "blocked")
+                or nav.get("status") not in ("provisional", "blocked")):
+            raise mismatch
+        rows = cost.get("positions")
+        if rows is not None and (not isinstance(rows, list) or not all(map(matches, rows))):
+            raise mismatch
+        blocked = "blocked" in (cost["status"], nav["status"])
+        if data.get("status") != ("blocked" if blocked else "preview"):
+            raise mismatch
         return data
 
     def get_performance_daily(

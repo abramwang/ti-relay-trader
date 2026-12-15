@@ -27,6 +27,7 @@ type securitiesJob struct {
 	ids           []string
 	performance   bool
 	digest        string
+	openDigest    string
 	captureDigest string
 }
 
@@ -61,6 +62,7 @@ func resolveSecuritiesJob(accounts map[string]*Server, name, selected string) (s
 	}
 	job.digest = digestFor(name)
 	if name == "post_close_settlement" {
+		job.openDigest = digestFor("pre_open_init")
 		job.captureDigest = digestFor("post_close_capture")
 	}
 	return job, true

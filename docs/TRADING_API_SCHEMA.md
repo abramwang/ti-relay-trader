@@ -11,11 +11,11 @@
 | 账户位置 | 支持的操作 |
 | --- | --- |
 | 路径 `/v1/accounts/{account_id}/` | GET `asset`、`positions`、`positions/history`、`fees`、`readiness`、`performance/lifecycle`；POST `{asset,positions,orders,fills,fees}/refresh`，请求体为空或 `{}` |
-| 路径 `/v1/accounts/{account_id}/performance/` | GET [单户绩效](#证券分组绩效) `scope`、`daily`、`series`、`economic-nav`、`nav-reconciliations` |
+| 路径 `/v1/accounts/{account_id}/performance/` | GET [单户绩效](#证券分组绩效) `scope`、`daily`、`series`、`economic-nav`、`nav-reconciliations`、`preview` |
 | 单一查询参数 `account_id` | GET `/v1/orders`、`/v1/fills`、`/v1/transfers` 及对应 `/v1/history/...`，`/v1/command-status/{message_id}`、`/v1/order-cancel-attempts`、`/v1/admin/credentials`、`/v1/operations/status`、`/v1/events/stream` |
 | JSON 顶层字符串 `account_id` | POST `/v1/orders`、`/v1/orders/batch`、`/v1/orders/{gateway_order_id}/cancel`（仅已授权仿真）；`/v1/admin/credentials/rotate`、`/v1/admin/credentials/disable`（另需本组管理员令牌） |
 
-缺失、重复、跨位置指定账户或试图指定路由返回 400，未纳入证券服务的账户返回 404。账户标识不是交易授权。新入口禁发实盘交易；查询刷新和报撤在本组依赖预检失败时返回 503，不借用其他组。已进入发布的命令沿用原有结果未知处理，不得据超时或查不到回报自动再发。暂不提供任务执行、净值计算和期货端点。
+缺失、重复、跨位置指定账户或试图指定路由返回 400，未纳入证券服务的账户返回 404。账户标识不是交易授权。新入口禁发实盘交易；查询刷新和报撤在本组依赖预检失败时返回 503，不借用其他组。已进入发布的命令沿用原有结果未知处理，不得据超时或查不到回报自动再发。暂不提供任务执行、净值发布和期货端点。
 
 - 分组 `operations/status` 为单户视图，返回 `account_id/environment/asset_class/enabled/trading_enabled/generated_at`、单元素 `gateways`、`event_bridge_ready` 和 `actions_write_enabled=false`，不返回全组流、错误和 DLQ 汇总。柜台心跳能力与 Relay 交易权限分开。绑定核对失败返回 503。启停历史见下节。
 - 分组 SSE 必须指定账户，本组通知桥不可用时新订阅返回 503。沿用 `Last-Event-ID`，不同账户的游标不能混用。`relay.gap`（包括本组通知桥断连、重连）要求重读该户账本；SSE 心跳不表示柜台在线。
@@ -32,7 +32,9 @@
 - `daily` 必传 `trade_date`，返回 `performance`。缺少收盘资金快照不是零资产。
 - `series`、`economic-nav`、`nav-reconciliations` 必传 `trade_date` 或一对 `date_from/date_to`，分别返回 `series/summary`、`navs/count`、`reconciliations/count`。日期为 YYYYMMDD 或 YYYY-MM-DD。重复参数、混用或额外筛选一律 400。
 
-诊断值、暂定净值及已确认结果沿用各自原状态，不以范围核验替代质量判断。未接入默认日期、基准行情、绩效预览或修改操作。
+- `preview` 仅接受四项必填参数：`trade_date`、原快照组 `account_ids=A,B`（含目标户）、完整 close 基线 `baseline_id=pb-<64位小写十六进制>`、`expected_scope_sha256`。不接受 `persist`。绑定指纹变化、基线变化或开闭盘来源证据不足返回 409，必需日历、日线或计算不可用返回 503。
+
+[只读预演](TRADING_DAY_WORKFLOW.md#分组绩效预演)的 200 响应另含排序后 `account_ids`、`trade_date`、`inputs={baseline_id,open_run_id,opening_valuation_date,capture_run_id,close_run_id}`、`cost_ledger`、`economic_nav`、`preview_only=true`、`persisted=false`。任一结果阻断则顶层 `status=blocked`，否则为 `preview`。诊断值、暂定净值及已确认结果沿用各自原状态，不以范围核验替代质量判断。未接入默认日期、基准行情或修改操作。
 
 ### 证券分组任务
 

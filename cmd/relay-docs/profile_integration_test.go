@@ -537,6 +537,18 @@ accounts:
 	if countReplies() != 5 || checkpoint(liveDB, liveKey) != "4-0" {
 		t.Fatal("changed anchor rewrote history")
 	}
+	// Only archived ledger inputs are needed for these reads. No running
+	// worker or live Redis calls; the committed PG checkpoint is still intact.
+	t.Run("broker close from archived pages", func(t *testing.T) {
+		verifyProfileBrokerClose(t, profileRequest(t, handler), liveDB, paperDB)
+		verifyProfileClose(t, live, liveDB, paperDB)
+	})
+	t.Run("pre-open from archived pages", func(t *testing.T) {
+		verifyProfileOpen(t, live, liveDB, paperDB)
+	})
+	t.Run("scoped performance preview", func(t *testing.T) {
+		verifyProfilePreview(t, live, liveDB, performanceScope)
+	})
 	if _, err := liveDB.ExecContext(ctx, `UPDATE stream_checkpoints
 		SET metadata=metadata||jsonb_build_object('profile_body_sha256',repeat('0',64)) WHERE stream_key=$1`, liveKey); err != nil {
 		t.Fatal(err)
@@ -546,17 +558,11 @@ accounts:
 		t.Fatal(err)
 	}
 	call("GET", performancePath+"economic-nav?trade_date=20261210", "", "", 503)
+	limited, cancel = context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
 	if err := worker.RunWithOptions(limited, live, logger, worker.RunOptions{}); !errors.Is(err, ledger.ErrLedgerCaptureBinding) || checkpoint(liveDB, liveKey) != "" {
 		t.Fatalf("missing checkpoint with archived receipts treated as first boot: %v", err)
 	}
-	// Only use archived fixtures after all stream continuity checks have finished.
-	t.Run("broker close from archived pages", func(t *testing.T) {
-		verifyProfileBrokerClose(t, profileRequest(t, handler), liveDB, paperDB)
-		verifyProfileClose(t, live, liveDB, paperDB)
-	})
-	t.Run("pre-open from archived pages", func(t *testing.T) {
-		verifyProfileOpen(t, live, liveDB, paperDB)
-	})
 }
 
 func profileSSE(t *testing.T, server *httptest.Server, account, cursor string) func(string, string, string) string {

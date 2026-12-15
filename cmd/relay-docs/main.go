@@ -520,19 +520,10 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 	if err != nil {
 		logger.Warn("relay_api_market_client_unavailable", "error", err)
 	}
-	perf, err := relayperformance.New(relayperformance.Options{
-		Store:               repo,
-		Calendar:            marketClient,
-		Market:              marketClient,
-		FormulaVersion:      cfg.Performance.FormulaVersion,
-		ETFT0FrictionRate:   cfg.Performance.ETFT0FrictionRate,
-		AutoToleranceCNY:    cfg.Performance.AutoToleranceCNY,
-		AutoToleranceBP:     cfg.Performance.AutoToleranceBP,
-		WarningToleranceCNY: cfg.Performance.WarningToleranceCNY,
-		WarningToleranceBP:  cfg.Performance.WarningToleranceBP,
-
-		HistoricalPartialDayOrderExpiry: cfg.Service.Environment == relayconfig.EnvironmentProduction,
-	})
+	perfOptions := relayperformance.ConfiguredOptions(cfg.Performance)
+	perfOptions.Store, perfOptions.Calendar, perfOptions.Market = repo, marketClient, marketClient
+	perfOptions.HistoricalPartialDayOrderExpiry = cfg.Service.Environment == relayconfig.EnvironmentProduction
+	perf, err := relayperformance.New(perfOptions)
 	if err != nil {
 		cleanup()
 		return api.Dependencies{}, nil, func() {}, err

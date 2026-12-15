@@ -1484,6 +1484,46 @@ class RelayClientTest(unittest.TestCase):
         self.assertEqual(review["status"], "passed")
         self.assertEqual(RelayHandler.requests[-1][1], "/v1/reconciliations/review-report")
 
+    def test_grouped_preview_pins_scope_batch_inputs_and_outputs(self):
+        day, pin, baseline = "2026-10-12", "c" * 64, "pb-" + "d" * 64
+        args = dict(account_id="a", account_ids=["b", "a"], trade_date="20261012",
+                    baseline_id=baseline, expected_scope_sha256=pin)
+        scope = dict(environment="production", asset_class="securities", account_id="a",
+                     broker_id="huaxin", gateway_id="shared", scope_sha256=pin)
+        inputs = dict(open_run_id="open", capture_run_id="capture", close_run_id="close",
+                      baseline_id=baseline, opening_valuation_date="2026-10-09")
+        row = dict(account_id="a", trade_date=day)
+        cost = dict(row, persisted=False, status="calculated", positions=[row])
+        nav = dict(row, persisted=False, status="provisional", nav=dict(row, status="provisional"))
+        good = dict(scope=scope, trade_date=day, account_ids=["a", "b"], inputs=inputs,
+                    persisted=False, preview_only=True, status="preview", cost_ledger=cost, economic_nav=nav)
+        preview = self.client.preview_securities_performance
+        with patch.object(self.client, "_request", return_value=good) as call:
+            self.assertEqual(preview(**args), good)
+            call.assert_called_once_with("GET", "/v1/accounts/a/performance/preview", query={
+                "account_ids": "a,b", "trade_date": day, "baseline_id": baseline, "expected_scope_sha256": pin,
+            })
+        blocked = dict(good, status="blocked", cost_ledger=dict(cost, status="blocked", positions=None))
+        with patch.object(self.client, "_request", return_value=blocked):
+            self.assertEqual(preview(**args), blocked)
+        for patch_data in (
+            dict(scope=None), dict(scope=dict(scope, scope_sha256="f" * 64)), dict(account_ids=["a"]),
+            dict(inputs=dict(inputs, baseline_id="pb-" + "a" * 64)), dict(inputs=dict(inputs, open_run_id="")),
+            dict(inputs=dict(inputs, opening_valuation_date=day)), dict(preview_only=False), dict(persisted=True),
+            dict(cost_ledger=dict(cost, positions=[dict(row, account_id="b")])),
+            dict(cost_ledger=dict(cost, status="blocked")), dict(economic_nav=dict(nav, persisted=True)),
+            dict(economic_nav=dict(nav, nav=dict(nav["nav"], trade_date="2026-10-09"))),
+        ):
+            with patch.object(self.client, "_request", return_value=dict(good, **patch_data)) as call:
+                with self.assertRaises(RelayError):
+                    preview(**args)
+                self.assertEqual(call.call_count, 1)
+        for invalid in (dict(expected_scope_sha256=None), dict(account_ids=["b"]), dict(account_ids=["a", "a"]),
+                        dict(trade_date=""), dict(baseline_id="")):
+            with patch.object(self.client, "_request") as call, self.assertRaises(ValueError):
+                preview(**dict(args, **invalid))
+            call.assert_not_called()
+
     def test_grouped_performance_reads_verify_account_ledger_dates_and_counts(self):
         scope = {"environment": "production", "asset_class": "securities", "account_id": "a",
                  "broker_id": "huaxin", "gateway_id": "shared", "scope_sha256": "c" * 64}

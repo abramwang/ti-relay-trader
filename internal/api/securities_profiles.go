@@ -93,7 +93,7 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	for _, path := range []string{"asset", "positions", "positions/history", "positions/baseline", "fees", "readiness", "performance/lifecycle"} {
 		bind("GET /v1/accounts/{account}/"+path, (*Server).handleAccountPath)
 	}
-	for _, kind := range []string{"scope", "daily", "series", "economic-nav", "nav-reconciliations"} {
+	for _, kind := range []string{"scope", "daily", "series", "economic-nav", "nav-reconciliations", "preview"} {
 		bind("GET /v1/accounts/{account}/performance/"+kind, func(s *Server, w http.ResponseWriter, r *http.Request) {
 			s.handleProfilePerformance(w, r, r.PathValue("account"), kind)
 		})
