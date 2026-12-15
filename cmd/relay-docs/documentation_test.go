@@ -31,7 +31,7 @@ func TestHandoffDocumentsRemainAccessible(t *testing.T) {
 		{"roadmap-history-20261209", "docs/ROADMAP_HISTORY_20261209.md", "不作为部署、迁移或交易授权"},
 	} {
 		t.Run(test.slug, func(t *testing.T) {
-			doc, ok := findDoc(test.slug)
+			doc, ok := server.findDoc(test.slug)
 			if !ok || doc.Path != test.path {
 				t.Fatalf("unexpected document registration: %+v, found=%v", doc, ok)
 			}
@@ -104,12 +104,12 @@ func TestPortalOnlyServesRegisteredResources(t *testing.T) {
 	manifest := fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(archive)), name)
 	write("public/sdk/"+name, archive)
 	write("public/sdk/"+name+".sha256", "private fixture")
-	server.publicFiles = loadPublicFiles(root, manifest)
+	server.publicFiles = server.loadPublicFiles(manifest)
 	check("GET", "/sdk/"+name, 200, archive)
 	check("GET", "/sdk/"+name+".sha256", 200, manifest)
 	check("HEAD", "/sdk/"+name, 200, "")
 	write("public/sdk/"+name, "different archive")
-	server.publicFiles = loadPublicFiles(root, manifest)
+	server.publicFiles = server.loadPublicFiles(manifest)
 	check("GET", "/sdk/"+name, 404, "")
 	check("GET", "/sdk/"+name+".sha256", 404, "")
 }
@@ -122,7 +122,7 @@ func TestPublicFilesRejectLinkedDirectories(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "docs")); err != nil {
 		t.Fatal(err)
 	}
-	if len(loadPublicFiles(root, "")) != 0 {
+	if len((&portalServer{root: root}).loadPublicFiles("")) != 0 {
 		t.Fatal("linked directory included in public files")
 	}
 }

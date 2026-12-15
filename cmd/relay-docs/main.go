@@ -1305,7 +1305,7 @@ func (s *portalServer) handleDocsIndex(w http.ResponseWriter, r *http.Request) {
 
 	var b strings.Builder
 	b.WriteString(`<section class="panel"><h1>文档</h1><div class="doc-list">`)
-	for _, doc := range docs {
+	for _, doc := range s.documents() {
 		if _, ok := s.publicFiles["/raw/"+doc.Path]; !ok {
 			continue
 		}
@@ -1322,7 +1322,7 @@ func (s *portalServer) handleDocsIndex(w http.ResponseWriter, r *http.Request) {
 		Title:   "文档",
 		Active:  "docs",
 		Content: template.HTML(b.String()),
-		Docs:    docs,
+		Docs:    s.documents(),
 	})
 }
 
@@ -1331,7 +1331,7 @@ func (s *portalServer) handleDoc(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/tests" {
 		slug = "tests"
 	}
-	doc, ok := findDoc(slug)
+	doc, ok := s.findDoc(slug)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -1356,7 +1356,7 @@ func (s *portalServer) handleDoc(w http.ResponseWriter, r *http.Request) {
 		Active:  active,
 		Summary: doc.Path,
 		Content: template.HTML(content.String()),
-		Docs:    docs,
+		Docs:    s.documents(),
 		Doc:     &doc,
 	})
 }
@@ -1370,8 +1370,8 @@ func (s *portalServer) render(w http.ResponseWriter, data pageData) {
 	}
 }
 
-func findDoc(slug string) (docPage, bool) {
-	for _, doc := range docs {
+func (s *portalServer) findDoc(slug string) (docPage, bool) {
+	for _, doc := range s.documents() {
 		if doc.Slug == slug {
 			return doc, true
 		}

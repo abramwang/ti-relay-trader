@@ -175,7 +175,7 @@ relayctl account-handoff-check -config /private/account-routes.yaml \
 
 **1. 文档发布范围。** [公开文件](../cmd/relay-docs/public_files.go)仅在启动时从受控根目录读取登记文档和已固定摘要的 SDK。页面、原文和下载使用同一只读副本；静态资源按编译期清单内嵌。不浏览项目或测试目录，`/tests` 仅显示已登记的测试说明。文件和父目录链接、单文件超过 8 MiB、摘要不符或资源缺失均不提供，未登记路径不落到磁盘读取。更新内容后须重新发布。
 
-- 隔离 HTTP 测试通过；仍需逐项审阅登记文档是否适合目标受众、核验外层代理和实际发布。清单不是用户鉴权，未据此判定旧站发生泄露。
+- 生产门户仅使用程序内嵌的使用指南、交易接口、Python SDK 和只读检查四份公开版；对应 Raw URL 提供同一公开版，不回退到同名仓库文件。仓库交接与审计文档仅供内部查阅，不纳入生产目录。清单不代替用户鉴权，仍需核验代理实际发布范围。
 
 **2. 运行时不应自行决定发布版本。** [盘后 Shell](../scripts/run-post-close-pipeline.sh) 与 [Python 权威任务](../src/relay/jobs/performance_canonical.py) 共用[单日发布程序校验](../src/relay/jobs/relayctl_release.py)。定时任务不编译或替换程序，执行前验证发布路径和 SHA256，通过 Linux 的已打开文件描述符启动同一份程序。要求发布目录不可被任务改写，禁止原地编辑运行文件。
 
