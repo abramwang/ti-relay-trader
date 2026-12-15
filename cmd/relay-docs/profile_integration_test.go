@@ -538,6 +538,7 @@ accounts:
 	// Only use archived fixtures after all stream continuity checks have finished.
 	t.Run("broker close from archived pages", func(t *testing.T) {
 		verifyProfileBrokerClose(t, profileRequest(t, handler), liveDB, paperDB)
+		verifyProfileClose(t, live, liveDB, paperDB)
 	})
 }
 

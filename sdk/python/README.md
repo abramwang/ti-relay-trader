@@ -183,6 +183,20 @@ Do not register this ID with `record_job_run` first. A failed run can include co
 inspect `run["report"]["snapshot_account_ids"]` and `broker_close_snapshot.result.accounts`.
 This is not an official close valuation. After an ambiguous response, reconcile by ID and date.
 
+For a separate grouped valuation write, use the exact capture selection and a new run ID:
+
+```python
+run = client.publish_securities_close(
+    account_ids=ids, trade_date=day, run_id=close_id, capture_run_id=capture_id,
+)
+```
+
+The server checks the archived capture and unadjusted daily closes. Inspect
+`run["report"]["settlement_snapshot"]["result"]["accounts"]` for individual results.
+Read a published account with `client.get_position_baseline(account_id, trade_date=day, account_ids=ids)`.
+Every page must echo the original group. This is a historical baseline, not a trading permission
+or performance publication. Omit the group only on the legacy single-environment API.
+
 ## Recoverable Event Stream
 
 On the opt-in grouped securities API, specify one logical account per stream

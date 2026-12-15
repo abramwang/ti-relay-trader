@@ -36,7 +36,7 @@ func verifyProfileBrokerClose(t *testing.T, call profileCall, live, paper *sql.D
 				t.Helper()
 				sequence++
 				key := fmt.Sprintf("fixture-%d", sequence)
-				at := start.Add(time.Duration(sequence) * time.Second)
+				at := start.Add(time.Duration(sequence)*time.Second + 789*time.Nanosecond)
 				status := "completed"
 				if !last {
 					status = "partial"

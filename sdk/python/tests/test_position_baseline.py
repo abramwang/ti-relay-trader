@@ -38,6 +38,27 @@ class BaselineOpener:
 
 
 class PositionBaselineTests(unittest.TestCase):
+    def test_grouped_baseline_requires_the_same_selection_on_every_page(self):
+        def echo(data, _):
+            data["query"]["account_ids"] = ["a", "b"]
+        opener = BaselineOpener(mutate=echo)
+        client = RelayClient(account_id="a", opener=opener)
+        snapshot = client.get_position_baseline(trade_date="20261009", account_ids=iter(["b","a"]), page_size=2)
+        self.assertEqual(len(snapshot.pages), 2)
+        for req in opener.requests:
+            self.assertEqual(parse_qs(urlsplit(req.full_url).query)["account_ids"], ["a,b"])
+        for selection in ([], ["b"], ["a", "a"], "a,b"):
+            with self.assertRaises(ValueError):
+                client.get_position_baseline(trade_date="20261009", account_ids=selection)
+        self.assertEqual(len(opener.requests), 2)
+        def drift(data, page):
+            if page == 1:
+                echo(data, page)
+        client = RelayClient(account_id="a", opener=BaselineOpener(mutate=drift))
+        with self.assertRaises(RelayPaginationError) as caught:
+            client.get_position_baseline(trade_date="20261009", account_ids=["a","b"], page_size=2)
+        self.assertEqual(caught.exception.code, "POSITION_BASELINE_SCOPE_MISMATCH")
+
     def test_changed_http_receipt_is_preserved_and_not_auto_retried(self):
         class ChangedOpener:
             calls = 0

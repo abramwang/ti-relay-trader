@@ -1401,6 +1401,39 @@ class RelayClientTest(unittest.TestCase):
                     self.client.publish_broker_close(invalid, run_id="capture", account_ids=["a", "b"])
             call.assert_not_called()
 
+    def test_grouped_valuation_checks_source_and_totals(self):
+        job = "post_close_settlement"
+        scope = {"job_name": job, "environment": "production", "asset_class": "securities",
+                 "performance_only": False, "account_ids": ["a"]}
+        row = {"account_id": "a", "asset_snapshot_written": True, "positions_count": 3,
+               "position_snapshots_written": 3}
+        result = {"run_id": "close", "snapshot_type": "close", "input_snapshot_type": "broker_close",
+                  "source": job, "snapshot_only": False, "dry_run": False, "trade_date": "2026-12-15",
+                  "status": "completed", "accounts": [row], "asset_snapshots": 1, "position_snapshots": 3,
+                  "account_error_count": 0}
+        report = {"selected_account_ids": ["a"], "ok": True, "snapshot_account_ids": ["a"],
+                  "capture_run_id": "capture", "settlement_snapshot": {"ok": True, "result": result}}
+        run = {"job_name": job, "run_id": "close", "report": report, "status": "succeeded"}
+        args = dict(account_ids=["a"], trade_date="20261215", run_id="close", capture_run_id="capture")
+        with patch.object(self.client, "_request", return_value={"scope": scope, "run": run}) as call:
+            self.assertEqual(self.client.publish_securities_close(**args), run)
+            call.assert_called_once_with("POST", "/v1/jobs/post_close_settlement/snapshots",
+                                         query={"account_ids": "a"},
+                                         json_body={"run_id": "close", "capture_run_id": "capture", "trade_date": "2026-12-15"})
+        for bad in (dict(report, capture_run_id="other"), dict(report, ok=False), *(
+                dict(report, settlement_snapshot={"ok": True, "result": dict(result, **change)})
+                for change in ({"input_snapshot_type": "open"}, {"position_snapshots": 2}, {"snapshot_only": True})
+        )):
+            response = {"scope": scope, "run": dict(run, report=bad)}
+            with patch.object(self.client, "_request", return_value=response) as call, self.assertRaises(RelayError):
+                self.client.publish_securities_close(**args)
+            self.assertEqual(call.call_count, 1)
+        with patch.object(self.client, "_request") as call:
+            for key in ("close", "", " capture"):
+                with self.assertRaises(ValueError):
+                    self.client.publish_securities_close(**dict(args, capture_run_id=key))
+            call.assert_not_called()
+
     def test_daily_job_review_helpers(self):
         runs = self.client.list_job_runs(
             job_names=["pre_open_init", "post_close_settlement"],

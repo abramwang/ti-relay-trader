@@ -90,7 +90,7 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	}
 	// Expose only operations with explicit account identity. In particular,
 	// no implicit job, aggregate, performance or futures fallback.
-	for _, path := range []string{"asset", "positions", "positions/history", "fees", "readiness", "performance/lifecycle"} {
+	for _, path := range []string{"asset", "positions", "positions/history", "positions/baseline", "fees", "readiness", "performance/lifecycle"} {
 		bind("GET /v1/accounts/{account}/"+path, (*Server).handleAccountPath)
 	}
 	for _, path := range []string{"asset", "positions", "orders", "fills", "fees"} {

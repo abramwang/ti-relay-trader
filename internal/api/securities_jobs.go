@@ -22,11 +22,12 @@ import (
 // A job owns one exact set of logical accounts in one production ledger.
 // Reordering the selection must not change its history; a subset must.
 type securitiesJob struct {
-	server      *Server
-	name        string
-	ids         []string
-	performance bool
-	digest      string
+	server        *Server
+	name          string
+	ids           []string
+	performance   bool
+	digest        string
+	captureDigest string
 }
 
 func resolveSecuritiesJob(accounts map[string]*Server, name, selected string) (securitiesJob, bool) {
@@ -53,10 +54,30 @@ func resolveSecuritiesJob(accounts map[string]*Server, name, selected string) (s
 		bindings = append(bindings, [4]string{id, a.BrokerID, a.GatewayID, a.NativeAccountID})
 	}
 	cfg := job.server.cfg
-	raw, _ := json.Marshal([]any{"securities.job.v1", cfg.AccountProfile(), cfg.Database.ExpectedName, cfg.Redis.ProfileSourceID, name, bindings})
-	digest := sha256.Sum256(raw)
-	job.digest = hex.EncodeToString(digest[:])
+	digestFor := func(operation string) string {
+		raw, _ := json.Marshal([]any{"securities.job.v1", cfg.AccountProfile(), cfg.Database.ExpectedName, cfg.Redis.ProfileSourceID, operation, bindings})
+		digest := sha256.Sum256(raw)
+		return hex.EncodeToString(digest[:])
+	}
+	job.digest = digestFor(name)
+	if name == "post_close_settlement" {
+		job.captureDigest = digestFor("post_close_capture")
+	}
 	return job, true
+}
+
+func (job securitiesJob) route(id string) ledger.BrokerCloseRoute {
+	a, _ := job.server.cfg.AccountRoute(id)
+	return ledger.BrokerCloseRoute{AccountID: id, NativeAccountID: a.NativeAccountID,
+		BrokerID: a.BrokerID, GatewayID: a.GatewayID, ReplyStream: a.StreamPrefix + ":reply"}
+}
+
+func (job securitiesJob) routes() []ledger.BrokerCloseRoute {
+	routes := make([]ledger.BrokerCloseRoute, len(job.ids))
+	for i, id := range job.ids {
+		routes[i] = job.route(id)
+	}
+	return routes
 }
 
 func bindSecuritiesJobs(mux *http.ServeMux, accounts map[string]*Server) {
@@ -88,6 +109,10 @@ func bindSecuritiesJobs(mux *http.ServeMux, accounts map[string]*Server) {
 				return
 			}
 			if r.Method == http.MethodPost {
+				if job.name == "post_close_settlement" && strings.HasSuffix(r.URL.Path, "/snapshots") {
+					job.publishClose(w, r)
+					return
+				}
 				job.record(w, r)
 				return
 			}
@@ -168,7 +193,8 @@ func (job securitiesJob) record(w http.ResponseWriter, r *http.Request) {
 	run, err := jobRunFromRequest(req)
 	publish := strings.HasSuffix(r.URL.Path, "/snapshots")
 	_, supplied := run.Report["broker_close_snapshot"]
-	if err != nil || run.JobName != job.name || !job.matchesReport(run) || supplied ||
+	_, valued := run.Report["settlement_snapshot"]
+	if err != nil || run.JobName != job.name || !job.matchesReport(run) || supplied || valued ||
 		(publish && (job.name != "post_close_capture" || !job.matchesSelection(run.Report["accounts"], true))) {
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "report does not match job scope", nil)
 		return
@@ -181,13 +207,7 @@ func (job securitiesJob) record(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "broker close publisher unavailable", nil)
 			return
 		}
-		routes := make([]ledger.BrokerCloseRoute, 0, len(job.ids))
-		for _, id := range job.ids {
-			a, _ := job.server.cfg.AccountRoute(id)
-			routes = append(routes, ledger.BrokerCloseRoute{AccountID: id, NativeAccountID: a.NativeAccountID,
-				BrokerID: a.BrokerID, GatewayID: a.GatewayID, ReplyStream: a.StreamPrefix + ":reply"})
-		}
-		saved, err = store.PublishBrokerClose(r.Context(), run, routes)
+		saved, err = store.PublishBrokerClose(r.Context(), run, job.routes())
 	} else {
 		saved, err = job.server.jobs.UpsertJobRun(r.Context(), run)
 	}
@@ -201,7 +221,9 @@ func (job securitiesJob) record(w http.ResponseWriter, r *http.Request) {
 func writeJobLedgerError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, ledger.ErrBrokerCloseConflict):
-		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeConflict, "broker close snapshot or run already exists", nil)
+		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeConflict, "closing snapshot or run already exists", nil)
+	case errors.Is(err, ledger.ErrClosePriceUnavailable):
+		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "verified historical closing prices unavailable; no snapshots written", nil)
 	case errors.Is(err, ledger.ErrJobRunScopeConflict):
 		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeConflict, "job run identity conflict", nil)
 	case errors.Is(err, ledger.ErrInvalidLedgerInput):

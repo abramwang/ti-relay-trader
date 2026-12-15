@@ -474,6 +474,7 @@ class RelayClient:
         cursor: str | None = None,
         limit: int = 500,
         expected_environment: str | None = None,
+        account_ids: Iterable[str] | None = None,
         require_complete: bool = True,
     ) -> PositionBaselinePage:
         """GET one generation-bound historical close page, retaining all evidence."""
@@ -484,16 +485,24 @@ class RelayClient:
             raise ValueError("limit must be 1..500")
         if expected_environment not in (None, "production", "test"):
             raise ValueError("expected_environment must be production or test")
+        query = {"trade_date": day, "snapshot_type": "close", "baseline_id": baseline_id, "cursor": cursor, "limit": limit}
+        ids = None
+        if account_ids is not None:
+            ids = self._job_account_ids(account_ids)
+            if account_id not in ids or expected_environment == "test":
+                raise ValueError("baseline requires the original production account group")
+            expected_environment = "production"
+            query["account_ids"] = ",".join(ids)
         envelope = self._request_envelope(
             "GET", f"/v1/accounts/{parse.quote(account_id)}/positions/baseline",
-            query={"trade_date": day, "snapshot_type": "close", "baseline_id": baseline_id, "cursor": cursor, "limit": limit},
+            query=query,
         )
         page = PositionBaselinePage.from_envelope(envelope)
         b = page.baseline
         if b.account_id != account_id or b.trade_date != day or b.snapshot_type != "close" or not b.broker_id or not b.gateway_id:
             raise invalid_baseline("returned baseline scope does not match the request", envelope, "POSITION_BASELINE_SCOPE_MISMATCH")
-        if expected_environment is not None and b.environment != expected_environment:
-            raise invalid_baseline("returned baseline environment does not match", envelope, "POSITION_BASELINE_SCOPE_MISMATCH")
+        if page.query.get("account_ids") != ids or (expected_environment is not None and b.environment != expected_environment):
+            raise invalid_baseline("returned baseline environment or group does not match", envelope, "POSITION_BASELINE_SCOPE_MISMATCH")
         expected_query = {"account_id": account_id, "broker_id": b.broker_id, "gateway_id": b.gateway_id, "trade_date": day, "snapshot_type": "close", "limit": limit, "cursor": cursor or "", "baseline_id": baseline_id or ""}
         if any(page.query.get(key) != value for key, value in expected_query.items()) or page.query.get("environment") != b.environment or page.count > limit:
             raise invalid_baseline("baseline query echo/count does not match", envelope)
@@ -513,6 +522,7 @@ class RelayClient:
         max_pages: int = 1000,
         max_rows: int = 100000,
         expected_environment: str | None = None,
+        account_ids: Iterable[str] | None = None,
     ) -> PositionBaselineSnapshot:
         """Read and verify a complete close baseline; never refresh or fall back."""
 
@@ -521,10 +531,14 @@ class RelayClient:
         if isinstance(max_rows, bool) or not isinstance(max_rows, int) or not 1 <= max_rows <= 100000:
             raise ValueError("max_rows must be 1..100000")
         rows, pages, seen_cursors = [], [], set()
+        ids = self._job_account_ids(account_ids) if account_ids is not None else None
         cursor = None
         metadata = None
         for _ in range(max_pages):
-            page = self.get_position_baseline_page(account_id, trade_date=trade_date, baseline_id=baseline_id, cursor=cursor, limit=page_size, expected_environment=expected_environment)
+            page = self.get_position_baseline_page(
+                account_id, trade_date=trade_date, baseline_id=baseline_id, cursor=cursor, limit=page_size,
+                expected_environment=expected_environment, account_ids=ids,
+            )
             b = page.baseline
             if metadata is None:
                 metadata = b
@@ -1066,6 +1080,16 @@ class RelayClient:
 
         return self._scoped_job_request(job_name, account_ids, "status")
 
+    @staticmethod
+    def _job_account_ids(account_ids: Iterable[str]) -> list[str]:
+        if isinstance(account_ids, str):
+            raise ValueError("a list of logical accounts is required")
+        ids = list(account_ids)
+        if (not ids or any(not isinstance(i, str) or not i or i.strip() != i or "," in i for i in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError("distinct logical account IDs required")
+        return sorted(ids)
+
     def _scoped_job_request(
         self,
         job: str,
@@ -1076,19 +1100,15 @@ class RelayClient:
         trade_date: str | None = None,
         limit: int | None = None,
     ) -> Mapping[str, Any]:
-        if job not in _DAILY_JOBS or isinstance(account_ids, str):
+        if job not in _DAILY_JOBS:
             raise ValueError("one daily job name and a list of logical accounts required")
-        ids = list(account_ids)
-        if (not ids or any(not isinstance(i, str) or not i or i.strip() != i or "," in i for i in ids)
-                or len(set(ids)) != len(ids)):
-            raise ValueError("distinct logical account IDs required")
-        ids.sort()
+        ids = self._job_account_ids(account_ids)
         query: dict[str, Any] = {"account_ids": ",".join(ids)}
         if trade_date is not None:
             query["trade_date"] = trade_date
         if limit is not None:
             query["limit"] = limit
-        if payload is not None:
+        if payload is not None and not (job == "post_close_settlement" and resource == "snapshots"):
             report = payload["report"]
             if (report.get("job") != job or not isinstance(report.get("selected_account_ids"), list)
                     or not all(isinstance(i, str) for i in report["selected_account_ids"])
@@ -1128,22 +1148,47 @@ class RelayClient:
         if (not isinstance(run_id, str) or not run_id or run_id.strip() != run_id
                 or report.get("run_id", run_id) != run_id or report.get("dry_run") is not False
                 or report.get("skip_refresh") is not False or report.get("skipped")
-                or any(key in report for key in ("broker_close_snapshot", "broker_close_snapshot_run_id",
+                or any(key in report for key in ("broker_close_snapshot", "broker_close_snapshot_run_id", "settlement_snapshot",
                                                  "snapshot_account_ids", "relay_job_scope"))):
             raise ValueError("a new run ID and an unpublished, refreshed capture report are required")
         payload = {"run_id": run_id, "job_name": job, "report": dict(report), "started_at": report.get("started_at")}
-        data = self._scoped_job_request(job, account_ids, "snapshots", payload=payload)
-        run = data["run"]
-        mismatch = RelayError("inconsistent broker close receipt; reconcile by run ID", code="ACCOUNT_SCOPE_MISMATCH")
-        saved = run["report"]
-        wrapper = saved.get("broker_close_snapshot")
-        result = wrapper.get("result") if isinstance(wrapper, Mapping) else None
         day = report.get("trading_day")
         target = day.get("target_trade_date") if isinstance(day, Mapping) else None
+        if not isinstance(target, str):
+            raise ValueError("capture trade date required")
+        data = self._scoped_job_request(job, account_ids, "snapshots", payload=payload)
+        return self._close_receipt(data, run_id, target)
+
+    def publish_securities_close(
+        self, *, account_ids: Iterable[str], trade_date: str, run_id: str, capture_run_id: str,
+    ) -> Mapping[str, Any]:
+        """Value a scoped broker capture using server-verified daily closes. Never retries."""
+        if run_id == capture_run_id or any(
+            not isinstance(key, str) or not key or key.strip() != key for key in (run_id, capture_run_id)
+        ):
+            raise ValueError("distinct run and capture IDs required")
+        target = canonical_date(trade_date)
+        payload = {"trade_date": target, "run_id": run_id, "capture_run_id": capture_run_id}
+        data = self._scoped_job_request("post_close_settlement", account_ids, "snapshots", payload=payload)
+        return self._close_receipt(data, run_id, target, capture_run_id)
+
+    @staticmethod
+    def _close_receipt(
+        data: Mapping[str, Any], run_id: str, target: str, capture_run_id: str | None = None,
+    ) -> Mapping[str, Any]:
+        valued = capture_run_id is not None
+        run = data["run"]
+        mismatch = RelayError("inconsistent snapshot receipt; reconcile by run ID", code="ACCOUNT_SCOPE_MISMATCH")
+        saved = run["report"]
+        wrapper = saved.get("settlement_snapshot" if valued else "broker_close_snapshot")
+        result = wrapper.get("result") if isinstance(wrapper, Mapping) else None
         if (run.get("run_id") != run_id or not isinstance(result, Mapping) or result.get("run_id") != run_id
-                or result.get("snapshot_type") != "broker_close" or not isinstance(target, str)
+                or result.get("snapshot_type") != ("close" if valued else "broker_close")
                 or str(result.get("trade_date")).replace("-", "") != target.replace("-", "")
-                or result.get("snapshot_only") is not True or result.get("dry_run") is not False):
+                or result.get("snapshot_only") is not (not valued) or result.get("dry_run") is not False):
+            raise mismatch
+        if valued and (saved.get("capture_run_id") != capture_run_id or result.get("input_snapshot_type") != "broker_close"
+                       or result.get("source") != "post_close_settlement"):
             raise mismatch
         rows = result.get("accounts")
         ids = data["scope"]["account_ids"]
@@ -1152,15 +1197,21 @@ class RelayClient:
                        for row, account in zip(rows, ids))):
             raise mismatch
         written = []
+        positions = 0
         for row in rows:
             if row.get("asset_snapshot_written") is True:
                 n = row.get("positions_count")
-                if type(n) is not int or n < 0 or row.get("position_snapshots_written") != n or row.get("errors"):
+                if (type(n) is not int or n < 0 or type(row.get("position_snapshots_written")) is not int
+                        or row.get("position_snapshots_written") != n or row.get("errors")):
                     raise mismatch
+                positions += n
                 written.append(row["account_id"])
             elif row.get("asset_snapshot_written") is not False or not row.get("errors"):
                 raise mismatch
         complete = written == ids
+        if valued and (not written or result.get("position_snapshots") != positions or saved.get("ok") is not complete
+                       or run.get("status") != ("succeeded" if complete else "failed")):
+            raise mismatch
         if (saved.get("snapshot_account_ids") != written or result.get("asset_snapshots") != len(written)
                 or result.get("account_error_count") != len(ids) - len(written)
                 or wrapper.get("ok") is not complete or result.get("status") != ("completed" if complete else "failed")

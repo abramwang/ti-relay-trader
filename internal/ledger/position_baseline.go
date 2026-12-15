@@ -25,6 +25,13 @@ var ErrPositionBaselineTooLarge = errors.New("position baseline exceeds the expl
 type PositionBaselineQuery struct {
 	Environment, AccountID, BrokerID, GatewayID, TradeDate, SnapshotType, BaselineID, Cursor string
 	Limit                                                                                    int
+	Group                                                                                    *PositionBaselineGroup
+}
+
+// Both digests are resolved from the same catalog selection, never the client.
+type PositionBaselineGroup struct {
+	CaptureScope, CloseScope string
+	Route                    BrokerCloseRoute
 }
 
 type PositionBaselineRow struct {
@@ -83,6 +90,8 @@ type baselineSnapshotRow struct {
 	Quantity, SellableQty int64
 	CapturedAt            time.Time
 	Raw                   struct {
+		JobScope          string `json:"relay_job_scope"`
+		CaptureRunID      string `json:"capture_run_id"`
 		RunID             string `json:"run_id"`
 		InputSnapshotType string `json:"input_snapshot_type"`
 	}
@@ -93,6 +102,9 @@ type baselineSnapshot struct {
 	CapturedAt time.Time
 	Raw        struct {
 		JobScope          string         `json:"relay_job_scope"`
+		CaptureRunID      string         `json:"capture_run_id"`
+		AssetQueryID      string         `json:"asset_query_message_id"`
+		PositionQueryID   string         `json:"position_query_message_id"`
 		RunID             string         `json:"run_id"`
 		InputSnapshotType string         `json:"input_snapshot_type"`
 		Source            string         `json:"source"`
@@ -127,6 +139,17 @@ type baselineSnapshotResult struct {
 	} `json:"accounts"`
 }
 
+func (r baselineSnapshotResult) validScopedPublication(day, kind string) bool {
+	if r.TradeDate != day || r.SnapshotType != kind || r.DryRun == nil || *r.DryRun || r.SnapshotOnly == nil ||
+		(r.Status != "completed" && r.Status != "failed") {
+		return false
+	}
+	if kind == "broker_close" {
+		return *r.SnapshotOnly && r.Source == "post_close_capture" && r.InputSnapshotType == ""
+	}
+	return kind == "close" && !*r.SnapshotOnly && r.Source == "post_close_settlement" && r.InputSnapshotType == "broker_close"
+}
+
 type baselineQueryTerminal struct {
 	AccountID     string `json:"account_id"`
 	Action        string `json:"action"`
@@ -139,6 +162,7 @@ type baselineQueryTerminal struct {
 }
 
 type baselineJobReport struct {
+	CaptureRunID        string                  `json:"capture_run_id"`
 	RecoveryPublication *baselineSnapshotResult `json:"-"`
 	Settlement          struct {
 		OK     bool                   `json:"ok"`
@@ -204,6 +228,10 @@ func (repo *Repository) GetPositionBaseline(ctx context.Context, query PositionB
 	if query.AccountID == "" || query.BrokerID == "" || query.GatewayID == "" || (query.Environment != "production" && query.Environment != "test") {
 		return PositionBaselinePage{}, fmt.Errorf("%w: explicit baseline scope required", ErrInvalidLedgerInput)
 	}
+	if g := query.Group; g != nil && (query.Environment != "production" || g.CaptureScope == "" || g.CloseScope == "" ||
+		!g.Route.valid() || g.Route.AccountID != query.AccountID || g.Route.BrokerID != query.BrokerID || g.Route.GatewayID != query.GatewayID) {
+		return PositionBaselinePage{}, ErrInvalidLedgerInput
+	}
 	date, err := normalizeTradeDate(query.TradeDate)
 	if err != nil || date == "" || query.SnapshotType != "close" || query.Limit < 1 || query.Limit > 500 {
 		return PositionBaselinePage{}, fmt.Errorf("%w: close trade_date and limit 1..500 required", ErrInvalidLedgerInput)
@@ -238,17 +266,24 @@ func (repo *Repository) readPositionBaseline(ctx context.Context, query Position
 	if err != nil {
 		return PositionBaselinePage{}, err
 	}
-	closeJob, err := loadBaselineJob(ctx, q, query.TradeDate, "settlement_snapshot", closeSnapshot.Raw.RunID)
+	var captureScope, closeScope, stream string
+	if g := query.Group; g != nil {
+		captureScope, closeScope, stream = g.CaptureScope, g.CloseScope, g.Route.ReplyStream
+		if !snapshotScopeMatches(brokerSnapshot, captureScope) || !snapshotScopeMatches(closeSnapshot, closeScope) {
+			return PositionBaselinePage{}, ErrJobRunScopeConflict
+		}
+	}
+	closeJob, err := loadBaselineJob(ctx, q, query.TradeDate, "settlement_snapshot", closeSnapshot.Raw.RunID, closeScope)
 	if err != nil {
 		return PositionBaselinePage{}, err
 	}
-	if closeJob.Settlement.Result.RunID == "" && closeSnapshot.Raw.RunID != "" {
+	if query.Group == nil && closeJob.Settlement.Result.RunID == "" && closeSnapshot.Raw.RunID != "" {
 		closeJob.RecoveryPublication, err = loadBaselineRecoveryPublication(ctx, q, query, closeSnapshot)
 		if err != nil {
 			return PositionBaselinePage{}, err
 		}
 	}
-	captureJob, err := loadBaselineJob(ctx, q, query.TradeDate, "broker_close_snapshot", brokerSnapshot.Raw.RunID)
+	captureJob, err := loadBaselineJob(ctx, q, query.TradeDate, "broker_close_snapshot", brokerSnapshot.Raw.RunID, captureScope)
 	if err != nil {
 		return PositionBaselinePage{}, err
 	}
@@ -263,13 +298,13 @@ func (repo *Repository) readPositionBaseline(ctx context.Context, query Position
 	var replies []baselineRawReply
 	var assetReplies []baselineRawReply
 	if terminal.MessageID != "" {
-		replies, err = loadBaselineReplies(ctx, q, query.AccountID, terminal.MessageID)
+		replies, err = loadRoutedBaselineReplies(ctx, q, query.AccountID, terminal.MessageID, stream)
 		if err != nil {
 			return PositionBaselinePage{}, err
 		}
 	}
 	if assetTerminal.MessageID != "" {
-		assetReplies, err = loadBaselineReplies(ctx, q, query.AccountID, assetTerminal.MessageID)
+		assetReplies, err = loadRoutedBaselineReplies(ctx, q, query.AccountID, assetTerminal.MessageID, stream)
 		if err != nil {
 			return PositionBaselinePage{}, err
 		}
@@ -323,7 +358,19 @@ func loadBaselineSnapshot(ctx context.Context, q Queryer, query PositionBaseline
 	return out, rows.Err()
 }
 
-func loadBaselineJob(ctx context.Context, q Queryer, date, key, runID string) (baselineJobReport, error) {
+func snapshotScopeMatches(snapshot baselineSnapshot, scope string) bool {
+	if snapshot.Exists && snapshot.Raw.JobScope != scope {
+		return false
+	}
+	for _, row := range snapshot.Rows {
+		if row.Raw.JobScope != scope || (scope != "" && row.Raw.CaptureRunID != snapshot.Raw.CaptureRunID) {
+			return false
+		}
+	}
+	return true
+}
+
+func loadBaselineJob(ctx context.Context, q Queryer, date, key, runID, scope string) (baselineJobReport, error) {
 	var out baselineJobReport
 	if runID == "" {
 		return out, nil
@@ -332,7 +379,13 @@ func loadBaselineJob(ctx context.Context, q Queryer, date, key, runID string) (b
 	if key == "settlement_snapshot" {
 		job = "post_close_settlement"
 	}
-	rows, err := q.QueryContext(ctx, `SELECT report_json FROM job_runs WHERE trade_date=$1::date AND finished_at IS NOT NULL AND report_json->$2->'result'->>'run_id'=$3 AND job_name=$4 AND NOT (report_json ? 'relay_job_scope') ORDER BY updated_at DESC LIMIT 1`, date, key, runID, job)
+	filter := "NOT (report_json ? 'relay_job_scope')"
+	args := []any{date, key, runID, job}
+	if scope != "" {
+		filter = "run_id=$3 AND report_json->>'relay_job_scope'=$5"
+		args = append(args, scope)
+	}
+	rows, err := q.QueryContext(ctx, `SELECT report_json FROM job_runs WHERE trade_date=$1::date AND finished_at IS NOT NULL AND report_json->$2->'result'->>'run_id'=$3 AND job_name=$4 AND `+filter+` ORDER BY updated_at DESC LIMIT 1`, args...)
 	if err != nil {
 		return out, err
 	}
@@ -347,10 +400,6 @@ func loadBaselineJob(ctx context.Context, q Queryer, date, key, runID string) (b
 		}
 	}
 	return out, rows.Err()
-}
-
-func loadBaselineReplies(ctx context.Context, q Queryer, accountID, messageID string) ([]baselineRawReply, error) {
-	return loadRoutedBaselineReplies(ctx, q, accountID, messageID, "")
 }
 
 func loadRoutedBaselineReplies(ctx context.Context, q Queryer, accountID, messageID, stream string) ([]baselineRawReply, error) {
@@ -441,7 +490,16 @@ func baselineCashObservationLinked(query PositionBaselineQuery, close, broker ba
 	if source == nil {
 		source = broker.Raw.BrokerAsset
 	}
-	if !close.Exists || !broker.Exists || close.Raw.InputSnapshotType != "broker_close" || source == nil || source.AccountID != query.AccountID || !baselineAssetFactEqual(source, close.Raw.BrokerAsset) || !baselineAssetFactEqual(source, archived) || close.Raw.Asset == nil || close.Raw.Asset.AccountID != query.AccountID || !close.Raw.Asset.UpdatedAt.Equal(source.UpdatedAt) || !close.CapturedAt.Equal(source.UpdatedAt) || !close.Raw.ReverseRepo.CashObservedAt.Equal(source.UpdatedAt) || started.IsZero() || source.UpdatedAt.After(broker.CapturedAt) {
+	if source == nil {
+		return false
+	}
+	capturedAt := source.UpdatedAt
+	if query.Group != nil {
+		// Only the SQL timestamptz column is microsecond precision. Raw
+		// observation timestamps must still match to the original precision.
+		capturedAt = capturedAt.Truncate(time.Microsecond)
+	}
+	if !close.Exists || !broker.Exists || close.Raw.InputSnapshotType != "broker_close" || source.AccountID != query.AccountID || !baselineAssetFactEqual(source, close.Raw.BrokerAsset) || !baselineAssetFactEqual(source, archived) || close.Raw.Asset == nil || close.Raw.Asset.AccountID != query.AccountID || !close.Raw.Asset.UpdatedAt.Equal(source.UpdatedAt) || !close.CapturedAt.Equal(capturedAt) || !close.Raw.ReverseRepo.CashObservedAt.Equal(source.UpdatedAt) || started.IsZero() || source.UpdatedAt.After(broker.CapturedAt) {
 		return false
 	}
 	at := source.UpdatedAt.In(timeutil.Location())
@@ -606,7 +664,7 @@ func assemblePositionBaseline(query PositionBaselineQuery, closeSnapshot, broker
 	out := PositionBaselinePage{Positions: []PositionBaselineRow{}}
 	fail := func(flag string) { meta.QualityFlags = append(meta.QualityFlags, flag) }
 	meta.BusinessAsOf = baselineTime(broker.CapturedAt)
-	if broker.Raw.JobScope != "" || closeSnapshot.Raw.JobScope != "" {
+	if query.Group == nil && (!snapshotScopeMatches(broker, "") || !snapshotScopeMatches(closeSnapshot, "")) {
 		// An unscoped publication with a matching run_id is not proof of a
 		// grouped snapshot. Grouped reads require their own scope verification.
 		fail("snapshot_job_scope_mismatch")
@@ -630,6 +688,9 @@ func assemblePositionBaseline(query PositionBaselineQuery, closeSnapshot, broker
 		}
 	}
 	checkPublished := func(result baselineSnapshotResult, snapshot baselineSnapshot, kind string) bool {
+		if query.Group != nil && !result.validScopedPublication(query.TradeDate, kind) {
+			return false
+		}
 		completedAt, timeErr := time.Parse(time.RFC3339Nano, result.CompletedAt)
 		if result.RunID == "" || result.RunID != snapshot.Raw.RunID || result.SnapshotType != kind || timeErr != nil || completedAt.Before(snapshot.CapturedAt) {
 			return false
@@ -668,7 +729,14 @@ func assemblePositionBaseline(query PositionBaselineQuery, closeSnapshot, broker
 	meta.Proof["cash_observation_time_linked"] = cashLinked
 	meta.Proof["source_generation_verified"] = closeSnapshot.Raw.InputSnapshotType == "broker_close" && (closeSnapshot.CapturedAt.Equal(broker.CapturedAt) || cashLinked)
 	if cashLinked {
-		meta.CashObservedAt = baselineTime(closeSnapshot.CapturedAt)
+		meta.CashObservedAt = baselineTime(archivedAsset.UpdatedAt)
+	}
+	if g := query.Group; g != nil {
+		meta.Proof["source_generation_verified"] = cashLinked && broker.Raw.RunID != "" &&
+			closeSnapshot.Raw.CaptureRunID == broker.Raw.RunID && closeJob.CaptureRunID == broker.Raw.RunID &&
+			broker.Raw.Source == "post_close_capture" && closeSnapshot.Raw.Source == "post_close_settlement" &&
+			broker.Raw.AssetQueryID == meta.AssetQueryMessageID && broker.Raw.PositionQueryID == meta.PositionQueryMessageID &&
+			meta.SourceBrokerAccountID == firstNonEmpty(g.Route.NativeAccountID, query.AccountID)
 	}
 	if !meta.Proof["source_generation_verified"] {
 		fail("snapshot_source_generation_mismatch")

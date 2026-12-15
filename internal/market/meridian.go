@@ -305,6 +305,19 @@ func (client *MeridianClient) MarketETFPCFStatus(ctx context.Context) (MeridianR
 	return client.getJSON(ctx, etfPCFStatusPath, nil)
 }
 
+// HistoricalDailyBars bypasses the chart cache and its fallback dates. A
+// closing publication requires the unadjusted bars from the requested day.
+func (client *MeridianClient) HistoricalDailyBars(ctx context.Context, ids []string, day string) (MeridianResponse, error) {
+	if client == nil || len(ids) == 0 || day == "" {
+		return MeridianResponse{}, errors.New("historical daily bars unavailable")
+	}
+	return client.getJSON(ctx, barsPath, url.Values{
+		"security_ids": {strings.Join(ids, ",")}, "start_date": {day}, "end_date": {day},
+		"frequency": {"1d"}, "adjustment": {"none"}, "data_scope": {"historical"},
+		"limit": {strconv.Itoa(len(ids) * 2)},
+	})
+}
+
 func (client *MeridianClient) MarketBars(ctx context.Context, values url.Values) (MeridianResponse, error) {
 	if client == nil {
 		return MeridianResponse{}, errors.New("meridian client is nil")

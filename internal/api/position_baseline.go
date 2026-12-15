@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,6 +17,7 @@ type positionBaselineStore interface {
 }
 
 func (s *Server) handlePositionBaseline(w http.ResponseWriter, r *http.Request, accountID string) {
+	w.Header().Set("Cache-Control", "no-store")
 	route, exists := s.cfg.AccountRoute(accountID)
 	if !exists {
 		httpx.WriteNotFound(w, r)
@@ -27,6 +29,22 @@ func (s *Server) handlePositionBaseline(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	values := r.URL.Query()
+	var group *ledger.PositionBaselineGroup
+	var ids []string
+	if s.cfg.AccountProfile() != "" {
+		accounts := make(map[string]*Server, len(s.cfg.Accounts))
+		for _, a := range s.cfg.Accounts {
+			accounts[a.AccountID] = s
+		}
+		job, valid := resolveSecuritiesJob(accounts, "post_close_settlement", values.Get("account_ids"))
+		if !valid || len(values["account_ids"]) != 1 || !slices.Contains(job.ids, accountID) {
+			httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "exact baseline account group required", nil)
+			return
+		}
+		ids = job.ids
+		group = &ledger.PositionBaselineGroup{CaptureScope: job.captureDigest, CloseScope: job.digest, Route: job.route(accountID)}
+		delete(values, "account_ids")
+	}
 	for key := range values {
 		switch key {
 		case "trade_date", "snapshot_type", "baseline_id", "cursor", "limit":
@@ -62,10 +80,13 @@ func (s *Server) handlePositionBaseline(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	page, err := store.GetPositionBaseline(r.Context(), ledger.PositionBaselineQuery{
+		Group:       group,
 		Environment: string(s.cfg.Service.Environment), AccountID: accountID, BrokerID: route.BrokerID, GatewayID: route.GatewayID, TradeDate: date, SnapshotType: kind, Limit: limit, BaselineID: strings.TrimSpace(values.Get("baseline_id")), Cursor: strings.TrimSpace(values.Get("cursor")),
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, ledger.ErrJobRunScopeConflict):
+			writeJobLedgerError(w, r, err)
 		case errors.Is(err, ledger.ErrPositionBaselineChanged):
 			httpx.WriteError(w, r, http.StatusConflict, "POSITION_BASELINE_CHANGED", err.Error(), nil)
 		case errors.Is(err, ledger.ErrPositionBaselineTooLarge):
@@ -76,6 +97,9 @@ func (s *Server) handlePositionBaseline(w http.ResponseWriter, r *http.Request, 
 			httpx.WriteError(w, r, http.StatusInternalServerError, httpx.CodeInternal, "position baseline read failed", nil)
 		}
 		return
+	}
+	if group != nil {
+		page.Query["account_ids"] = ids
 	}
 	httpx.WriteOK(w, r, http.StatusOK, page)
 }

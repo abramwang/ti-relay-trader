@@ -20,6 +20,11 @@ type BrokerCloseRoute struct {
 	AccountID, NativeAccountID, BrokerID, GatewayID, ReplyStream string
 }
 
+func (route BrokerCloseRoute) valid() bool {
+	return route.AccountID != "" && route.BrokerID != "" && route.GatewayID != "" &&
+		route.ReplyStream == "relay:prod:v1:"+route.BrokerID+":"+route.GatewayID+":reply"
+}
+
 type brokerCloseObservation struct {
 	asset      trading.Asset
 	positions  []trading.Position
@@ -78,8 +83,7 @@ func (repo *Repository) PublishBrokerClose(ctx context.Context, run JobRun, rout
 	total := 0
 	for _, route := range routes {
 		i, ok := byID[route.AccountID]
-		if !ok || route.AccountID == "" || route.BrokerID == "" || route.GatewayID == "" ||
-			route.ReplyStream != "relay:prod:v1:"+route.BrokerID+":"+route.GatewayID+":reply" {
+		if !ok || !route.valid() {
 			return JobRun{}, ErrInvalidLedgerInput
 		}
 		delete(byID, route.AccountID)

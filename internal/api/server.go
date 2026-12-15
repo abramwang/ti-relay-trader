@@ -2477,6 +2477,21 @@ func (s *Server) previousTradingDate(ctx context.Context, tradeDate string) (str
 	return previous, nil
 }
 
+func applySettlementPositionQuotes(positions []trading.Position, fills []trading.Fill, quotes map[string]positionMarketQuote) {
+	costs := settlementBuyCosts(fills)
+	for i := range positions {
+		position := &positions[i]
+		id := securityID(position.Symbol, string(position.Exchange))
+		cost := costs[id]
+		if positionNeedsFillDerivedCost(*position) {
+			if avg, ok := cost.averageCost(); ok && cost.qty >= position.Quantity {
+				position.AvgCost = avg
+			}
+		}
+		applyPositionPnL(position, quotes[id], cost)
+	}
+}
+
 func clearPositionValuations(positions []trading.Position) {
 	for i := range positions {
 		positions[i].LastPrice = 0
@@ -4896,19 +4911,8 @@ func (s *Server) buildAccountSettlementSnapshot(ctx context.Context, accountID s
 			}
 			// Settlement already has the full fill ledger. Per-security UI cost
 			// queries must not consume the budget needed to value the snapshot.
-			costs := settlementBuyCosts(fillsResult.Fills)
 			quotes := s.positionMarketQuotes(enrichmentCtx, positionResult.Positions, tradeDate)
-			for i := range positionResult.Positions {
-				position := &positionResult.Positions[i]
-				id := securityID(position.Symbol, string(position.Exchange))
-				cost := costs[id]
-				if positionNeedsFillDerivedCost(*position) {
-					if avg, ok := cost.averageCost(); ok && cost.qty >= position.Quantity {
-						position.AvgCost = avg
-					}
-				}
-				applyPositionPnL(position, quotes[id], cost)
-			}
+			applySettlementPositionQuotes(positionResult.Positions, fillsResult.Fills, quotes)
 		}
 		cancel()
 		missing := missingPositionValuations(positionResult.Positions)
