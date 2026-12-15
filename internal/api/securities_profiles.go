@@ -60,6 +60,7 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	mux.HandleFunc("GET /v1/accounts", func(w http.ResponseWriter, r *http.Request) {
 		writeSecuritiesAccounts(w, r, servers, config.EnvironmentProduction)
 	})
+	bindSecuritiesJobs(mux, accounts)
 	bind := func(pattern string, handle func(*Server, http.ResponseWriter, *http.Request)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			id, ok := requestAccountID(w, r)

@@ -63,6 +63,7 @@ TERMINAL_STATUSES = {"filled", "cancelled", "rejected"}
 SDK_VERSION = "0.1.44"
 TRADING_SCHEMA_VERSION = "relay.trading.v1alpha1"
 JOB_STATUS_ALIASES = {"completed": "succeeded"}
+_DAILY_JOBS = {"pre_open_init", "post_close_capture", "post_close_settlement", "performance_daily", "performance_canonical"}
 OrderStatusCallback = Callable[[Order, RelayEvent], object]
 FillCallback = Callable[[Fill, RelayEvent], object]
 CancelRejectedCallback = Callable[[RelayEvent], object]
@@ -1060,11 +1061,67 @@ class RelayClient:
         data = self._request("GET", path, query=query)
         return [ComponentTransfer.from_dict(item) for item in data.get("transfers", [])]
 
+    def get_job_status(self, job_name: str, *, account_ids: Iterable[str]) -> Mapping[str, Any]:
+        """Check one production securities job scope, without executing a task."""
+
+        return self._scoped_job_request(job_name, account_ids, "status")
+
+    def _scoped_job_request(
+        self,
+        job: str,
+        account_ids: Iterable[str],
+        resource: str,
+        *,
+        payload: Mapping[str, Any] | None = None,
+        trade_date: str | None = None,
+        limit: int | None = None,
+    ) -> Mapping[str, Any]:
+        if job not in _DAILY_JOBS or isinstance(account_ids, str):
+            raise ValueError("one daily job name and a list of logical accounts required")
+        ids = list(account_ids)
+        if (not ids or any(not isinstance(i, str) or not i or i.strip() != i or "," in i for i in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError("distinct logical account IDs required")
+        ids.sort()
+        query: dict[str, Any] = {"account_ids": ",".join(ids)}
+        if trade_date is not None:
+            query["trade_date"] = trade_date
+        if limit is not None:
+            query["limit"] = limit
+        if payload is not None:
+            report = payload["report"]
+            if (report.get("job") != job or not isinstance(report.get("selected_account_ids"), list)
+                    or not all(isinstance(i, str) for i in report["selected_account_ids"])
+                    or sorted(report["selected_account_ids"]) != ids):
+                raise ValueError("job report does not match selection")
+        data = self._request(
+            "GET" if payload is None else "POST", f"/v1/jobs/{job}/{resource}", query=query, json_body=payload,
+        )
+        scope = data.get("scope")
+        mismatch = RelayError("unverified job scope", code="ACCOUNT_SCOPE_MISMATCH")
+        if (not isinstance(scope, Mapping) or scope.get("environment") != "production"
+                or scope.get("asset_class") != "securities" or scope.get("account_ids") != ids
+                or scope.get("job_name") != job or scope.get("performance_only") is not job.startswith("performance_")):
+            raise mismatch
+        if resource == "runs":
+            rows = [data.get("run")] if payload is not None else data.get("runs")
+            if not isinstance(rows, list) or (payload is None and data.get("count") != len(rows)):
+                raise mismatch
+            for row in rows:
+                if not isinstance(row, Mapping) or row.get("job_name") != job:
+                    raise mismatch
+                report = row.get("report")
+                selected = report.get("selected_account_ids") if isinstance(report, Mapping) else None
+                if not isinstance(selected, list) or not all(isinstance(i, str) for i in selected) or sorted(selected) != ids:
+                    raise mismatch
+        return data
+
     def record_job_run(
         self,
         report: Mapping[str, Any],
         *,
         job_name: str | None = None,
+        account_ids: Iterable[str] | None = None,
         trigger: str = "manual",
         status: str | None = None,
         run_id: str | None = None,
@@ -1094,6 +1151,9 @@ class RelayClient:
             "duration_ms": duration_ms,
             "report": dict(report),
         }
+        if account_ids is not None:
+            job = job_name or str(report.get("job") or "")
+            return self._scoped_job_request(job, account_ids, "runs", payload=payload)["run"]
         data = self._request("POST", "/v1/jobs/runs", json_body=payload)
         return data.get("run", data)
 
@@ -1101,11 +1161,17 @@ class RelayClient:
         self,
         *,
         job_names: Iterable[str] | None = None,
+        account_ids: Iterable[str] | None = None,
         trade_date: str | None = None,
         limit: int | None = None,
     ) -> list[Mapping[str, Any]]:
         """Return daily-job runs, optionally scoped to one trade date."""
 
+        if account_ids is not None:
+            names = list(job_names or [])
+            if len(names) != 1:
+                raise ValueError("scoped history requires one job name")
+            return self._scoped_job_request(names[0], account_ids, "runs", trade_date=trade_date, limit=limit)["runs"]
         data = self._request(
             "GET",
             "/v1/jobs/runs",

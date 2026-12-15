@@ -1716,4 +1716,7 @@ ON CONFLICT (run_id) DO UPDATE SET
     report_json = EXCLUDED.report_json,
     error_summary = EXCLUDED.error_summary,
     updated_at = now()
+WHERE (NOT (job_runs.report_json ? 'relay_job_scope') AND NOT (EXCLUDED.report_json ? 'relay_job_scope'))
+   OR (job_runs.report_json->>'relay_job_scope' = EXCLUDED.report_json->>'relay_job_scope'
+       AND job_runs.job_name = EXCLUDED.job_name AND job_runs.trade_date = EXCLUDED.trade_date)
 `

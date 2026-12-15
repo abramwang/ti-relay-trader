@@ -1,11 +1,13 @@
 package ledger
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +26,7 @@ var ErrAssetNotFound = errors.New("asset snapshot not found")
 var ErrStreamCheckpointNotFound = errors.New("stream checkpoint not found")
 var ErrDeadLetterNotFound = errors.New("dead letter not found")
 var ErrJobRunNotFound = errors.New("job run not found")
+var ErrJobRunScopeConflict = errors.New("job run identity already belongs to another scope")
 
 type Executor interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
@@ -196,6 +199,7 @@ type GatewayIssue struct {
 }
 
 type JobRun struct {
+	ScopeDigest     string         `json:"-"`
 	RunID           string         `json:"run_id"`
 	JobName         string         `json:"job_name"`
 	TargetTradeDate string         `json:"target_trade_date"`
@@ -213,9 +217,10 @@ type JobRun struct {
 }
 
 type JobRunQuery struct {
-	JobNames  []string
-	TradeDate string
-	Limit     int
+	ScopeDigest string
+	JobNames    []string
+	TradeDate   string
+	Limit       int
 }
 
 type ReconciliationRun struct {
@@ -2119,11 +2124,21 @@ func (repo *Repository) UpsertJobRun(ctx context.Context, run JobRun) (JobRun, e
 	if err != nil {
 		return JobRun{}, err
 	}
-	report, err := marshalJSONObject(normalized.Report)
+	// Only the server can bind a run to a group. Keep legacy reports and
+	// scoped reports disjoint even if a caller reuses a legacy run_id.
+	if _, exists := normalized.Report["relay_job_scope"]; exists {
+		return JobRun{}, fmt.Errorf("%w: reserved job scope", ErrInvalidLedgerInput)
+	}
+	document := normalized.Report
+	if normalized.ScopeDigest != "" {
+		document = maps.Clone(normalized.Report)
+		document["relay_job_scope"] = normalized.ScopeDigest
+	}
+	report, err := marshalJSONObject(document)
 	if err != nil {
 		return JobRun{}, err
 	}
-	_, err = repo.exec.ExecContext(ctx, upsertJobRunSQL,
+	result, err := repo.exec.ExecContext(ctx, upsertJobRunSQL,
 		normalized.RunID,
 		normalized.JobName,
 		normalized.TargetTradeDate,
@@ -2139,6 +2154,11 @@ func (repo *Repository) UpsertJobRun(ctx context.Context, run JobRun) (JobRun, e
 	)
 	if err != nil {
 		return JobRun{}, fmt.Errorf("upsert job run %s/%s: %w", normalized.JobName, normalized.RunID, err)
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return JobRun{}, err
+	} else if n != 1 {
+		return JobRun{}, ErrJobRunScopeConflict
 	}
 	return normalized, nil
 }
@@ -2159,7 +2179,7 @@ func (repo *Repository) LatestJobRuns(ctx context.Context, jobNames []string) ([
 	defer rows.Close()
 	runs := make([]JobRun, 0, len(jobNames))
 	for rows.Next() {
-		run, err := scanJobRun(rows)
+		run, err := scanJobRun(rows, "")
 		if err != nil {
 			return nil, fmt.Errorf("scan job run: %w", err)
 		}
@@ -2194,7 +2214,7 @@ func (repo *Repository) ListJobRuns(ctx context.Context, query JobRunQuery) ([]J
 	defer rows.Close()
 	runs := make([]JobRun, 0, normalized.Limit)
 	for rows.Next() {
-		run, err := scanJobRun(rows)
+		run, err := scanJobRun(rows, normalized.ScopeDigest)
 		if err != nil {
 			return nil, fmt.Errorf("scan job run: %w", err)
 		}
@@ -3297,6 +3317,7 @@ func buildLatestJobRunsSQL(jobNames []string) (string, []any) {
 	}
 	builder := strings.Builder{}
 	builder.WriteString(strings.Replace(jobRunSelectColumns, "\nSELECT", "\nSELECT DISTINCT ON (job_name)", 1))
+	builder.WriteString("WHERE NOT (report_json ? 'relay_job_scope')\n")
 	var args []any
 	if len(cleaned) > 0 {
 		placeholders := make([]string, 0, len(cleaned))
@@ -3304,7 +3325,7 @@ func buildLatestJobRunsSQL(jobNames []string) (string, []any) {
 			args = append(args, name)
 			placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)))
 		}
-		builder.WriteString("WHERE job_name IN (")
+		builder.WriteString("AND job_name IN (")
 		builder.WriteString(strings.Join(placeholders, ", "))
 		builder.WriteString(")\n")
 	}
@@ -3326,6 +3347,12 @@ func buildListJobRunsSQL(query JobRunQuery) (string, []any) {
 	if query.TradeDate != "" {
 		args = append(args, query.TradeDate)
 		where = append(where, fmt.Sprintf("trade_date = $%d::date", len(args)))
+	}
+	if query.ScopeDigest == "" {
+		where = append(where, "NOT (report_json ? 'relay_job_scope')")
+	} else {
+		args = append(args, query.ScopeDigest)
+		where = append(where, fmt.Sprintf("report_json->>'relay_job_scope' = $%d", len(args)))
 	}
 	builder := strings.Builder{}
 	builder.WriteString(jobRunSelectColumns)
@@ -4039,7 +4066,7 @@ func scanStreamCheckpoint(row rowScanner) (StreamCheckpoint, error) {
 	return checkpoint, nil
 }
 
-func scanJobRun(row rowScanner) (JobRun, error) {
+func scanJobRun(row rowScanner, scope string) (JobRun, error) {
 	var run JobRun
 	var trigger sql.NullString
 	var startedAt sql.NullTime
@@ -4075,9 +4102,20 @@ func scanJobRun(row rowScanner) (JobRun, error) {
 	run.UpdatedAt = updatedAt.Time
 	run.Report = map[string]any{}
 	if len(report) > 0 {
-		if err := json.Unmarshal(report, &run.Report); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(report))
+		if scope != "" {
+			decoder.UseNumber()
+		}
+		if err := decoder.Decode(&run.Report); err != nil {
 			return JobRun{}, err
 		}
+	}
+	if scope != "" {
+		if run.Report["relay_job_scope"] != scope {
+			return JobRun{}, ErrJobRunScopeConflict
+		}
+		run.ScopeDigest = scope
+		delete(run.Report, "relay_job_scope")
 	}
 	return run, nil
 }

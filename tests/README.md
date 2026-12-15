@@ -237,6 +237,8 @@ U3a 选户回归：`PYTHONPATH=sdk/python:src python3 -m unittest discover -s te
 
 U3b 复用下方 `TestProfileWorkerIsolated`。通过回环 HTTP 验证各组真实 PG 通知到单户 SSE、共享网关迟到回报、同户续读与跨户 gap；仅中断临时仿真库监听，随后停止临时仿真 Redis，验证另一组继续推送。核对单户启停、暂停免查、就绪与运维选用相同心跳以及错实例拒绝。所有账户和心跳均为测试构造。
 
+U3c 同一隔离演练中，`production_job_history_during_paper_outage` 在仿真 Redis 中断期间验证生产组任务状态、完整选户与子集隔离、告警回写、旧新编号冲突、日期冲突和两库行数。上方 Python 回归另覆盖 SDK 范围校验及五类任务的只读预检，未执行线上任务。
+
 普通回归：`go test ./cmd/relay-docs ./cmd/relay-worker ./internal/api ./internal/worker ./internal/redisstream ./internal/config`。完整隔离演练需指定本地服务程序，不接收共享 Redis URL：
 
 ```bash

@@ -1596,7 +1596,7 @@ func TestAddDeadLetterReviewBuildsAuditedInsert(t *testing.T) {
 }
 
 func TestUpsertJobRunBuildsStatusWrite(t *testing.T) {
-	exec := &recordingExecutor{}
+	exec := &recordingExecutor{result: rowsAffectedResult(1)}
 	repo := NewRepository(exec)
 	repo.now = func() time.Time { return time.Date(2026, 6, 14, 8, 0, 0, 0, time.UTC) }
 
@@ -1620,7 +1620,7 @@ func TestUpsertJobRunBuildsStatusWrite(t *testing.T) {
 }
 
 func TestUpsertJobRunMapsCompletedStatus(t *testing.T) {
-	exec := &recordingExecutor{}
+	exec := &recordingExecutor{result: rowsAffectedResult(1)}
 	repo := NewRepository(exec)
 	repo.now = func() time.Time { return time.Date(2026, 6, 14, 8, 0, 0, 0, time.UTC) }
 

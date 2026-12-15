@@ -14,7 +14,7 @@
 | 单一查询参数 `account_id` | GET `/v1/orders`、`/v1/fills`、`/v1/transfers` 及对应 `/v1/history/...`，`/v1/command-status/{message_id}`、`/v1/order-cancel-attempts`、`/v1/admin/credentials`、`/v1/operations/status`、`/v1/events/stream` |
 | JSON 顶层字符串 `account_id` | POST `/v1/orders`、`/v1/orders/batch`、`/v1/orders/{gateway_order_id}/cancel`（仅已授权仿真）；`/v1/admin/credentials/rotate`、`/v1/admin/credentials/disable`（另需本组管理员令牌） |
 
-缺失、重复、跨位置指定账户或试图指定路由返回 400，未纳入证券服务的账户返回 404。账户标识不是交易授权。新入口禁发实盘交易；查询刷新和报撤在本组依赖预检失败时返回 503，不借用其他组。已进入发布的命令沿用原有结果未知处理，不得据超时或查不到回报自动再发。暂不提供任务、净值计算和期货端点。
+缺失、重复、跨位置指定账户或试图指定路由返回 400，未纳入证券服务的账户返回 404。账户标识不是交易授权。新入口禁发实盘交易；查询刷新和报撤在本组依赖预检失败时返回 503，不借用其他组。已进入发布的命令沿用原有结果未知处理，不得据超时或查不到回报自动再发。暂不提供任务执行、净值计算和期货端点。
 
 - 分组 `operations/status` 为单户视图，返回 `account_id/environment/asset_class/enabled/trading_enabled/generated_at`、单元素 `gateways`、`event_bridge_ready` 和 `actions_write_enabled=false`，不返回全组流、错误和 DLQ 汇总。柜台心跳能力与 Relay 交易权限分开。绑定核对失败返回 503。启停历史见下节。
 - 分组 SSE 必须指定账户，本组通知桥不可用时新订阅返回 503。沿用 `Last-Event-ID`，不同账户的游标不能混用。`relay.gap`（包括本组通知桥断连、重连）要求重读该户账本；SSE 心跳不表示柜台在线。
@@ -22,6 +22,16 @@
 **账户目录是唯一例外。** `GET /v1/accounts` 支持各一个 `environment=production|test|all` 和 `asset_class=securities`。缺省环境在分组入口为 production，只有仿真组时返回空数组；旧单环境入口仍取本服务环境。分组入口的 production 视图排除标记为模拟的实盘组账户，显式 all 才能同时查看所有证券账户。test 以服务端环境为准，不依赖 `simulated`。保留停用户的身份，不包含独立期货清单。参数重复、未知、为空或使用物理路由名返回 400。不能将目录参数传给上表的命令或单户接口。
 
 返回 `data.accounts`、`data.source` 及 `data.scope={environment,asset_class,profiled}`。分组入口逐户返回布尔 `performance_enabled`，只表示是否参与绩效任务；旧单环境入口不输出该开关。别名从对应账本读取，读取失败用本组配置。目录不提供连接信息、原生资金号或实际登录证明。
+
+### 证券分组任务
+
+仅限新回环入口，不复用全站 `/v1/status` 或 `/v1/jobs/runs`。以下请求都要求唯一参数 `account_ids=A,B`（同组、非空、不重复的逻辑 ID，顺序无关）。仅支持启用的非模拟实盘证券账户；`performance_daily`、`performance_canonical` 另要求逐户开启绩效。其他允许的任务名为 `pre_open_init`、`post_close_capture`、`post_close_settlement`。不支持客户端指定环境或物理组。
+
+- GET `/v1/jobs/{job}/status`：本组服务依赖、该批账户最近一次同名任务摘要及 `execution_enabled=false`，不执行任务。
+- GET `/v1/jobs/{job}/runs`：仅该范围的 `runs/count`，默认最新一条；可传 `trade_date`（默认 100 条）及 `limit=1..500`。无记录返回空列表，查不到不借用其他批次或旧历史。
+- POST `/v1/jobs/{job}/runs`：沿用任务请求体，`report` 必须含 `job`、`ok`、`trading_day.target_trade_date`、`account_scope`（production/securities 及匹配的 `performance_only`）、`selected_account_ids`。若有 `accounts` 须逐户覆盖；快照及异常列表允许子集，不接受外部账户。仅保存报告，202 返回 `run`。无明确选户的早期失败或跳过不写入此接口。可用同一编号补记同范围同日的告警结果。
+
+响应 `data.scope` 回显 `environment/asset_class/job_name/account_ids/performance_only`，不返回内部绑定值。无效范围、报告或筛选参数返回 400，同库已有编号与日期、任务、范围冲突返回 409，账本不可用返回 503。
 
 ## 账户启停历史（源码增量，待部署）
 

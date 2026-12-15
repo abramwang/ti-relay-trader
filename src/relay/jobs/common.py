@@ -97,6 +97,7 @@ class JobOptions:
     skip_trading_day_check: bool = False
     output: str = ""
     indent: int = 2
+    check_job_scope: bool = False
 
 
 def parse_args(job_name: str, description: str) -> JobOptions:
@@ -171,6 +172,8 @@ def parse_args(job_name: str, description: str) -> JobOptions:
     parser.add_argument("--dry-run", action="store_true", help="do not publish refresh commands")
     parser.add_argument("--skip-refresh", action="store_true", help="skip refresh commands and only query local ledger")
     parser.add_argument("--persist", action="store_true", help="persist the final report through relay POST /v1/jobs/runs")
+    parser.add_argument("--check-job-scope", action="store_true",
+                        help="only verify grouped securities selection and dependencies; never execute the job")
     parser.add_argument("--trigger", default="manual", help="job trigger label persisted with --persist, for example cron or manual")
     parser.add_argument(
         "--watermark-retry-until",
@@ -183,6 +186,8 @@ def parse_args(job_name: str, description: str) -> JobOptions:
     parser.add_argument("--indent", type=int, default=2, help="JSON indentation; use 0 for compact output")
     args = parser.parse_args()
     account_ids = tuple(_split_account_ids(args.account_id or os.getenv("RELAY_ACCOUNT_ID", "")))
+    if args.check_job_scope and (args.persist or args.snapshot_only or len(set(account_ids)) != len(account_ids)):
+        parser.error("--check-job-scope requires distinct accounts and cannot persist or capture snapshots")
     return JobOptions(
         job_name=job_name,
         base_url=args.base_url,
@@ -209,6 +214,7 @@ def parse_args(job_name: str, description: str) -> JobOptions:
         skip_trading_day_check=args.skip_trading_day_check,
         output=args.output,
         indent=max(args.indent, 0),
+        check_job_scope=args.check_job_scope,
     )
 
 
@@ -1569,10 +1575,26 @@ def emit_report(report: Mapping[str, Any], options: JobOptions) -> None:
     print(text)
 
 
+def check_job_scope(options: JobOptions) -> dict[str, Any]:
+    """Read the grouped API without entering the calendar, query or publication paths."""
+    client = RelayClient(options.base_url, timeout=options.timeout, trust_env=False)
+    report: dict[str, Any] = {
+        "job": options.job_name, "ok": True, "started_at": now_iso(), "errors": [], "check_job_scope": True,
+    }
+    ids = list_job_accounts(client, options, report, performance=options.job_name.startswith("performance_"))
+    if ids:
+        status, check = capture_call("job_status", client.get_job_status, options.job_name, account_ids=ids)
+        report["status"] = check
+        if check.get("error") or not isinstance(status, Mapping) or status.get("status") != "ok":
+            report["ok"] = False
+            report["errors"].append(check.get("error") or "grouped job dependencies not ready")
+    return finish_report(report)
+
+
 def main_for(job_name: str, description: str, runner: Callable[[JobOptions], Mapping[str, Any]]) -> None:
     options = parse_args(job_name, description)
     try:
-        report = dict(runner(options))
+        report = check_job_scope(options) if options.check_job_scope else dict(runner(options))
     except Exception as exc:  # noqa: BLE001 - top-level job report.
         report = finish_report(
             {
@@ -1586,6 +1608,9 @@ def main_for(job_name: str, description: str, runner: Callable[[JobOptions], Map
             }
         )
     report["trigger"] = options.trigger
+    if options.check_job_scope:
+        emit_report(report, options)
+        raise SystemExit(0 if report.get("ok") else 1)
     persisted_run_id = ""
     if options.persist:
         trading_day_report = report.get("trading_day")

@@ -195,6 +195,7 @@ redis_profiles:
 accounts:
   - {account_id: "900001", broker_account_id: "070001A", environment: production, asset_class: securities, broker_id: huaxin, gateway_id: shared, redis_profile: live, enabled: true, trading_enabled: true, performance_enabled: true}
   - {account_id: "900003", environment: production, asset_class: securities, broker_id: huaxin, gateway_id: shared, redis_profile: live, enabled: false}
+  - {account_id: "900004", environment: production, asset_class: securities, broker_id: huaxin, gateway_id: shared, redis_profile: live, enabled: true, trading_enabled: false}
   - {account_id: "900002", environment: test, asset_class: securities, broker_id: huaxin, gateway_id: shared, redis_profile: paper, enabled: true, trading_enabled: true}
 `, liveURL, liveDSN, liveAddr, paperURL, paperDSN, paperAddr)
 	routes, err := config.DecodeAccountRoutes(strings.NewReader(plan))
@@ -390,6 +391,9 @@ accounts:
 		t.Fatal(err)
 	}
 	waitProfile(t, "paper Redis outage", func() bool { return worker.ProfileHealthCheckURL(paper.Worker.HealthURL, "test", "paper")(ctx) != nil })
+	t.Run("production job history during paper outage", func(t *testing.T) {
+		verifyProfileJobs(t, profileRequest(t, handler), liveDB, paperDB)
+	})
 	call("GET", "/v1/operations/status?account_id=900002", "", "", 503)
 	call("GET", "/v1/accounts/900002/readiness", "", "", 503)
 	call("POST", "/v1/accounts/900002/asset/refresh", "", "", 503)
@@ -423,6 +427,10 @@ accounts:
 	t.Run("shared heartbeat and lifecycle", func(t *testing.T) {
 		verifyProfileMonitoring(t, call, liveDB, liveRedis, live.Accounts[0].StreamPrefix)
 	})
+	// The additional capture-only account also needs independent broker
+	// evidence before the shared gateway can pass the handoff review.
+	emit(liveRedis, liveKey, "prod", "900004", "2-1")
+	waitProfile(t, "second live account asset", func() bool { return checkpoint(liveDB, liveKey) == "2-1" })
 	// An injected checkpoint error must roll back the raw receipt as well.
 	if _, err := liveDB.ExecContext(ctx, "ALTER TABLE stream_checkpoints ADD CONSTRAINT fail_third CHECK (last_stream_id <> '3-0')"); err != nil {
 		t.Fatal(err)
@@ -448,7 +456,7 @@ accounts:
 		}
 		return n
 	}
-	if countReplies() != 2 || checkpoint(liveDB, liveKey) != "2-0" {
+	if countReplies() != 3 || checkpoint(liveDB, liveKey) != "2-1" {
 		t.Fatal("incomplete batch committed")
 	}
 	if _, err := liveDB.ExecContext(ctx, "ALTER TABLE stream_checkpoints DROP CONSTRAINT fail_third"); err != nil {
@@ -478,7 +486,7 @@ accounts:
 		t.Fatalf("unexpected quiescent review: %+v", r)
 	}
 	resumed := startProfile(t, live, liveHealth)
-	if countReplies() != 4 || checkpoint(liveDB, liveKey) != "4-0" {
+	if countReplies() != 5 || checkpoint(liveDB, liveKey) != "4-0" {
 		t.Fatal("resume did not commit the missing receipt")
 	}
 	liveEvent(events.TypeAssetChanged, liveKey, "3-0")
@@ -502,7 +510,7 @@ accounts:
 	}
 	emit(liveRedis, liveKey, "test", "900002", "5-0")
 	expectStop(resumed)
-	if countReplies() != 4 || checkpoint(liveDB, liveKey) != "4-0" {
+	if countReplies() != 5 || checkpoint(liveDB, liveKey) != "4-0" {
 		t.Fatal("wrong-scope batch advanced")
 	}
 	// Keep the same marker and stream ID, replacing only the local fixture
@@ -518,7 +526,7 @@ accounts:
 	if err := worker.RunWithOptions(limited, live, logger, worker.RunOptions{OnReady: func() { t.Fatal("changed anchor became ready") }}); !errors.Is(err, ledger.ErrLedgerCaptureBinding) {
 		t.Fatalf("unverified anchor: %v", err)
 	}
-	if countReplies() != 4 || checkpoint(liveDB, liveKey) != "4-0" {
+	if countReplies() != 5 || checkpoint(liveDB, liveKey) != "4-0" {
 		t.Fatal("changed anchor rewrote history")
 	}
 	if _, err := liveDB.ExecContext(ctx, "DELETE FROM stream_checkpoints WHERE stream_key=$1", liveKey); err != nil {

@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +16,7 @@ from relay.jobs.common import (  # noqa: E402
     BUSINESS_TZ,
     JobOptions,
     TradingDayInfo,
+    main_for,
     run_daily_performance,
     run_post_close_capture,
     run_post_close_settlement,
@@ -39,6 +41,37 @@ class FakeReceipt:
 
 
 class AccountSelectionTest(unittest.TestCase):
+    def test_scope_check_never_enters_job_or_alert_delivery(self) -> None:
+        live = dict(account_id="live", environment="production", asset_class="securities",
+                    enabled=True, simulated=False, performance_enabled=True)
+        rows = [live, dict(live, account_id="capture", performance_enabled=False),
+                dict(live, account_id="paper", environment="test", performance_enabled=False)]
+        for job, requested, selected, status, code in (
+            ("post_close_capture", [], ["live", "capture"], "ok", 0),
+            ("performance_canonical", [], ["live"], "ok", 0),
+            ("performance_daily", ["--account-id", "capture"], [], "ok", 1),
+            ("pre_open_init", ["--account-id", "paper"], [], "ok", 1),
+            ("post_close_settlement", [], ["live", "capture"], "degraded", 1),
+        ):
+            with self.subTest(job=job), patch.object(sys, "argv", ["job", "--check-job-scope", *requested]), \
+                    patch.dict("os.environ", {"RELAY_ACCOUNT_ID": ""}), patch("relay.jobs.common.RelayClient") as factory, \
+                    patch("relay.jobs.common.dispatch_daily_job_alert") as alert, patch("relay.jobs.common.emit_report") as output:
+                client = factory.return_value
+                client.list_accounts.return_value = [SimpleNamespace(**row) for row in rows]
+                client.get_job_status.return_value = {"status": status, "execution_enabled": False}
+                runner = Mock()
+                with self.assertRaises(SystemExit) as exit_ctx:
+                    main_for(job, "test", runner)
+                self.assertEqual(exit_ctx.exception.code, code)
+                if selected:
+                    client.get_job_status.assert_called_once_with(job, account_ids=selected)
+                else:
+                    client.get_job_status.assert_not_called()
+                self.assertTrue(output.call_args.args[0]["check_job_scope"])
+                runner.assert_not_called()
+                alert.assert_not_called()
+                client.record_job_run.assert_not_called()
+
     def test_explicit_requested_accounts_still_exclude_disabled_routes(self) -> None:
         accounts = [
             SimpleNamespace(account_id="acct-enabled", enabled=True),

@@ -330,7 +330,7 @@ func loadBaselineJob(ctx context.Context, q Queryer, date, key, runID string) (b
 	if key == "settlement_snapshot" {
 		job = "post_close_settlement"
 	}
-	rows, err := q.QueryContext(ctx, `SELECT report_json FROM job_runs WHERE trade_date=$1::date AND finished_at IS NOT NULL AND report_json->$2->'result'->>'run_id'=$3 AND job_name=$4 ORDER BY updated_at DESC LIMIT 1`, date, key, runID, job)
+	rows, err := q.QueryContext(ctx, `SELECT report_json FROM job_runs WHERE trade_date=$1::date AND finished_at IS NOT NULL AND report_json->$2->'result'->>'run_id'=$3 AND job_name=$4 AND NOT (report_json ? 'relay_job_scope') ORDER BY updated_at DESC LIMIT 1`, date, key, runID, job)
 	if err != nil {
 		return out, err
 	}

@@ -1330,6 +1330,45 @@ class RelayClientTest(unittest.TestCase):
         self.assertEqual(body["timezone"], "Asia/Shanghai")
         self.assertEqual(body["duration_ms"], 1200)
 
+    def test_grouped_job_status_record_and_history(self):
+        job = "post_close_capture"
+        scope = {"job_name": job, "environment": "production", "asset_class": "securities",
+                 "performance_only": False, "account_ids": ["a", "b"]}
+        report = {"job": job, "selected_account_ids": ["b", "a"], "ok": True,
+                  "trading_day": {"target_trade_date": "20261215"},
+                  "account_scope": {"environment": "production", "asset_class": "securities", "performance_only": False}}
+        run = {"run_id": "run-1", "job_name": job, "report": report}
+        with patch.object(self.client, "_request", side_effect=[
+            {"scope": scope, "execution_enabled": False}, {"scope": scope, "run": run},
+            {"scope": scope, "runs": [run], "count": 1},
+        ]) as call:
+            ids = ["b", "a"]
+            self.assertFalse(self.client.get_job_status(job, account_ids=ids)["execution_enabled"])
+            self.assertEqual(self.client.record_job_run(report, account_ids=ids), run)
+            self.assertEqual(self.client.list_job_runs(job_names=[job], account_ids=ids, limit=2), [run])
+            self.assertEqual([item.args for item in call.call_args_list], [
+                ("GET", "/v1/jobs/post_close_capture/status"), ("POST", "/v1/jobs/post_close_capture/runs"),
+                ("GET", "/v1/jobs/post_close_capture/runs"),
+            ])
+            for item in call.call_args_list:
+                self.assertEqual(item.kwargs["query"]["account_ids"], "a,b")
+        with patch.object(self.client, "_request") as call:
+            for invalid in ([], ["a,a"], ["a", "a"], [" a"], "a"):
+                with self.assertRaises(ValueError):
+                    self.client.get_job_status(job, account_ids=invalid)
+            with self.assertRaises(ValueError):
+                self.client.record_job_run(report, account_ids=["a"])
+            with self.assertRaises(ValueError):
+                self.client.list_job_runs(job_names=[job, "performance_daily"], account_ids=["a"])
+            call.assert_not_called()
+        for wrong in [
+            {"runs": [run]}, {"scope": dict(scope, environment="test"), "runs": [run], "count": 1},
+            {"scope": scope, "runs": [dict(run, report=dict(report, selected_account_ids=["a"]))], "count": 1},
+        ]:
+            with patch.object(self.client, "_request", return_value=wrong), self.assertRaises(RelayError) as err:
+                self.client.list_job_runs(job_names=[job], account_ids=["a", "b"])
+            self.assertEqual(err.exception.code, "ACCOUNT_SCOPE_MISMATCH")
+
     def test_daily_job_review_helpers(self):
         runs = self.client.list_job_runs(
             job_names=["pre_open_init", "post_close_settlement"],

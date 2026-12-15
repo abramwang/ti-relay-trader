@@ -1,6 +1,19 @@
 # relay 交易日流程
 
-更新时间：`2026-08-26`
+更新时间：`2026-12-15`
+
+## 分组任务预检
+
+仅用于显式启动的[回环分组 API](TRADING_API_SCHEMA.md#证券分组任务)。例如，在隔离测试环境核对收盘采集选户及依赖：
+
+```bash
+PYTHONPATH=sdk/python:src .venv/bin/python -m relay.jobs.post_close_capture \
+  --base-url http://127.0.0.1:19092 --account-id live-001 --check-job-scope
+```
+
+下列五类日任务均支持此只读选项。可重复传不同的 `--account-id`，未指定时沿用 `RELAY_ACCOUNT_ID` 或从目录选择全部合格账户；跨实盘组需拆开核对。预检只读目录和分组状态，不调用行情日历、柜台查询、快照、绩效重建或外部告警，不可与 `--persist` 或 `--snapshot-only` 合用。未找到合格账户、依赖异常或旧服务没有分组端点时非零退出。
+
+预检成功说明该批账户的服务依赖检查通过，不证明柜台已登录、行情已齐备或可以执行任务。当前 `execution_enabled=false`，不带预检参数的命令及线上 cron 仍使用旧流程，不能改指分组入口。
 
 ## 时间口径
 

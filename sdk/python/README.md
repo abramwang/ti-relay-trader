@@ -167,6 +167,15 @@ for attempt in client.iter_cancel_attempts(
 
 An `ORDER_NOT_FOUND` attempt never means the original order was cancelled.
 
+## Grouped Job Reports
+
+On the opt-in grouped securities API, use `client.get_job_status("post_close_capture", account_ids=ids)`
+and `client.list_job_runs(job_names=["post_close_capture"], account_ids=ids)`.
+Pass the same explicit `account_ids` to `record_job_run(report, account_ids=ids)` to store a
+[scoped report](../../docs/TRADING_API_SCHEMA.md#证券分组任务), not to run a job.
+Omitting `account_ids` on existing list/write methods retains the legacy endpoint.
+Never retry a failed scoped request without its selection.
+
 ## Recoverable Event Stream
 
 On the opt-in grouped securities API, specify one logical account per stream

@@ -1,0 +1,288 @@
+package api
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/httpx"
+	"ti-relay-trader/internal/ledger"
+)
+
+// A job owns one exact set of logical accounts in one production ledger.
+// Reordering the selection must not change its history; a subset must.
+type securitiesJob struct {
+	server      *Server
+	name        string
+	ids         []string
+	performance bool
+	digest      string
+}
+
+func resolveSecuritiesJob(accounts map[string]*Server, name, selected string) (securitiesJob, bool) {
+	job := securitiesJob{name: name, ids: strings.Split(selected, ",")}
+	switch name {
+	case "pre_open_init", "post_close_capture", "post_close_settlement":
+	case "performance_daily", "performance_canonical":
+		job.performance = true
+	default:
+		return securitiesJob{}, false
+	}
+	slices.Sort(job.ids)
+	var bindings [][4]string
+	for i, id := range job.ids {
+		s := accounts[id]
+		if s == nil || (i > 0 && id == job.ids[i-1]) || (job.server != nil && job.server != s) || s.cfg.Service.Environment != config.EnvironmentProduction {
+			return securitiesJob{}, false
+		}
+		a, ok := s.cfg.AccountRoute(id)
+		if !ok || !a.Enabled || a.Simulated || (job.performance && (a.ProfilePerformanceEnabled == nil || !*a.ProfilePerformanceEnabled)) {
+			return securitiesJob{}, false
+		}
+		job.server = s
+		bindings = append(bindings, [4]string{id, a.BrokerID, a.GatewayID, a.NativeAccountID})
+	}
+	cfg := job.server.cfg
+	raw, _ := json.Marshal([]any{"securities.job.v1", cfg.AccountProfile(), cfg.Database.ExpectedName, cfg.Redis.ProfileSourceID, name, bindings})
+	digest := sha256.Sum256(raw)
+	job.digest = hex.EncodeToString(digest[:])
+	return job, true
+}
+
+func bindSecuritiesJobs(mux *http.ServeMux, accounts map[string]*Server) {
+	bind := func(pattern string, status bool) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			q, err := url.ParseQuery(r.URL.RawQuery)
+			bad := func() {
+				httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid securities job selection or filters", nil)
+			}
+			if err != nil || !q.Has("account_ids") {
+				bad()
+				return
+			}
+			for k, v := range q {
+				listFilter := !status && r.Method == http.MethodGet && (k == "limit" || k == "trade_date")
+				if len(v) != 1 || strings.TrimSpace(v[0]) == "" || (k != "account_ids" && !listFilter) {
+					bad()
+					return
+				}
+			}
+			job, ok := resolveSecuritiesJob(accounts, r.PathValue("job"), q.Get("account_ids"))
+			if !ok {
+				bad()
+				return
+			}
+			if job.server.jobs == nil {
+				httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "job ledger unavailable", nil)
+				return
+			}
+			if r.Method == http.MethodPost {
+				job.record(w, r)
+				return
+			}
+			query := ledger.JobRunQuery{ScopeDigest: job.digest, JobNames: []string{job.name}, TradeDate: q.Get("trade_date"), Limit: 1}
+			if q.Has("limit") {
+				query.Limit, err = strconv.Atoi(q.Get("limit"))
+				if err != nil || query.Limit < 1 || query.Limit > 500 {
+					bad()
+					return
+				}
+			} else if query.TradeDate != "" {
+				query.Limit = 100
+			}
+			job.read(w, r, query, status)
+		})
+	}
+	bind("GET /v1/jobs/{job}/status", true)
+	bind("GET /v1/jobs/{job}/runs", false)
+	bind("POST /v1/jobs/{job}/runs", false)
+}
+
+func (job securitiesJob) scope() map[string]any {
+	return map[string]any{
+		"environment": config.EnvironmentProduction, "asset_class": config.AssetSecurities,
+		"job_name": job.name, "account_ids": job.ids, "performance_only": job.performance,
+	}
+}
+
+func (job securitiesJob) read(w http.ResponseWriter, r *http.Request, query ledger.JobRunQuery, status bool) {
+	runs, err := job.server.jobs.ListJobRuns(r.Context(), query)
+	if err != nil && !errors.Is(err, ledger.ErrJobRunNotFound) {
+		writeJobLedgerError(w, r, err)
+		return
+	}
+	if runs == nil {
+		runs = []ledger.JobRun{}
+	}
+	for _, run := range runs {
+		if run.ScopeDigest != job.digest || run.JobName != job.name || !job.matchesReport(run) {
+			writeJobLedgerError(w, r, errors.New("inconsistent job history"))
+			return
+		}
+	}
+	if !status {
+		httpx.WriteOK(w, r, http.StatusOK, map[string]any{"scope": job.scope(), "runs": runs, "count": len(runs)})
+		return
+	}
+	// Check only the selected group's infrastructure. Do not call the
+	// site-wide status handler (calendar, all jobs and runtime snapshot).
+	deps := job.server.dependencyStatus(r.Context())
+	deps["event_stream"] = deps["event_bridge"]
+	summary := map[string]JobRunStatusView{}
+	if len(runs) > 0 {
+		summary[job.name] = jobRunStatusView(runs[0])
+	}
+	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
+		"scope": job.scope(), "environment": config.EnvironmentProduction, "status": statusFromDependencies(deps),
+		"dependencies": deps, "job_runs": summary, "execution_enabled": false,
+	})
+}
+
+func (job securitiesJob) record(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+	var req JobRunRequest
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	decoder.UseNumber()
+	if err != nil || ledger.ValidateCurrentBaselineSourceJSON(raw) != nil || decoder.Decode(&req) != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid job report", nil)
+		return
+	}
+	run, err := jobRunFromRequest(req)
+	if err != nil || run.JobName != job.name || !job.matchesReport(run) {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "report does not match job scope", nil)
+		return
+	}
+	run.ScopeDigest = job.digest
+	saved, err := job.server.jobs.UpsertJobRun(r.Context(), run)
+	if err != nil {
+		writeJobLedgerError(w, r, err)
+		return
+	}
+	httpx.WriteOK(w, r, http.StatusAccepted, map[string]any{"scope": job.scope(), "run": saved})
+}
+
+func writeJobLedgerError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, ledger.ErrJobRunScopeConflict):
+		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeConflict, "job run identity conflict", nil)
+	case errors.Is(err, ledger.ErrInvalidLedgerInput):
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid job ledger request", nil)
+	default:
+		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "job ledger unavailable", nil)
+	}
+}
+
+func (job securitiesJob) matchesReport(run ledger.JobRun) bool {
+	report := run.Report
+	scope, _ := report["account_scope"].(map[string]any)
+	day, _ := report["trading_day"].(map[string]any)
+	target, _ := day["target_trade_date"].(string)
+	date, err := normalizeAPIDate(run.TargetTradeDate)
+	reportDate, reportErr := normalizeAPIDate(target)
+	if err != nil || reportErr != nil || date != reportDate || report["job"] != job.name ||
+		scope["environment"] != "production" || scope["asset_class"] != "securities" || scope["performance_only"] != job.performance {
+		return false
+	}
+	if id, exists := report["run_id"]; exists && (id != run.RunID || run.RunID == "" || strings.TrimSpace(run.RunID) != run.RunID) {
+		return false
+	}
+	if ok, known := report["ok"].(bool); !known || (!ok && run.Status != "failed") || (run.Skipped && run.Status != "skipped" && run.Status != "failed") {
+		return false
+	}
+	if !job.matchesSelection(report["selected_account_ids"], false) {
+		return false
+	}
+	if rows, exists := report["accounts"]; exists && !job.matchesSelection(rows, true) {
+		return false
+	}
+	return job.validReferences(report)
+}
+
+func (job securitiesJob) matchesSelection(value any, rows bool) bool {
+	items, ok := value.([]any)
+	if !ok || len(items) != len(job.ids) {
+		return false
+	}
+	ids := make([]string, len(items))
+	for i, item := range items {
+		if rows {
+			row, _ := item.(map[string]any)
+			item = row["account_id"]
+		}
+		ids[i], _ = item.(string)
+	}
+	slices.Sort(ids)
+	return slices.Equal(ids, job.ids)
+}
+
+// Snapshots and performance summaries can cover subsets of the selection.
+// Never allow a foreign logical ID in one of those nested results.
+func (job securitiesJob) validReferences(value any) bool {
+	switch doc := value.(type) {
+	case map[string]any:
+		for key, v := range doc {
+			k := strings.ToLower(key)
+			switch {
+			case k == "account_id":
+				id, _ := v.(string)
+				if _, ok := slices.BinarySearch(job.ids, id); !ok {
+					return false
+				}
+			case k == "accounts":
+				// Summary objects use a count; result objects carry account rows.
+				switch rows := v.(type) {
+				case []any:
+					for _, item := range rows {
+						row, _ := item.(map[string]any)
+						if _, ok := row["account_id"].(string); !ok {
+							return false
+						}
+					}
+				case json.Number:
+				default:
+					return false
+				}
+			case k == "compared_accounts" || k == "changed_accounts":
+				// Canonical comparison totals are counts, not account lists.
+				if _, ok := v.(json.Number); !ok {
+					return false
+				}
+			case k == "account_ids" || strings.HasSuffix(k, "_account_ids") || strings.HasSuffix(k, "_accounts"):
+				items, ok := v.([]any)
+				if !ok {
+					return false
+				}
+				for _, item := range items {
+					id, _ := item.(string)
+					if _, ok := slices.BinarySearch(job.ids, id); !ok {
+						return false
+					}
+				}
+			case k == "environment" && v != "production", k == "asset_class" && v != "securities", k == "relay_job_scope":
+				return false
+			}
+			if !job.validReferences(v) {
+				return false
+			}
+		}
+	case []any:
+		for _, item := range doc {
+			if !job.validReferences(item) {
+				return false
+			}
+		}
+	}
+	return true
+}
