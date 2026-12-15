@@ -247,6 +247,62 @@ func TestSecuritiesAccountDiscovery(t *testing.T) {
 	}
 }
 
+func TestProfileAccountStatusIsolation(t *testing.T) {
+	live, paper, _ := discoveryProfiles(t)
+	var liveChecks, paperChecks int
+	healthy := func(context.Context) error { liveChecks++; return nil }
+	unavailable := func(context.Context) error { paperChecks++; return errors.New("private backend address") }
+	live.Dependencies = Dependencies{DatabasePing: healthy, RedisPing: healthy, WorkerPing: healthy, EventBridgePing: healthy}
+	paper.Dependencies = Dependencies{DatabasePing: unavailable, WorkerPing: unavailable}
+	h, err := NewSecuritiesHandler([]SecuritiesProfile{paper, live}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, code := range map[string]int{
+		"/v1/status": 404, "/v1/schema": 404, "/v1/accounts/foreign/status": 404,
+		"/v1/accounts/live-001/status?account_id=live-001": 400,
+		"/v1/accounts/live-001/status?environment=test":    400,
+		"/v1/accounts/paper-001/status?force=true":         400,
+	} {
+		out := httptest.NewRecorder()
+		h.ServeHTTP(out, httptest.NewRequest("GET", path, nil))
+		if out.Code != code || liveChecks != 0 || paperChecks != 0 {
+			t.Fatalf("unexpected dispatch %s %d", path, out.Code)
+		}
+	}
+	for _, tc := range []struct{ id, env, status string }{
+		{"live-001", "production", "ok"}, {"paper-001", "test", "degraded"},
+	} {
+		out := httptest.NewRecorder()
+		h.ServeHTTP(out, httptest.NewRequest("GET", "/v1/accounts/"+tc.id+"/status", nil))
+		var result struct {
+			Data struct {
+				Account         AccountView
+				Status, Version string
+				Dependencies    map[string]DependencyStatus
+				Capabilities    []string
+			}
+		}
+		if out.Code != 200 || out.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(out.Body.Bytes(), &result) != nil {
+			t.Fatal(out.Body.String())
+		}
+		data := result.Data
+		if data.Account.AccountID != tc.id || data.Account.Environment != tc.env || data.Account.AssetClass != config.AssetSecurities ||
+			data.Status != tc.status || data.Version != trading.SchemaVersion || len(data.Dependencies) != 4 || liveChecks != 4 ||
+			(tc.env == "production" && paperChecks != 0) || (tc.env == "test" && paperChecks != 2) {
+			t.Fatalf("incorrect profile status: %+v", data)
+		}
+		for _, bad := range []string{"futures.", "current_baseline", "private backend", "funds", "order_entry_ready", "redis_profile"} {
+			if strings.Contains(out.Body.String(), bad) {
+				t.Fatalf("unexpected %s in %s", bad, out.Body.String())
+			}
+		}
+		if !strings.Contains(out.Body.String(), trading.CapabilityAccountOrderReadiness) {
+			t.Fatal("missing readiness capability")
+		}
+	}
+}
+
 // Exercise the same HTTP envelopes in independent interpreters so the installed
 // SDK or PYTHONPATH cannot accidentally stand in for a released client.
 func TestSecuritiesAccountSDKCompatibility(t *testing.T) {

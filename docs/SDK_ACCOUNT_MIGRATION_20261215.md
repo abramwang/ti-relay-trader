@@ -15,7 +15,7 @@
 | 调用方 | 本轮检查的依赖与接口 | 切换前必须解决 |
 | --- | --- | --- |
 | Chronos Python | `pyproject.toml`、`requirements/relay-sdk.lock`、`relay_adapter.py` 的版本约束与本机安装版均为 0.1.43。`relay_trading.py` 依赖全站 TEST 状态、无参账户列表、schema 和柜台就绪检查 | 仅替换包会触发版本检查。同步改依赖、锁、运行期版本、审计和测试；分组路径用服务端回显与逐户就绪证明，不跳过环境检查 |
-| Chronos Go | `internal/relay/reader.go` 直接读取 `/v1/status`、`/v1/schema`、`/v1/accounts` 等 | SDK 升级不能修改 Go 请求。分组入口目前不提供旧全站 status/schema，须先约定逐户等价检查及能力发现，再独立验收 |
+| Chronos Go | `internal/relay/reader.go` 直接读取 `/v1/status`、`/v1/schema`、`/v1/accounts` 等 | SDK 升级不能修改 Go 请求。分组入口不提供旧全站 status/schema。候选 [GET 单户 status](TRADING_API_SCHEMA.md#证券分组入口) 已离线验证，需与同户 readiness 一起独立验收，尚未部署 |
 | Vector Risk | `internal/upstream/client.go` 通过 Go HTTP 获取账户、资产和持仓 | 只读对照账户集合、字段及分页边界；不将 `environment=all` 用作默认实盘范围 |
 | OC、Meridian | OC 使用 Redis 消息协议；Meridian 向 Relay 提供行情 | 本次没有改变这两项契约，不要求跟随升级 Python SDK |
 

@@ -17,6 +17,7 @@ import (
 	"ti-relay-trader/internal/httpx"
 	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/redisstream"
+	"ti-relay-trader/internal/trading"
 )
 
 // One handler per profile owns its dependencies. Never mutate the active server
@@ -90,6 +91,7 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	}
 	// Expose only operations with explicit account identity. In particular,
 	// no implicit job, aggregate, performance or futures fallback.
+	bind("GET /v1/accounts/{account}/status", (*Server).handleProfileAccountStatus)
 	for _, path := range []string{"asset", "positions", "positions/history", "positions/baseline", "fees", "readiness", "performance/lifecycle"} {
 		bind("GET /v1/accounts/{account}/"+path, (*Server).handleAccountPath)
 	}
@@ -122,6 +124,43 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	bind("POST /v1/admin/credentials/disable", (*Server).handleCredentialDisable)
 	mux.HandleFunc("/", httpx.WriteNotFound)
 	return httpx.RequestLogger(logger)(mux), nil
+}
+
+// This is an account's service contract, not an order authorization or a
+// broker heartbeat. Never reuse the global catalog (it includes futures).
+func (s *Server) handleProfileAccountStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.RawQuery != "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "account status takes no query parameters", nil)
+		return
+	}
+	account, ok := s.cfg.AccountRoute(r.PathValue("account"))
+	if !ok {
+		httpx.WriteNotFound(w, r)
+		return
+	}
+	checks := map[string]HealthCheckFunc{
+		"database": s.health.Database, "redis": s.health.Redis,
+		"worker": s.health.Worker, "event_bridge": s.health.EventBridge,
+	}
+	deps := make(map[string]DependencyStatus, len(checks))
+	status := "ok"
+	for name, check := range checks {
+		deps[name] = s.pingDependency(r.Context(), true, check)
+		if deps[name].Status != "ok" {
+			status = "degraded"
+		}
+	}
+	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
+		"account": s.securitiesAccountView(account, ""), "status": status, "dependencies": deps,
+		"version": trading.SchemaVersion, "capabilities": []string{
+			trading.CapabilityLedgerCursorPagination, trading.CapabilityEventCursorResume,
+			trading.CapabilityBatchChildOutcomes, trading.CapabilityExplicitCommandIDs,
+			trading.CapabilityAssetReadinessErrors, trading.CapabilityAccountOrderReadiness,
+			trading.CapabilityManagedCredentialState, trading.CapabilityCancelAttemptLedger,
+			trading.CapabilityPositionCloseBaseline,
+		},
+	})
 }
 
 func (s *Server) profileGateway(w http.ResponseWriter, r *http.Request, account config.AccountRouteConfig) (redisstream.GatewayRuntimeStatus, bool) {

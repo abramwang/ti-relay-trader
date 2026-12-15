@@ -8,9 +8,11 @@
 
 仅适用于显式启用的[回环证券 API](ARCHITECTURE.md#按账户组发送)，未部署，不改变现行全站 API。沿用原请求及响应结构，以下列出账户的**唯一**指定位置：
 
+逐户发现使用 `GET /v1/accounts/{account_id}/status`（无查询参数，不缓存）。`data.account` 返回本户目录身份和配置开关，不查别名。`data.version`、`data.capabilities` 是本入口的证券协议能力，不包含期货或尚未发布的当前基线。只检查本组 `dependencies` 的 database、redis、worker、event_bridge；四项均正常时 `status=ok`，否则为 `degraded`。这不是下单许可或柜台心跳；调用方仍须逐项核对环境、资产类别、逻辑账户、券商、网关、权限及同户 `readiness`。不提供旧版全站 status/schema 的默认组回退。
+
 | 账户位置 | 支持的操作 |
 | --- | --- |
-| 路径 `/v1/accounts/{account_id}/` | GET `asset`、`positions`、`positions/history`、`fees`、`readiness`、`performance/lifecycle`；POST `{asset,positions,orders,fills,fees}/refresh`，请求体为空或 `{}` |
+| 路径 `/v1/accounts/{account_id}/` | GET `status`、`asset`、`positions`、`positions/history`、`fees`、`readiness`、`performance/lifecycle`；POST `{asset,positions,orders,fills,fees}/refresh`，请求体为空或 `{}` |
 | 路径 `/v1/accounts/{account_id}/performance/` | GET [单户绩效](#证券分组绩效) `scope`、`daily`、`series`、`economic-nav`、`nav-reconciliations`、`preview`；POST `publish`（默认关闭） |
 | 单一查询参数 `account_id` | GET `/v1/orders`、`/v1/fills`、`/v1/transfers` 及对应 `/v1/history/...`，`/v1/command-status/{message_id}`、`/v1/order-cancel-attempts`、`/v1/admin/credentials`、`/v1/operations/status`、`/v1/events/stream` |
 | JSON 顶层字符串 `account_id` | POST `/v1/orders`、`/v1/orders/batch`、`/v1/orders/{gateway_order_id}/cancel`（仅已授权仿真）；`/v1/admin/credentials/rotate`、`/v1/admin/credentials/disable`（另需本组管理员令牌） |
