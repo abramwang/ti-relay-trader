@@ -128,7 +128,7 @@ relay 每个交易日需要两个稳定流程：
 
 ## 绩效任务核验
 
-以下为常规任务的新报告口径，尚未切换分组执行或部署。旧报告不回填新证据。
+以下为常规任务的新报告口径。[12月15日晚固定盘后发布程序](RUNTIME_PROCESSES.md#12月15日-e1-发布)，实际结果待下次正常任务核对。尚未切换分组执行，旧报告不回填新证据。
 
 - [固定盘后发布程序](OPERATIONS.md#固定盘后发布程序)后，两条任务不按源码时间重建。执行前校验失败保留采集和结算，任务失败并报告 `publisher_not_started=true`；盘后逐户 `write_status=not_started`，不把旧发布回执用于本次核对。权威任务在需要写入且未通过校验时停止轮询并要求核对。发布程序成功返回时带回校验过的 `relayctl_sha256`，不据此认定账户已发布。
 - 盘后只发布配置名单中本轮 `broker_close` 和 `close` 均成功的账户。流水线持同一绩效锁调用本机 `relayctl performance-rebuild`，随后把同日回执传给 `performance_daily --publication-report`。发布程序异常退出时转入 `--publication-failed`，查看账本、标记写入未知并保留任务失败，不重试。成本账与净值仍是不同的提交边界。

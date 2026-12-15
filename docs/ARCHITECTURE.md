@@ -180,7 +180,7 @@ relayctl account-handoff-check -config /private/account-routes.yaml \
 **2. 运行时不应自行决定发布版本。** [盘后 Shell](../scripts/run-post-close-pipeline.sh) 与 [Python 权威任务](../src/relay/jobs/performance_canonical.py) 共用[单日发布程序校验](../src/relay/jobs/relayctl_release.py)。定时任务不编译或替换程序，执行前验证发布路径和 SHA256，通过 Linux 的已打开文件描述符启动同一份程序。要求发布目录不可被任务改写，禁止原地编辑运行文件。
 
 - 已在隔离目录验证程序过旧时间戳、缺失、错摘要、链接、校验后改名、切回旧版本和发布失败不重试。部署要求见[固定盘后发布程序](OPERATIONS.md#固定盘后发布程序)。
-- 未部署。核验 CLI 不等于 API、worker、Python 任务、SDK 和迁移版本相容；发布仍需分别记录和核对。旧线上入口有自动构建行为，不能仅修改二进制路径。
+- [12月15日已发布](RUNTIME_PROCESSES.md#12月15日-e1-发布)。核验 CLI 不等于 API、worker、Python 任务、SDK 和迁移版本相容；发布仍需分别记录和核对。日任务实际结果仍要按账户核验。
 
 **3. 净值与对账按单户单日发布。** [常规 CLI](../cmd/relayctl/main.go) 独立处理成本，经济净值只计算一次。[绩效服务](../internal/performance/service.go) 在计算前读取当前版本和对应对账，取得行情后再调用 [CommitNAV](../internal/ledger/nav_publication.go)。常规入口开短事务；已有事务的调用方使用保存点，仍由外层决定最终提交。
 
