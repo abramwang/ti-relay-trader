@@ -12,8 +12,8 @@ func TestBrokerCloseRequiresExplicitWireValues(t *testing.T) {
 	start := time.Date(2026, 10, 9, 15, 0, 0, 0, timeutil.Location())
 	read := func(at time.Time, payload string) bool {
 		raw := baselineRawReply{ReceivedAt: at, Body: []byte(`{"produced_at":"` + baselineTime(at) + `","chunk":{"is_last":true},"payload":` + payload + `}`)}
-		var obs brokerCloseObservation
-		return obs.collect(raw, "2026-10-09", start, start.Add(time.Minute))
+		var obs brokerObservation
+		return obs.collect(raw, "broker_close", "2026-10-09", start, start.Add(time.Minute))
 	}
 	const asset = `{"account":{"cash_total":2,"cash_available":0,"net_asset":3,"market_value":0}}`
 	const positions = `{"items":[{"quantity":4,"sellable_qty":0}]}`
@@ -34,8 +34,41 @@ func TestBrokerCloseRequiresExplicitWireValues(t *testing.T) {
 			t.Fatal("ambiguous or contradictory value accepted", doc)
 		}
 	}
-	if read(start.Add(-time.Second), asset) || read(start.Add(2*time.Minute), positions) || closeBusinessTime("2026-10-10", start) {
+	if read(start.Add(-time.Second), asset) || read(start.Add(2*time.Minute), positions) || captureBusinessTime("broker_close", "2026-10-10", start) {
 		t.Fatal("accepted evidence outside collection window")
+	}
+}
+
+func TestOpeningEvidenceCutoff(t *testing.T) {
+	cutoff := time.Date(2026, 10, 12, 9, 15, 0, 0, timeutil.Location())
+	const day = "2026-10-12"
+	for _, tc := range []struct {
+		produced, received time.Time
+		valid              bool
+	}{
+		{cutoff.Add(-time.Second), cutoff.Add(-time.Microsecond), true},
+		{cutoff, cutoff.Add(-time.Millisecond), false},
+		{cutoff.Add(-time.Second), cutoff, false},
+		{cutoff.AddDate(0, 0, -1), cutoff.Add(-time.Millisecond), false},
+		{cutoff.Add(-time.Second), cutoff.AddDate(0, 0, 1), false},
+	} {
+		var obs brokerObservation
+		raw := baselineRawReply{ReceivedAt: tc.received.UTC(), Body: []byte(`{"produced_at":"` + tc.produced.UTC().Format(time.RFC3339Nano) + `","chunk":{"is_last":true},"payload":{"items":[]}}`)}
+		if obs.collect(raw, "open", day, cutoff.Add(-time.Minute), cutoff.Add(time.Minute)) != tc.valid {
+			t.Fatal("opening boundary", tc)
+		}
+	}
+}
+
+func TestOpeningCaptureExplicitTradeDate(t *testing.T) {
+	at := time.Date(2026, 10, 12, 9, 1, 0, 0, timeutil.Location())
+	const doc = `{"trade_date":"20261012","produced_at":"2026-10-12T09:01:00+08:00","chunk":{"is_last":true},"payload":{"items":[{"quantity":5,"sellable_qty":3,"trade_date":"2026-10-12"}]}}`
+	for _, body := range []string{doc, strings.Replace(doc, "20261012", "20261009", 1), strings.Replace(doc, `"trade_date":"2026-10-12"`, `"trade_date":"2026-10-09"`, 1)} {
+		var obs brokerObservation
+		raw := baselineRawReply{ReceivedAt: at, Body: []byte(body)}
+		if obs.collect(raw, "open", "2026-10-12", at, at) != (body == doc) {
+			t.Fatal("inconsistent date accepted or valid date refused", body)
+		}
 	}
 }
 

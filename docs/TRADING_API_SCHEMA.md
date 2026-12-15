@@ -30,6 +30,7 @@
 - GET `/v1/jobs/{job}/status`：本组服务依赖、该批账户最近一次同名任务摘要及 `execution_enabled=false`，不执行任务。
 - GET `/v1/jobs/{job}/runs`：仅该范围的 `runs/count`，默认最新一条；可传 `trade_date`（默认 100 条）及 `limit=1..500`。无记录返回空列表，查不到不借用其他批次或旧历史。
 - POST `/v1/jobs/{job}/runs`：沿用任务请求体，`report` 必须含 `job`、`ok`、`trading_day.target_trade_date`、`account_scope`（production/securities 及匹配的 `performance_only`）、`selected_account_ids`。若有 `accounts` 须逐户覆盖；快照及异常列表允许子集，不接受外部账户。仅保存报告，202 返回 `run`。无明确选户的早期失败或跳过不写入此接口。可用同一编号补记同范围同日的告警结果。
+- POST `/v1/jobs/pre_open_init/snapshots`：**写入日初 open 和报告**。使用下述原始采集请求结构，任务名改为 `pre_open_init`，不预先登记编号。只使用[盘前归档及上一交易日收盘价](TRADING_DAY_WORKFLOW.md#分组盘前快照)，不发刷新命令。
 - POST `/v1/jobs/post_close_capture/snapshots`：**写入原始收盘快照和报告**，不发查询，不估值。不能先向 `runs` 登记同一编号。详见[收盘原始采集](TRADING_DAY_WORKFLOW.md#分组收盘原始采集)。
 - POST `/v1/jobs/post_close_settlement/snapshots`：**估值并写入 close 和报告**。请求体仅 `{"run_id":"close-2","capture_run_id":"capture-2","trade_date":"2026-10-12"}`，两编号必须不同。不得预先登记该发布编号、传入价格、资金、持仓或证明。
 
@@ -39,7 +40,9 @@
 
 202 返回 `data.run`，**可能为 failed**。实际写入账户取 `report.snapshot_account_ids`，每户写入状态、持仓数和失败原因取 `report.broker_close_snapshot.result.accounts`。仅完整空页可以产生零行成功。已有任务编号、成功户已有同日 `broker_close` 或 `close` 资金或持仓行时拒绝发布（409）；存储异常整笔回滚，提交响应不明先按完整选户和日期核对历史，不自动重发。
 
-估值要求原采集的完整选户集合。指定日不复权收盘价不可验证返回 503，来源、已有收盘快照或任务编号冲突返回 409。202 仍须核对 `report.capture_run_id`、`snapshot_account_ids` 和 `settlement_snapshot.result.accounts`；部分采集失败可保留成功户，整批为 failed。普通报告不能写入或覆盖 `settlement_snapshot`。
+盘前发布的 202 回执取 `report.open_snapshot_run_id`、`snapshot_account_ids` 和 `open_snapshot.result`（含 `accounts`、`valuation_source=meridian_1d_previous_close`、`valuation_trade_date`）。缺页等逐户失败可保留其他成功户，整批为 failed。非交易日、已有日初快照或编号冲突返回 409，日历或所需价格无法核验返回 503。普通报告不能写入或覆盖 `open_snapshot`。
+
+收盘估值要求原采集的完整选户集合。指定日不复权收盘价不可验证返回 503，来源、已有收盘快照或任务编号冲突返回 409。202 仍须核对 `report.capture_run_id`、`snapshot_account_ids` 和 `settlement_snapshot.result.accounts`；部分采集失败可保留成功户，整批为 failed。普通报告不能写入或覆盖 `settlement_snapshot`。
 
 分组入口通过 GET `/v1/accounts/{account_id}/positions/baseline?account_ids=A,B&trade_date=20261012` 读取上述收盘持仓。原历史分页参数不变，`data.query.account_ids` 回显排序后的完整选户集合；缺失、跨组或不包含目标账户返回 400，已有快照与所选组不符返回 409。缺少发布证明不解释为空仓。旧单环境接口不接受 `account_ids`。
 

@@ -540,6 +540,9 @@ accounts:
 		verifyProfileBrokerClose(t, profileRequest(t, handler), liveDB, paperDB)
 		verifyProfileClose(t, live, liveDB, paperDB)
 	})
+	t.Run("pre-open from archived pages", func(t *testing.T) {
+		verifyProfileOpen(t, live, liveDB, paperDB)
+	})
 }
 
 func profileSSE(t *testing.T, server *httptest.Server, account, cursor string) func(string, string, string) string {

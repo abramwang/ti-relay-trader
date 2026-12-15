@@ -176,6 +176,13 @@ Pass the same explicit `account_ids` to `record_job_run(report, account_ids=ids)
 Omitting `account_ids` on existing list/write methods retains the legacy endpoint.
 Never retry a failed scoped request without its selection.
 
+Use `client.publish_securities_open(report, run_id=run_id, account_ids=ids)` to **write** opening
+snapshots from an unpublished `pre_open_init` report. Use a new run ID and the original selection.
+The server checks archived replies from before 09:15 Asia/Shanghai and values positive positions
+using the previous trading day's unadjusted closes. It does not submit queries. Verify
+`run["report"]["open_snapshot"]["result"]` for the valuation date and per-account outcomes.
+A failed batch can include committed accounts. Reconcile uncertain writes by ID before proceeding.
+
 `client.publish_broker_close(report, run_id=run_id, account_ids=ids)` is a separate **write** on
 the grouped API. Supply a fresh run ID and the pre-publication capture report, including the
 asset and position query terminals. It uses archived replies, not the latest account view.

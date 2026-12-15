@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 var ErrBrokerCloseConflict = errors.New("broker close publication already exists")
 
 // BrokerCloseRoute comes only from the account catalog, never the report.
+// Opening and closing captures use the same account and reply stream.
 type BrokerCloseRoute struct {
 	AccountID, NativeAccountID, BrokerID, GatewayID, ReplyStream string
 }
@@ -25,23 +27,57 @@ func (route BrokerCloseRoute) valid() bool {
 		route.ReplyStream == "relay:prod:v1:"+route.BrokerID+":"+route.GatewayID+":reply"
 }
 
-type brokerCloseObservation struct {
-	asset      trading.Asset
-	positions  []trading.Position
-	capturedAt time.Time
+type brokerObservation struct {
+	asset                         trading.Asset
+	positions                     []trading.Position
+	capturedAt                    time.Time
+	assetQueryID, positionQueryID string
+}
+
+// OpeningPricing fetches the previous trading day's marks outside the write
+// transaction. Value only applies those marks; it must not perform I/O.
+type OpeningPricing func(context.Context, string, []string) (OpeningValuation, error)
+
+type OpeningValuation struct {
+	TradeDate string
+	Value     func(trading.Asset, []trading.Position) (trading.Asset, error)
+}
+
+func (repo *Repository) PublishSecuritiesOpen(ctx context.Context, run JobRun, routes []BrokerCloseRoute, price OpeningPricing) (JobRun, error) {
+	if run.JobName != "pre_open_init" || price == nil {
+		return JobRun{}, ErrInvalidLedgerInput
+	}
+	return repo.publishBrokerCapture(ctx, run, routes, price)
 }
 
 // PublishBrokerClose writes the verified accounts and the report together.
 // An incomplete query is an account result; a storage or ownership failure
 // rolls back the entire publication. Reruns must not prune an earlier capture.
 func (repo *Repository) PublishBrokerClose(ctx context.Context, run JobRun, routes []BrokerCloseRoute) (JobRun, error) {
-	if run.ScopeDigest == "" || run.JobName != "post_close_capture" || len(routes) == 0 ||
+	if run.JobName != "post_close_capture" {
+		return JobRun{}, ErrInvalidLedgerInput
+	}
+	return repo.publishBrokerCapture(ctx, run, routes, nil)
+}
+
+func (repo *Repository) publishBrokerCapture(ctx context.Context, run JobRun, routes []BrokerCloseRoute, price OpeningPricing) (JobRun, error) {
+	kind := "broker_close"
+	conflictKinds := []string{"broker_close", "close"}
+	if price != nil {
+		kind = "open"
+		conflictKinds = []string{"open"}
+		day, _ := run.Report["trading_day"].(map[string]any)
+		if flag, provided := day["is_trading_day"]; provided && flag != true {
+			return JobRun{}, ErrInvalidLedgerInput
+		}
+	}
+	if run.ScopeDigest == "" || len(routes) == 0 ||
 		run.RunID == "" || strings.TrimSpace(run.RunID) != run.RunID || run.Skipped ||
 		(run.Status != "succeeded" && run.Status != "failed" && run.Status != "completed") ||
 		run.Report["dry_run"] != false || run.Report["skip_refresh"] != false {
 		return JobRun{}, ErrInvalidLedgerInput
 	}
-	for _, key := range []string{"broker_close_snapshot", "broker_close_snapshot_run_id", "snapshot_account_ids", "relay_job_scope"} {
+	for _, key := range []string{"broker_close_snapshot", "broker_close_snapshot_run_id", "open_snapshot", "open_snapshot_run_id", "settlement_snapshot", "snapshot_account_ids", "relay_job_scope"} {
 		if _, exists := run.Report[key]; exists {
 			return JobRun{}, ErrInvalidLedgerInput
 		}
@@ -60,9 +96,51 @@ func (repo *Repository) PublishBrokerClose(ctx context.Context, run JobRun, rout
 	for i, a := range report.Accounts {
 		byID[a.AccountID] = i
 	}
+	indices := make([]int, len(routes))
+	for i, route := range routes {
+		index, found := byID[route.AccountID]
+		if !found || !route.valid() {
+			return JobRun{}, ErrInvalidLedgerInput
+		}
+		indices[i] = index
+		delete(byID, route.AccountID)
+	}
 	db, ok := repo.exec.(*sql.DB)
 	if !ok {
-		return JobRun{}, errors.New("transactional broker close store required")
+		return JobRun{}, errors.New("transactional broker capture store required")
+	}
+	observe := func(q Queryer, i int) (brokerObservation, string, error) {
+		a := report.Accounts[indices[i]]
+		if a.SnapshotBlocked || len(a.Errors) != 0 || !a.Freshness.OK || !a.Freshness.AssetFresh || !a.Freshness.PositionsFresh {
+			return brokerObservation{}, "refresh_incomplete", nil
+		}
+		return readBrokerObservation(ctx, q, routes[i], run.TargetTradeDate, now, report, indices[i], kind)
+	}
+	var opening OpeningValuation
+	if price != nil {
+		// Only verified, positive positions may determine the upstream symbol
+		// set. Re-read each account in the publication transaction below.
+		symbols := make(map[string]struct{})
+		for i := range routes {
+			obs, reason, err := observe(db, i)
+			if err != nil {
+				return JobRun{}, err
+			}
+			if reason != "" {
+				continue
+			}
+			for _, p := range obs.positions {
+				symbols[p.Symbol+"."+string(p.Exchange)] = struct{}{}
+			}
+		}
+		opening, err = price(ctx, run.TargetTradeDate, slices.Sorted(maps.Keys(symbols)))
+		if err != nil {
+			return JobRun{}, err
+		}
+		day, err := normalizeTradeDate(opening.TradeDate)
+		if err != nil || day == "" || day != opening.TradeDate || day >= run.TargetTradeDate || opening.Value == nil {
+			return JobRun{}, ErrInvalidLedgerInput
+		}
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
@@ -81,20 +159,11 @@ func (repo *Repository) PublishBrokerClose(ctx context.Context, run JobRun, rout
 	results := make([]any, 0, len(routes))
 	published := make([]string, 0, len(routes))
 	total := 0
-	for _, route := range routes {
-		i, ok := byID[route.AccountID]
-		if !ok || !route.valid() {
-			return JobRun{}, ErrInvalidLedgerInput
-		}
-		delete(byID, route.AccountID)
-		a := report.Accounts[i]
+	for i := range routes {
+		a := report.Accounts[indices[i]]
 		item := map[string]any{"account_id": a.AccountID, "asset_snapshot_written": false}
 		results = append(results, item)
-		if a.SnapshotBlocked || len(a.Errors) != 0 || !a.Freshness.OK || !a.Freshness.AssetFresh || !a.Freshness.PositionsFresh {
-			item["errors"] = []string{"refresh_incomplete"}
-			continue
-		}
-		obs, reason, err := readBrokerClose(ctx, tx, route, run.TargetTradeDate, now, report, i)
+		obs, reason, err := observe(tx, i)
 		if err != nil {
 			return JobRun{}, err
 		}
@@ -103,29 +172,17 @@ func (repo *Repository) PublishBrokerClose(ctx context.Context, run JobRun, rout
 			continue
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM asset_snapshots WHERE account_id=$1 AND trade_date=$2::date AND snapshot_type IN ('broker_close','close')
+			SELECT 1 FROM asset_snapshots WHERE account_id=$1 AND trade_date=$2::date AND snapshot_type=ANY($3::text[])
 			UNION ALL
-			SELECT 1 FROM position_snapshots WHERE account_id=$1 AND trade_date=$2::date AND snapshot_type IN ('broker_close','close')
-		)`, a.AccountID, run.TargetTradeDate).Scan(&exists); err != nil {
+			SELECT 1 FROM position_snapshots WHERE account_id=$1 AND trade_date=$2::date AND snapshot_type=ANY($3::text[])
+		)`, a.AccountID, run.TargetTradeDate, conflictKinds).Scan(&exists); err != nil {
 			return JobRun{}, err
 		}
 		if exists {
 			return JobRun{}, ErrBrokerCloseConflict
 		}
-		base := map[string]any{"trade_date": run.TargetTradeDate, "snapshot_type": "broker_close", "source": run.JobName,
-			"run_id": run.RunID, "relay_job_scope": run.ScopeDigest, "input_snapshot_type": "",
-			"asset_query_message_id": a.Freshness.Terminals.Asset.MessageID, "position_query_message_id": a.Freshness.Terminals.Positions.MessageID}
-		assetRaw := maps.Clone(base)
-		assetRaw["asset"], assetRaw["broker_asset"] = obs.asset, obs.asset
-		if err := writer.UpsertAssetSnapshotForDate(ctx, obs.asset, run.TargetTradeDate, "broker_close", run.JobName, assetRaw, obs.capturedAt); err != nil {
+		if err := writer.writeBrokerObservation(ctx, run, kind, obs, opening); err != nil {
 			return JobRun{}, err
-		}
-		for _, p := range obs.positions {
-			positionRaw := maps.Clone(base)
-			positionRaw["position"], positionRaw["broker_position"] = p, p
-			if err := writer.UpsertPositionSnapshotWithType(ctx, p, "broker_close", run.JobName, positionRaw, obs.capturedAt); err != nil {
-				return JobRun{}, err
-			}
 		}
 		item["asset_snapshot_written"], item["captured_at"] = true, baselineTime(obs.capturedAt)
 		item["positions_count"], item["position_snapshots_written"] = len(obs.positions), len(obs.positions)
@@ -136,19 +193,22 @@ func (repo *Repository) PublishBrokerClose(ctx context.Context, run JobRun, rout
 	status := "completed"
 	if len(published) != len(routes) {
 		status, run.Status, run.Report["ok"] = "failed", "failed", false
-		run.ErrorSummary = "one or more broker close accounts lack verified query evidence"
+		run.ErrorSummary = "one or more " + kind + " accounts lack verified query evidence"
 	}
 	run.FinishedAt = repo.now()
 	run.DurationMS = max(0, run.FinishedAt.Sub(run.StartedAt).Milliseconds())
 	run.Report["snapshot_account_ids"] = published
-	run.Report["broker_close_snapshot_run_id"] = run.RunID
-	run.Report["broker_close_snapshot"] = map[string]any{
-		"ok": status == "completed", "result": map[string]any{
-			"run_id": run.RunID, "trade_date": run.TargetTradeDate, "source": run.JobName, "status": status,
-			"snapshot_type": "broker_close", "snapshot_only": true, "dry_run": false, "completed_at": baselineTime(run.FinishedAt),
-			"accounts": results, "asset_snapshots": len(published), "position_snapshots": total, "account_error_count": len(routes) - len(published),
-		},
+	run.Report[kind+"_snapshot_run_id"] = run.RunID
+	result := map[string]any{
+		"run_id": run.RunID, "trade_date": run.TargetTradeDate, "source": run.JobName, "status": status,
+		"snapshot_type": kind, "snapshot_only": price == nil, "dry_run": false, "completed_at": baselineTime(run.FinishedAt),
+		"accounts": results, "asset_snapshots": len(published), "position_snapshots": total, "account_error_count": len(routes) - len(published),
 	}
+	if price != nil {
+		result["valuation_trade_date"] = opening.TradeDate
+		result["valuation_source"] = "meridian_1d_previous_close"
+	}
+	run.Report[kind+"_snapshot"] = map[string]any{"ok": status == "completed", "result": result}
 	saved, err := writer.UpsertJobRun(ctx, run)
 	if err != nil {
 		return JobRun{}, err
@@ -159,8 +219,46 @@ func (repo *Repository) PublishBrokerClose(ctx context.Context, run JobRun, rout
 	return saved, nil
 }
 
-func readBrokerClose(ctx context.Context, tx *sql.Tx, route BrokerCloseRoute, day string, now time.Time, report baselineJobReport, index int) (brokerCloseObservation, string, error) {
-	var obs brokerCloseObservation
+func (repo *Repository) writeBrokerObservation(ctx context.Context, run JobRun, kind string, obs brokerObservation, opening OpeningValuation) error {
+	base := map[string]any{"trade_date": run.TargetTradeDate, "snapshot_type": kind, "source": run.JobName,
+		"run_id": run.RunID, "relay_job_scope": run.ScopeDigest, "input_snapshot_type": "",
+		"asset_query_message_id": obs.assetQueryID, "position_query_message_id": obs.positionQueryID}
+	asset, positions := obs.asset, obs.positions
+	if kind == "open" {
+		positions = slices.Clone(obs.positions)
+		var err error
+		asset, err = opening.Value(obs.asset, positions)
+		if err != nil {
+			return err
+		}
+		if asset.AccountID != obs.asset.AccountID || !asset.UpdatedAt.Equal(obs.asset.UpdatedAt) ||
+			asset.CashTotal != obs.asset.CashTotal || asset.CashAvailable != obs.asset.CashAvailable || asset.ReverseRepoReceivable != 0 ||
+			asset.NetAsset != asset.CashTotal+asset.MarketValue {
+			return ErrJobRunScopeConflict
+		}
+		base["valuation"] = map[string]any{"source": "meridian_1d_previous_close", "trade_date": opening.TradeDate}
+	}
+	assetRaw := maps.Clone(base)
+	assetRaw["asset"], assetRaw["broker_asset"] = asset, obs.asset
+	if err := repo.UpsertAssetSnapshotForDate(ctx, asset, run.TargetTradeDate, kind, run.JobName, assetRaw, obs.capturedAt); err != nil {
+		return err
+	}
+	for j, p := range positions {
+		old := obs.positions[j]
+		if kind == "open" && !validValuedPosition(old, p) {
+			return ErrJobRunScopeConflict
+		}
+		positionRaw := maps.Clone(base)
+		positionRaw["position"], positionRaw["broker_position"] = p, old
+		if err := repo.UpsertPositionSnapshotWithType(ctx, p, kind, run.JobName, positionRaw, obs.capturedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readBrokerObservation(ctx context.Context, tx Queryer, route BrokerCloseRoute, day string, now time.Time, report baselineJobReport, index int, kind string) (brokerObservation, string, error) {
+	var obs brokerObservation
 	terms := report.Accounts[index].Freshness.Terminals
 	if terms.Asset.MessageID == "" || terms.Positions.MessageID == "" || terms.Asset.MessageID == terms.Positions.MessageID {
 		return obs, "query_identity_missing", nil
@@ -182,33 +280,41 @@ func readBrokerClose(ctx context.Context, tx *sql.Tx, route BrokerCloseRoute, da
 	if len(meta.QualityFlags) > 0 {
 		return obs, meta.QualityFlags[0], nil
 	}
-	if asset == nil || !closeBusinessTime(day, start) || meta.SourceBrokerAccountID != firstNonEmpty(route.NativeAccountID, route.AccountID) {
+	if asset == nil || !captureBusinessTime(kind, day, start) || meta.SourceBrokerAccountID != firstNonEmpty(route.NativeAccountID, route.AccountID) {
 		return obs, "cash_source_unverified", nil
 	}
 	obs.asset = *asset
+	obs.assetQueryID, obs.positionQueryID = terms.Asset.MessageID, terms.Positions.MessageID
 	for _, page := range append(positions, assets...) {
-		if !obs.collect(page, day, start, now) {
-			return brokerCloseObservation{}, "invalid_broker_close_page", nil
+		if !obs.collect(page, kind, day, start, now) {
+			return brokerObservation{}, "invalid_" + kind + "_page", nil
 		}
 	}
 	if len(obs.positions) != len(expected) || asset.UpdatedAt.After(obs.capturedAt) {
-		return brokerCloseObservation{}, "source_generation_mismatch", nil
+		return brokerObservation{}, "source_generation_mismatch", nil
 	}
 	if len(obs.positions) == 0 && asset.MarketValue > 0 {
-		return brokerCloseObservation{}, "empty_positions_with_market_value", nil
+		return brokerObservation{}, "empty_positions_with_market_value", nil
 	}
 	return obs, "", nil
 }
 
-func closeBusinessTime(day string, at time.Time) bool {
+func captureBusinessTime(kind, day string, at time.Time) bool {
 	local := at.In(timeutil.Location())
-	return local.Format("2006-01-02") == day && local.Hour() >= 15
+	if local.Format("2006-01-02") != day {
+		return false
+	}
+	if kind == "open" {
+		return local.Hour()*60+local.Minute() < 9*60+15
+	}
+	return kind == "broker_close" && local.Hour() >= 15
 }
 
 // The legacy projection uses zero-valued fields. On new publication, require
 // the actual values on the wire before interpreting a zero as a fact.
-func (o *brokerCloseObservation) collect(raw baselineRawReply, day string, start, now time.Time) bool {
+func (o *brokerObservation) collect(raw baselineRawReply, kind, day string, start, now time.Time) bool {
 	var page struct {
+		TradeDate  string    `json:"trade_date"`
 		ProducedAt time.Time `json:"produced_at"`
 		Chunk      struct {
 			Last *bool `json:"is_last"`
@@ -228,7 +334,13 @@ func (o *brokerCloseObservation) collect(raw baselineRawReply, day string, start
 		} `json:"payload"`
 	}
 	if ValidateCurrentBaselineSourceJSON(raw.Body) != nil || json.Unmarshal(raw.Body, &page) != nil || page.Chunk.Last == nil ||
-		!closeBusinessTime(day, raw.ReceivedAt) || !closeBusinessTime(day, page.ProducedAt) || page.ProducedAt.Before(start) || page.ProducedAt.After(now) {
+		!captureBusinessTime(kind, day, raw.ReceivedAt) || !captureBusinessTime(kind, day, page.ProducedAt) || page.ProducedAt.Before(start) || page.ProducedAt.After(now) {
+		return false
+	}
+	matchesDay := func(explicit string) bool {
+		return kind != "open" || explicit == "" || explicit == day || explicit == strings.ReplaceAll(day, "-", "")
+	}
+	if !matchesDay(page.TradeDate) {
 		return false
 	}
 	if raw.ReceivedAt.After(o.capturedAt) {
@@ -241,7 +353,7 @@ func (o *brokerCloseObservation) collect(raw baselineRawReply, day string, start
 		return false
 	}
 	for _, row := range *page.Payload.Items {
-		if row.Qty == nil || row.Sellable == nil || *row.Sellable > *row.Qty {
+		if row.Qty == nil || row.Sellable == nil || *row.Sellable > *row.Qty || !matchesDay(row.TradeDate) {
 			return false
 		}
 		if *row.Qty == 0 {
@@ -249,7 +361,7 @@ func (o *brokerCloseObservation) collect(raw baselineRawReply, day string, start
 		}
 		p := row.Position
 		p.Quantity, p.SellableQty = *row.Qty, *row.Sellable
-		p.TradeDate, p.SnapshotType, p.UpdatedAt = day, "broker_close", page.ProducedAt
+		p.TradeDate, p.SnapshotType, p.UpdatedAt = day, kind, page.ProducedAt
 		p.MarketValue = float64(p.Quantity) * max(0, p.LastPrice)
 		o.positions = append(o.positions, p)
 	}

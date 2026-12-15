@@ -1136,6 +1136,16 @@ class RelayClient:
                     raise mismatch
         return data
 
+    def publish_securities_open(
+        self, report: Mapping[str, Any], *, run_id: str, account_ids: Iterable[str],
+    ) -> Mapping[str, Any]:
+        """Publish an opening snapshot from archived replies and verified previous closes.
+
+        Supply the original pre_open_init report before snapshot publication.
+        This does not refresh the broker or retry uncertain writes.
+        """
+        return self._publish_capture("pre_open_init", report, run_id, account_ids)
+
     def publish_broker_close(
         self, report: Mapping[str, Any], *, run_id: str, account_ids: Iterable[str],
     ) -> Mapping[str, Any]:
@@ -1144,20 +1154,25 @@ class RelayClient:
         A failed batch can contain committed accounts. Inspect snapshot_account_ids
         and the per-account errors; do not retry with a new run ID after a timeout.
         """
-        job = "post_close_capture"
+        return self._publish_capture("post_close_capture", report, run_id, account_ids)
+
+    def _publish_capture(
+        self, job: str, report: Mapping[str, Any], run_id: str, account_ids: Iterable[str],
+    ) -> Mapping[str, Any]:
         if (not isinstance(run_id, str) or not run_id or run_id.strip() != run_id
                 or report.get("run_id", run_id) != run_id or report.get("dry_run") is not False
                 or report.get("skip_refresh") is not False or report.get("skipped")
                 or any(key in report for key in ("broker_close_snapshot", "broker_close_snapshot_run_id", "settlement_snapshot",
-                                                 "snapshot_account_ids", "relay_job_scope"))):
+                                                 "open_snapshot", "open_snapshot_run_id", "snapshot_account_ids", "relay_job_scope"))):
             raise ValueError("a new run ID and an unpublished, refreshed capture report are required")
         payload = {"run_id": run_id, "job_name": job, "report": dict(report), "started_at": report.get("started_at")}
         day = report.get("trading_day")
         target = day.get("target_trade_date") if isinstance(day, Mapping) else None
         if not isinstance(target, str):
             raise ValueError("capture trade date required")
+        target = canonical_date(target)
         data = self._scoped_job_request(job, account_ids, "snapshots", payload=payload)
-        return self._close_receipt(data, run_id, target)
+        return self._snapshot_receipt(data, run_id, target)
 
     def publish_securities_close(
         self, *, account_ids: Iterable[str], trade_date: str, run_id: str, capture_run_id: str,
@@ -1170,25 +1185,37 @@ class RelayClient:
         target = canonical_date(trade_date)
         payload = {"trade_date": target, "run_id": run_id, "capture_run_id": capture_run_id}
         data = self._scoped_job_request("post_close_settlement", account_ids, "snapshots", payload=payload)
-        return self._close_receipt(data, run_id, target, capture_run_id)
+        return self._snapshot_receipt(data, run_id, target, capture_run_id)
 
     @staticmethod
-    def _close_receipt(
+    def _snapshot_receipt(
         data: Mapping[str, Any], run_id: str, target: str, capture_run_id: str | None = None,
     ) -> Mapping[str, Any]:
-        valued = capture_run_id is not None
+        kind, key = {
+            "pre_open_init": ("open", "open_snapshot"),
+            "post_close_capture": ("broker_close", "broker_close_snapshot"),
+            "post_close_settlement": ("close", "settlement_snapshot"),
+        }[data["scope"]["job_name"]]
         run = data["run"]
         mismatch = RelayError("inconsistent snapshot receipt; reconcile by run ID", code="ACCOUNT_SCOPE_MISMATCH")
         saved = run["report"]
-        wrapper = saved.get("settlement_snapshot" if valued else "broker_close_snapshot")
+        wrapper = saved.get(key)
         result = wrapper.get("result") if isinstance(wrapper, Mapping) else None
         if (run.get("run_id") != run_id or not isinstance(result, Mapping) or result.get("run_id") != run_id
-                or result.get("snapshot_type") != ("close" if valued else "broker_close")
+                or result.get("snapshot_type") != kind
                 or str(result.get("trade_date")).replace("-", "") != target.replace("-", "")
-                or result.get("snapshot_only") is not (not valued) or result.get("dry_run") is not False):
+                or result.get("snapshot_only") is not (kind == "broker_close") or result.get("dry_run") is not False):
             raise mismatch
-        if valued and (saved.get("capture_run_id") != capture_run_id or result.get("input_snapshot_type") != "broker_close"
-                       or result.get("source") != "post_close_settlement"):
+        if kind == "open":
+            try:
+                previous = canonical_date(result.get("valuation_trade_date"))
+            except ValueError as exc:
+                raise mismatch from exc
+            if (previous >= target or saved.get("open_snapshot_run_id") != run_id
+                    or result.get("source") != "pre_open_init" or result.get("valuation_source") != "meridian_1d_previous_close"):
+                raise mismatch
+        if kind == "close" and (saved.get("capture_run_id") != capture_run_id or result.get("input_snapshot_type") != "broker_close"
+                               or result.get("source") != "post_close_settlement"):
             raise mismatch
         rows = result.get("accounts")
         ids = data["scope"]["account_ids"]
@@ -1209,11 +1236,15 @@ class RelayClient:
             elif row.get("asset_snapshot_written") is not False or not row.get("errors"):
                 raise mismatch
         complete = written == ids
-        if valued and (not written or result.get("position_snapshots") != positions or saved.get("ok") is not complete
-                       or run.get("status") != ("succeeded" if complete else "failed")):
+        if kind == "close" and (not written or saved.get("ok") is not complete
+                                or run.get("status") != ("succeeded" if complete else "failed")):
             raise mismatch
-        if (saved.get("snapshot_account_ids") != written or result.get("asset_snapshots") != len(written)
-                or result.get("account_error_count") != len(ids) - len(written)
+        if kind != "broker_close" and (type(result.get("position_snapshots")) is not int
+                                        or result["position_snapshots"] != positions):
+            raise mismatch
+        if (saved.get("snapshot_account_ids") != written
+                or type(result.get("asset_snapshots")) is not int or result["asset_snapshots"] != len(written)
+                or type(result.get("account_error_count")) is not int or result["account_error_count"] != len(ids) - len(written)
                 or wrapper.get("ok") is not complete or result.get("status") != ("completed" if complete else "failed")
                 or (not complete and (run.get("status") != "failed" or saved.get("ok") is not False))):
             raise mismatch

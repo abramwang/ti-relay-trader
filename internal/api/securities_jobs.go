@@ -179,6 +179,10 @@ type brokerClosePublisher interface {
 	PublishBrokerClose(context.Context, ledger.JobRun, []ledger.BrokerCloseRoute) (ledger.JobRun, error)
 }
 
+type securitiesOpenPublisher interface {
+	PublishSecuritiesOpen(context.Context, ledger.JobRun, []ledger.BrokerCloseRoute, ledger.OpeningPricing) (ledger.JobRun, error)
+}
+
 func (job securitiesJob) record(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
@@ -194,21 +198,30 @@ func (job securitiesJob) record(w http.ResponseWriter, r *http.Request) {
 	publish := strings.HasSuffix(r.URL.Path, "/snapshots")
 	_, supplied := run.Report["broker_close_snapshot"]
 	_, valued := run.Report["settlement_snapshot"]
-	if err != nil || run.JobName != job.name || !job.matchesReport(run) || supplied || valued ||
-		(publish && (job.name != "post_close_capture" || !job.matchesSelection(run.Report["accounts"], true))) {
+	_, opening := run.Report["open_snapshot"]
+	if err != nil || run.JobName != job.name || !job.matchesReport(run) || supplied || valued || opening ||
+		(publish && ((job.name != "post_close_capture" && job.name != "pre_open_init") || !job.matchesSelection(run.Report["accounts"], true))) {
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "report does not match job scope", nil)
 		return
 	}
 	run.ScopeDigest = job.digest
 	var saved ledger.JobRun
-	if publish {
+	switch {
+	case publish && job.name == "pre_open_init":
+		store, ok := job.server.jobs.(securitiesOpenPublisher)
+		if !ok {
+			httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "opening snapshot publisher unavailable", nil)
+			return
+		}
+		saved, err = store.PublishSecuritiesOpen(r.Context(), run, job.routes(), job.server.openingValuation)
+	case publish:
 		store, ok := job.server.jobs.(brokerClosePublisher)
 		if !ok {
 			httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "broker close publisher unavailable", nil)
 			return
 		}
 		saved, err = store.PublishBrokerClose(r.Context(), run, job.routes())
-	} else {
+	default:
 		saved, err = job.server.jobs.UpsertJobRun(r.Context(), run)
 	}
 	if err != nil {
@@ -220,8 +233,12 @@ func (job securitiesJob) record(w http.ResponseWriter, r *http.Request) {
 
 func writeJobLedgerError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, errNotTradingDay):
+		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeConflict, "opening date is not a trading day", nil)
+	case errors.Is(err, errUnverifiedCalendar):
+		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "opening valuation calendar unavailable; no snapshots written", nil)
 	case errors.Is(err, ledger.ErrBrokerCloseConflict):
-		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeConflict, "closing snapshot or run already exists", nil)
+		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeConflict, "snapshot or run already exists", nil)
 	case errors.Is(err, ledger.ErrClosePriceUnavailable):
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "verified historical closing prices unavailable; no snapshots written", nil)
 	case errors.Is(err, ledger.ErrJobRunScopeConflict):

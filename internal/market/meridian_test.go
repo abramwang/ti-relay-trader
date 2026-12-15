@@ -14,6 +14,53 @@ import (
 	"ti-relay-trader/internal/config"
 )
 
+func TestVerifiedTradingDayStatusRequiresDatedEvidence(t *testing.T) {
+	const requested = "2026-10-12"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		valid  bool
+	}{
+		{"trade day", 200, `{"data":{"date":20261012,"is_trading_day":true,"previous_or_current_trading_date":"2026-10-12"}}`, true},
+		{"holiday", 200, `{"data":{"date":"2026-10-12","is_trading_day":false,"previous_or_current_trading_date":20261009}}`, true},
+		{"http failure", 503, `{"data":{"date":20261012,"is_trading_day":true,"previous_or_current_trading_date":20261012}}`, false},
+		{"application failure", 200, `{"ok":false,"data":{"date":20261012,"is_trading_day":true,"previous_or_current_trading_date":20261012}}`, false},
+		{"missing date", 200, `{"data":{"is_trading_day":true,"previous_or_current_trading_date":20261012}}`, false},
+		{"wrong day", 200, `{"data":{"date":20261009,"is_trading_day":true,"previous_or_current_trading_date":20261009}}`, false},
+		{"missing flag", 200, `{"data":{"date":20261012,"previous_or_current_trading_date":20261012}}`, false},
+		{"invalid flag", 200, `{"data":{"date":20261012,"is_trading_day":2,"previous_or_current_trading_date":20261012}}`, false},
+		{"invalid date", 200, `{"data":{"date":20261012.1,"is_trading_day":true,"previous_or_current_trading_date":20261012}}`, false},
+		{"missing prior", 200, `{"data":{"date":20261012,"is_trading_day":false}}`, false},
+		{"future", 200, `{"data":{"date":20261012,"is_trading_day":false,"previous_or_current_trading_date":20261013}}`, false},
+		{"contradictory", 200, `{"data":{"date":20261012,"is_trading_day":true,"previous_or_current_trading_date":20261009}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tradingDayPath || r.URL.Query().Get("date") != "20261012" {
+					t.Errorf("invalid request %v", r.URL)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			client, err := NewMeridianClient(config.MarketConfig{BaseURL: server.URL, TimeoutSeconds: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = client.VerifiedTradingDayStatus(t.Context(), requested); (err == nil) != tc.valid {
+				t.Fatal("calendar evidence", err)
+			}
+			if tc.name == "missing date" {
+				legacy, err := client.TradingDayStatus(t.Context(), requested)
+				if err != nil || legacy.Date != "20261012" {
+					t.Fatal("legacy date fallback changed", legacy, err)
+				}
+			}
+		})
+	}
+}
+
 func TestMarketSnapshotsUsesPreviousTradingDayForNonTradingDay(t *testing.T) {
 	var snapshotQuery url.Values
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

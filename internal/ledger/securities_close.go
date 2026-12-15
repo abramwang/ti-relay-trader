@@ -139,7 +139,7 @@ func (repo *Repository) PublishSecuritiesClose(ctx context.Context, b Securities
 			item["errors"] = []string{"broker_capture_unavailable"}
 			continue
 		}
-		obs, reason, err := readBrokerClose(ctx, tx, route, b.TradeDate, started, report, j)
+		obs, reason, err := readBrokerObservation(ctx, tx, route, b.TradeDate, started, report, j, "broker_close")
 		if err != nil {
 			return JobRun{}, err
 		}
@@ -210,7 +210,7 @@ func (repo *Repository) PublishSecuritiesClose(ctx context.Context, b Securities
 	return saved, nil
 }
 
-func (b SecuritiesClose) matchesSource(s baselineSnapshot, obs brokerCloseObservation) bool {
+func (b SecuritiesClose) matchesSource(s baselineSnapshot, obs brokerObservation) bool {
 	if !s.Exists || !snapshotScopeMatches(s, b.CaptureScope) || s.Raw.RunID != b.CaptureRunID || s.Raw.Source != "post_close_capture" ||
 		s.Raw.CaptureRunID != "" || s.Raw.InputSnapshotType != "" || !s.CapturedAt.Equal(obs.capturedAt) ||
 		!baselineAssetFactEqual(s.Raw.Asset, &obs.asset) || !baselineAssetFactEqual(s.Raw.BrokerAsset, &obs.asset) || len(s.Rows) != len(obs.positions) {
@@ -230,7 +230,13 @@ func (b SecuritiesClose) matchesSource(s baselineSnapshot, obs brokerCloseObserv
 	return true
 }
 
-func (repo *Repository) writeValuedClose(ctx context.Context, b SecuritiesClose, obs brokerCloseObservation, value CloseValuer) error {
+func validValuedPosition(old, p trading.Position) bool {
+	return p.AccountID == old.AccountID && p.Symbol == old.Symbol && p.Exchange == old.Exchange && p.Quantity == old.Quantity &&
+		p.SellableQty == old.SellableQty && p.TradeDate == old.TradeDate && p.UpdatedAt.Equal(old.UpdatedAt) &&
+		p.LastPrice > 0 && p.MarketValue == p.LastPrice*float64(p.Quantity)
+}
+
+func (repo *Repository) writeValuedClose(ctx context.Context, b SecuritiesClose, obs brokerObservation, value CloseValuer) error {
 	// Read fills with the same transaction as the source verification. Page by
 	// ledger offset, never the terminal's default first page.
 	var fills []trading.Fill
@@ -268,7 +274,7 @@ func (repo *Repository) writeValuedClose(ctx context.Context, b SecuritiesClose,
 	}
 	for i, p := range positions {
 		old := obs.positions[i]
-		if p.AccountID != old.AccountID || p.Symbol != old.Symbol || p.Exchange != old.Exchange || p.Quantity != old.Quantity || p.SellableQty != old.SellableQty || p.LastPrice <= 0 || p.MarketValue <= 0 {
+		if !validValuedPosition(old, p) {
 			return ErrJobRunScopeConflict
 		}
 		p.SnapshotType = "close"

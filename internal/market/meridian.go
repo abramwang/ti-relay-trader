@@ -495,11 +495,40 @@ func (client *MeridianClient) previousOrCurrentTradingDate(ctx context.Context, 
 }
 
 func (client *MeridianClient) TradingDayStatus(ctx context.Context, date string) (TradingDayStatus, error) {
+	return client.tradingDayStatus(ctx, date, false)
+}
+
+// VerifiedTradingDayStatus requires an explicit date echo and a consistent
+// calendar response. UI defaults and inferred dates cannot prove a valuation.
+func (client *MeridianClient) VerifiedTradingDayStatus(ctx context.Context, date string) (TradingDayStatus, error) {
+	return client.tradingDayStatus(ctx, date, true)
+}
+
+func calendarDate(value any) string {
+	if n, ok := value.(float64); ok && n != float64(int64(n)) {
+		return ""
+	}
+	text := meridianDateString(value)
+	layout := "20060102"
+	if len(text) == 10 {
+		layout = "2006-01-02"
+	}
+	day, err := time.Parse(layout, text)
+	if err != nil {
+		return ""
+	}
+	return day.Format("20060102")
+}
+
+func (client *MeridianClient) tradingDayStatus(ctx context.Context, date string, strict bool) (TradingDayStatus, error) {
 	if client == nil {
 		return TradingDayStatus{}, errors.New("meridian client is nil")
 	}
 	values := url.Values{}
 	queryDate := compactMeridianDate(strings.TrimSpace(date))
+	if strict && calendarDate(date) == "" {
+		return TradingDayStatus{}, errors.New("invalid valuation calendar date")
+	}
 	if queryDate == "" {
 		queryDate = client.today()
 	}
@@ -516,12 +545,24 @@ func (client *MeridianClient) TradingDayStatus(ctx context.Context, date string)
 		Date:                         meridianDateString(data["date"]),
 		PreviousOrCurrentTradingDate: meridianDateString(data["previous_or_current_trading_date"]),
 	}
-	if status.Date == "" {
-		status.Date = queryDate
-	}
 	if isTradingDay, ok := meridianBool(data["is_trading_day"]); ok {
 		status.IsTradingDay = isTradingDay
 		status.IsTradingDayKnown = true
+	}
+	if strict {
+		if response.StatusCode != http.StatusOK || response.Payload["error"] != nil || response.Payload["ok"] == false || !status.IsTradingDayKnown {
+			return TradingDayStatus{}, errors.New("unverified trading day status")
+		}
+		if n, ok := data["is_trading_day"].(float64); ok && n != 0 && n != 1 {
+			return TradingDayStatus{}, errors.New("invalid trading day flag")
+		}
+		day, prev := calendarDate(data["date"]), calendarDate(data["previous_or_current_trading_date"])
+		if prev == "" || day != queryDate || prev > day || status.IsTradingDay != (prev == day) {
+			return TradingDayStatus{}, errors.New("inconsistent trading day evidence")
+		}
+	}
+	if status.Date == "" {
+		status.Date = queryDate
 	}
 	return status, nil
 }

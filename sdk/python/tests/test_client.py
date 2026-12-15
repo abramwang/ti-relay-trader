@@ -1369,6 +1369,41 @@ class RelayClientTest(unittest.TestCase):
                 self.client.list_job_runs(job_names=[job], account_ids=["a", "b"])
             self.assertEqual(err.exception.code, "ACCOUNT_SCOPE_MISMATCH")
 
+    def test_grouped_open_validates_previous_close_and_per_account_failures(self):
+        job = "pre_open_init"
+        scope = {"job_name": job, "environment": "production", "asset_class": "securities",
+                 "performance_only": False, "account_ids": ["a", "b"]}
+        report = {"job": job, "selected_account_ids": ["b", "a"], "ok": True, "account_scope": scope,
+                  "dry_run": False, "skip_refresh": False, "trading_day": {"target_trade_date": "20261012"}}
+        rows = [{"account_id": "a", "asset_snapshot_written": True, "positions_count": 1, "position_snapshots_written": 1},
+                {"account_id": "b", "asset_snapshot_written": False, "errors": ["refresh_incomplete"]}]
+        result = {"run_id": "open", "snapshot_type": "open", "snapshot_only": False, "source": job,
+                  "dry_run": False, "trade_date": "2026-10-12", "status": "failed",
+                  "valuation_trade_date": "2026-10-09", "valuation_source": "meridian_1d_previous_close",
+                  "accounts": rows, "asset_snapshots": 1, "position_snapshots": 1, "account_error_count": 1}
+        saved = dict(report, ok=False, snapshot_account_ids=["a"], open_snapshot_run_id="open",
+                     open_snapshot={"ok": False, "result": result})
+        run = {"run_id": "open", "job_name": job, "status": "failed", "report": saved}
+        args = {"run_id": "open", "account_ids": ["b", "a"]}
+        with patch.object(self.client, "_request", return_value={"scope": scope, "run": run}) as call:
+            self.assertEqual(self.client.publish_securities_open(report, **args), run)
+            call.assert_called_once_with("POST", "/v1/jobs/pre_open_init/snapshots", query={"account_ids": "a,b"},
+                                         json_body={"job_name": job, "run_id": "open", "report": report, "started_at": None})
+        for changes in ({"valuation_trade_date": "20261012"}, {"valuation_trade_date": None},
+                        {"valuation_source": "meridian_level1_last"}, {"source": "post_close_capture"},
+                        {"position_snapshots": True}, {"accounts": rows[::-1]}, {"snapshot_type": "close"}):
+            bad = dict(saved, open_snapshot={"ok": False, "result": dict(result, **changes)})
+            response = {"scope": scope, "run": dict(run, report=bad)}
+            with patch.object(self.client, "_request", return_value=response) as call, self.assertRaises(RelayError):
+                self.client.publish_securities_open(report, **args)
+            self.assertEqual(call.call_count, 1)
+        with patch.object(self.client, "_request") as call:
+            for bad in (saved, dict(report, dry_run=True), dict(report, skip_refresh=True),
+                        dict(report, job="post_close_capture"), dict(report, selected_account_ids=["b"])):
+                with self.assertRaises(ValueError):
+                    self.client.publish_securities_open(bad, **args)
+            call.assert_not_called()
+
     def test_grouped_broker_close_publishes_exactly_once_and_checks_each_result(self):
         job = "post_close_capture"
         scope = {"job_name": job, "environment": "production", "asset_class": "securities",

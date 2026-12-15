@@ -18,6 +18,21 @@ import (
 	"ti-relay-trader/internal/trading"
 )
 
+func snapshotProfileRequest(t *testing.T, cfg config.Config, live *sql.DB, upstream string) profileCall {
+	t.Helper()
+	client, err := market.NewMeridianClient(config.MarketConfig{BaseURL: upstream, TimeoutSeconds: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := ledger.NewRepository(live)
+	cfg.Service.Mode = config.ModeAPI
+	h, err := api.NewSecuritiesHandler([]api.SecuritiesProfile{{Config: cfg, Dependencies: api.Dependencies{Market: client, Jobs: repo, Settlements: repo}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return profileRequest(t, h)
+}
+
 func verifyProfileClose(t *testing.T, cfg config.Config, live, paper *sql.DB) {
 	t.Helper()
 	const bar = `{"security_id":"000001.SZ","trade_date":"20261012","close":10}`
@@ -35,17 +50,8 @@ func verifyProfileClose(t *testing.T, cfg config.Config, live, paper *sql.DB) {
 		fmt.Fprintf(w, `{"data":[%s]}`, bars.Load())
 	}))
 	defer upstream.Close()
-	client, err := market.NewMeridianClient(config.MarketConfig{BaseURL: upstream.URL, TimeoutSeconds: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
 	repo := ledger.NewRepository(live)
-	cfg.Service.Mode = config.ModeAPI
-	h, err := api.NewSecuritiesHandler([]api.SecuritiesProfile{{Config: cfg, Dependencies: api.Dependencies{Market: client, Jobs: repo, Settlements: repo}}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	call := profileRequest(t, h)
+	call := snapshotProfileRequest(t, cfg, live, upstream.URL)
 	ctx := t.Context()
 	const path = "/v1/jobs/post_close_settlement/snapshots?account_ids=900004,900001"
 	const baseline = "/v1/accounts/900001/positions/baseline?account_ids=900001,900004&trade_date="
