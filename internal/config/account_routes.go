@@ -37,13 +37,14 @@ type AccountBinding struct {
 }
 
 type RouteProfile struct {
-	SourceID                string         `yaml:"source_id" json:"-"`
-	Environment             Environment    `yaml:"environment"`
-	AssetClass              AssetClass     `yaml:"asset_class"`
-	URL                     string         `yaml:"url" json:"-"`
-	Database                DatabaseConfig `yaml:"database" json:"-"`
-	WorkerHealthAddr        string         `yaml:"worker_health_addr" json:"-"`
-	CredentialAdminTokenEnv string         `yaml:"credential_admin_token_env" json:"-"`
+	SourceID                  string         `yaml:"source_id" json:"-"`
+	Environment               Environment    `yaml:"environment"`
+	AssetClass                AssetClass     `yaml:"asset_class"`
+	URL                       string         `yaml:"url" json:"-"`
+	Database                  DatabaseConfig `yaml:"database" json:"-"`
+	WorkerHealthAddr          string         `yaml:"worker_health_addr" json:"-"`
+	CredentialAdminTokenEnv   string         `yaml:"credential_admin_token_env" json:"-"`
+	PerformancePublishEnabled bool           `yaml:"performance_publish_enabled"`
 }
 
 // Keep the mixed catalog separate from Config: single-connection services must
@@ -160,6 +161,9 @@ func validateRouteProfiles(profiles map[string]RouteProfile) error {
 				return fmt.Errorf("redis_profiles.%s: require a distinct securities worker loopback address", name)
 			}
 			workers[addr] = true
+		}
+		if p.PerformancePublishEnabled && (p.AssetClass != AssetSecurities || p.Environment != EnvironmentProduction) {
+			return fmt.Errorf("redis_profiles.%s: performance publication requires production securities", name)
 		}
 		if key := p.CredentialAdminTokenEnv; key != "" {
 			if p.AssetClass != AssetSecurities || !profileAdminEnv.MatchString(key) || tokens[key] {
@@ -326,6 +330,7 @@ func (routes *AccountRoutes) securitiesConfig(name, healthAddr string, mode Mode
 		AutoRefresh:    AutoRefreshConfig{Enabled: new(bool)},
 	}
 	if mode == ModeAPI {
+		cfg.Performance.ProfilePublishEnabled = p.PerformancePublishEnabled
 		cfg.Operations.CredentialAdminEnabled = p.CredentialAdminTokenEnv != ""
 		cfg.Operations.CredentialAdminTokenEnv = p.CredentialAdminTokenEnv
 		cfg.Service.SecuritiesCommandRegistration = p.Environment == EnvironmentTest

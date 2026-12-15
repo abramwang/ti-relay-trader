@@ -30,21 +30,41 @@ func (r *PerformanceRead) Close() { r.view.Close() }
 
 // Use the worker's durable reply binding, not its current run ID. Verify the
 // moving archive anchor but exclude it from the stable API/CLI comparison.
-func BeginPerformanceRead(ctx context.Context, cfg config.Config, repo *ledger.Repository, id string) (*PerformanceRead, error) {
+func performanceBinding(cfg config.Config, id string) (config.AccountRouteConfig, string, error) {
 	a, ok := cfg.ProfileJobAccount(id, true)
 	opt, err := redis.ParseURL(cfg.Redis.URL)
-	if err != nil || !ok || repo == nil || cfg.AccountProfile() == "" || cfg.Redis.ProfileSourceID == "" {
+	if err != nil || !ok || cfg.AccountProfile() == "" || cfg.Redis.ProfileSourceID == "" {
+		return a, "", ledger.ErrLedgerCaptureBinding
+	}
+	return a, profileBinding(cfg, opt.DB, a.StreamPrefix), nil
+}
+
+func performanceScope(cfg config.Config, a config.AccountRouteConfig, identity, binding string) PerformanceScope {
+	raw, _ := json.Marshal([]string{"securities.performance.v1", identity, binding, a.AccountID, a.BrokerID, a.GatewayID})
+	return PerformanceScope{Environment: cfg.Service.Environment, AssetClass: config.AssetSecurities,
+		AccountID: a.AccountID, BrokerID: a.BrokerID, GatewayID: a.GatewayID, ScopeSHA256: profileDigest(string(raw))}
+}
+
+func BeginPerformanceRead(ctx context.Context, cfg config.Config, repo *ledger.Repository, id string) (*PerformanceRead, error) {
+	a, binding, err := performanceBinding(cfg, id)
+	if err != nil || repo == nil {
 		return nil, ledger.ErrLedgerCaptureBinding
 	}
-	binding := profileBinding(cfg, opt.DB, a.StreamPrefix)
 	view, store, err := repo.BeginProfileRead(ctx, cfg.Database.ExpectedName, a.StreamPrefix+":"+SuffixReply, binding)
 	if err != nil {
 		return nil, err
 	}
-	raw, _ := json.Marshal([]string{"securities.performance.v1", view.IdentityDigest(), binding, a.AccountID, a.BrokerID, a.GatewayID})
-	return &PerformanceRead{
-		view: view, Store: store,
-		Scope: PerformanceScope{Environment: cfg.Service.Environment, AssetClass: config.AssetSecurities,
-			AccountID: id, BrokerID: a.BrokerID, GatewayID: a.GatewayID, ScopeSHA256: profileDigest(string(raw))},
-	}, nil
+	return &PerformanceRead{view: view, Store: store, Scope: performanceScope(cfg, a, view.IdentityDigest(), binding)}, nil
+}
+
+func BeginPerformancePublication(ctx context.Context, cfg config.Config, repo *ledger.Repository, id string) (*ledger.ProfilePublication, PerformanceScope, error) {
+	a, binding, err := performanceBinding(cfg, id)
+	if err != nil || repo == nil || cfg.Service.Mode != config.ModeAPI || !cfg.Performance.ProfilePublishEnabled {
+		return nil, PerformanceScope{}, ledger.ErrLedgerCaptureBinding
+	}
+	pub, err := repo.BeginProfilePublication(ctx, cfg.Database.ExpectedName, a.StreamPrefix+":"+SuffixReply, binding, id)
+	if err != nil {
+		return nil, PerformanceScope{}, err
+	}
+	return pub, performanceScope(cfg, a, pub.IdentityDigest(), binding), nil
 }

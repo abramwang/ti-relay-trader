@@ -3,17 +3,19 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 )
 
 var ErrPerformanceInputs = errors.New("grouped performance snapshots not verified")
 
 type PerformanceInputs struct {
-	BaselineID           string `json:"baseline_id"`
-	OpenRunID            string `json:"open_run_id"`
-	OpeningValuationDate string `json:"opening_valuation_date"`
-	CaptureRunID         string `json:"capture_run_id"`
-	CloseRunID           string `json:"close_run_id"`
+	BaselineID            string `json:"baseline_id"`
+	OpenRunID             string `json:"open_run_id"`
+	OpeningValuationDate  string `json:"opening_valuation_date"`
+	OpeningSnapshotSHA256 string `json:"opening_snapshot_sha256"`
+	CaptureRunID          string `json:"capture_run_id"`
+	CloseRunID            string `json:"close_run_id"`
 }
 
 // VerifyPerformanceInputs must share the caller's ledger snapshot with both
@@ -96,6 +98,13 @@ SELECT (SELECT count(*) = 2 FROM asset_snapshots
 	if !match {
 		return empty, ErrPerformanceInputs
 	}
+	// The close baseline already pins the published close and capture. Include
+	// the verified opening facts, not just an operator-supplied run name.
+	openFacts, err := json.Marshal(open)
+	if err != nil {
+		return empty, err
+	}
 	return PerformanceInputs{BaselineID: b.BaselineID, OpenRunID: raw.RunID, OpeningValuationDate: result.ValuationTradeDate,
-		CaptureRunID: b.CaptureRunID, CloseRunID: b.SourceRunID}, nil
+		OpeningSnapshotSHA256: baselineHash(openFacts),
+		CaptureRunID:          b.CaptureRunID, CloseRunID: b.SourceRunID}, nil
 }

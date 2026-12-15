@@ -52,16 +52,24 @@ func (repo *Repository) BeginProfileRead(ctx context.Context, expected, replyStr
 		return nil, nil, err
 	}
 	reader := NewRepository(view.tx)
+	if err := view.verifyProfileReply(ctx, replyStream, binding); err != nil {
+		view.Close()
+		return nil, nil, err
+	}
+	return view, reader, nil
+}
+
+func (view *ProfileReview) verifyProfileReply(ctx context.Context, replyStream, binding string) error {
+	reader := NewRepository(view.tx)
 	cp, err := reader.GetStreamCheckpoint(ctx, replyStream)
 	anchor, _ := cp.Metadata["profile_body_sha256"].(string)
 	cmp, idErr := CompareCurrentBaselineStreamIDs(cp.LastStreamID, "0")
 	if err != nil || cp.Role != "reply" || cp.StreamKey != replyStream || idErr != nil || cmp <= 0 ||
 		cp.Metadata["profile_binding_sha256"] != binding || !validHandoffToken(anchor) ||
 		checkArchiveAnchor(ctx, view.tx, replyStream, cp.LastStreamID, anchor) != nil {
-		view.Close()
-		return nil, nil, ErrLedgerCaptureBinding
+		return ErrLedgerCaptureBinding
 	}
-	return view, reader, nil
+	return nil
 }
 
 func (r *ProfileReview) SameLedger(other *ProfileReview) bool {

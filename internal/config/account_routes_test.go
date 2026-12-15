@@ -133,6 +133,9 @@ func TestSecuritiesAPIConfigs(t *testing.T) {
 		t.Fatalf("API projection: %v", err)
 	}
 	live, paper := cfgs[0], cfgs[1]
+	if live.Performance.ProfilePublishEnabled || paper.Performance.ProfilePublishEnabled {
+		t.Fatal("profile publication must be disabled by default")
+	}
 	if live.AccountProfile() != "live" || live.Service.Mode != ModeAPI || live.EmbeddedLedgerSyncEnabled() ||
 		len(live.Accounts) != 1 || live.Accounts[0].TradingEnabled || live.Service.SecuritiesCommandRegistration ||
 		!live.Operations.CredentialAdminEnabled || live.Operations.CredentialAdminTokenEnv != "RELAY_LIVE_CREDENTIAL_ADMIN_TOKEN" {
@@ -146,7 +149,20 @@ func TestSecuritiesAPIConfigs(t *testing.T) {
 	if _, err := routes.SecuritiesWorkerConfig("live", paper.Worker.HealthAddr); err == nil {
 		t.Fatal("worker bound to another group's health endpoint")
 	}
+	enabled, err := DecodeAccountRoutes(strings.NewReader(strings.Replace(plan, "  live:", "  live:\n    performance_publish_enabled: true", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected, err := enabled.SecuritiesAPIConfigs()
+	if err != nil || !projected[0].Performance.ProfilePublishEnabled || projected[0].Performance.SettingsWriteEnabled ||
+		projected[0].Accounts[0].TradingEnabled || projected[1].Performance.ProfilePublishEnabled {
+		t.Fatal("performance publication must be limited to the selected API", err)
+	}
+	if worker, err := enabled.SecuritiesWorkerConfig("live", live.Worker.HealthAddr); err != nil || worker.Performance.ProfilePublishEnabled {
+		t.Fatal("worker inherited performance write mode", err)
+	}
 	for _, bad := range []string{
+		strings.Replace(plan, "  paper:", "  paper:\n    performance_publish_enabled: true", 1),
 		strings.Replace(plan, "19235", "19234", 1),
 		strings.Replace(plan, "127.0.0.1", "0.0.0.0", 1),
 		strings.Replace(plan, "RELAY_LIVE_", "RELAY_", 1),

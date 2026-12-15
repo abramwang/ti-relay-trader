@@ -49,13 +49,21 @@ relayctl performance-scope-check -config "$ACCOUNT_ROUTES" -account "$ACCOUNT_ID
 
 命令只读指定账户所在的 PostgreSQL，不访问 Redis、Meridian 或柜台。退出成功且 `matched=true` 才表示两端[账本归属](ARCHITECTURE.md#证券选户与任务)一致；失败不换配置重试。读[单户绩效](TRADING_API_SCHEMA.md#证券分组绩效)时向 SDK 传同一 `expected_scope_sha256`，即使空结果也须匹配。
 
-这不是复算命令，不给旧 `performance-rebuild` 增加写权限或自动切换账本。分组绩效发布和日任务执行尚未接入。
+这不是复算命令，不给旧 `performance-rebuild` 增加写权限或自动切换账本。分组日任务尚未接入。
 
 ## 分组绩效预演
 
 在上述比对通过后，用[SDK 示例](../sdk/python/README.md#grouped-performance-preview)获取该日完整收盘基线，再对同一户调用 `preview_securities_performance`。传盘前、盘后采集和收盘估值共用的原始账户集合，即便其中部分账户不参与绩效。三次选户不一致时暂不支持预演。接口只算目标户，允许其他户失败，但目标户的开闭盘发布及查询证据必须完整。
 
 预演需访问 Meridian，不向柜台查询。先看 `status`，再分别看 `cost_ledger` 和 `economic_nav` 的状态与质量标记。任一阻断则整体为 `blocked`，不能视为成功；`preview` 也不构成发布凭证。不要把暂定净值、估算成本或空仓解释为已完成权威复算。
+
+## 分组绩效发布
+
+仅供受控的回环证券 API。路由清单的生产证券组 `performance_publish_enabled` 默认关闭，只投影到该组 API；不能给 TEST 或期货组开启。目标账户还须启用且明确参与绩效。不继承旧站点的设置写权限，不启用交易、柜台查询或定时任务。
+
+先核对上节预演，再用[单独的发布请求](../sdk/python/README.md#grouped-performance-publication)传回同一组参数和 `expected_preview_sha256`。服务端重新验证账本、开闭盘归档与采集集合，重取行情并计算。摘要核对来源和拟写入的经济结果，忽略本次计算时钟及新版本编号；摘要本身不授权。行情请求结束后才锁定已读快照等记录。外部行情与数据库并非同一原子快照。
+
+每次仅处理目标户当日的首次发布。成本、暂定 NAV、同日对账在同一事务提交；同内容重交仅复用，已有孤立成本、不同版本或对账已变化时不自动覆盖。响应不明确时按同账户、日期和账本重新读取净值及对账，对照主键、版本、对账 ID 和同日 `details.grouped_preview_sha256`，不能据超时自动补发。未接入旧版修订、整批任务或权威复算。
 
 ## 净值原子发布
 

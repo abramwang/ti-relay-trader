@@ -73,7 +73,7 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 				httpx.WriteNotFound(w, r)
 				return
 			}
-			if r.Method == http.MethodPost && !strings.HasPrefix(r.URL.Path, "/v1/admin/") {
+			if r.Method == http.MethodPost && !strings.HasPrefix(pattern, "POST /v1/admin/") && pattern != publishPerformancePath {
 				a, found := s.cfg.AccountRoute(id)
 				trade := strings.HasPrefix(r.URL.Path, "/v1/orders")
 				if !found || !a.Enabled || (trade && (!a.TradingEnabled || !s.cfg.Service.SecuritiesCommandRegistration || s.cfg.Service.Environment != config.EnvironmentTest)) {
@@ -98,6 +98,9 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 			s.handleProfilePerformance(w, r, r.PathValue("account"), kind)
 		})
 	}
+	bind(publishPerformancePath, func(s *Server, w http.ResponseWriter, r *http.Request) {
+		s.handleProfilePerformance(w, r, r.PathValue("account"), "publish")
+	})
 	for _, path := range []string{"asset", "positions", "orders", "fills", "fees"} {
 		bind("POST /v1/accounts/{account}/"+path+"/refresh", (*Server).handleAccountPath)
 	}

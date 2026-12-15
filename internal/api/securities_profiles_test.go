@@ -66,6 +66,7 @@ func TestSecuritiesProfileDispatch(t *testing.T) {
 	}
 	preview := "/v1/accounts/live-001/performance/preview?account_ids=live-001&trade_date=20261215&baseline_id=pb-" +
 		strings.Repeat("b", 64) + "&expected_scope_sha256=" + strings.Repeat("c", 64)
+	publish := strings.Replace(preview, "preview?", "publish?", 1) + "&expected_preview_sha256=" + strings.Repeat("d", 64)
 	for _, tc := range []struct {
 		method, path, body string
 		status             int
@@ -90,6 +91,12 @@ func TestSecuritiesProfileDispatch(t *testing.T) {
 		{"GET", strings.Replace(preview, "sha256=c", "sha256=C", 1), "", 400, ""},
 		{"GET", strings.ReplaceAll(preview, "live-001", "paper-001"), "", 403, ""},
 		{"POST", preview, "{}", 404, ""},
+		{"GET", publish, "", 404, ""},
+		{"POST", publish, "{}", 403, ""},
+		{"POST", publish, `{"persist":true}`, 400, ""},
+		{"POST", strings.ReplaceAll(publish, "live-001", "paper-001"), "", 403, ""},
+		{"POST", publish + "&expected_preview_sha256=" + strings.Repeat("d", 64), "", 400, ""},
+		{"POST", publish + "&environment=production", "", 400, ""},
 		{"GET", "/v1/accounts/live-001/performance/daily?trade_date=20261215", "", 503, ""},
 		{"GET", "/v1/accounts/paper-001/performance/economic-nav?trade_date=20261215", "", 403, ""},
 		{"GET", "/v1/accounts/live-001/performance/series?trade_date=20261215&environment=production", "", 400, ""},

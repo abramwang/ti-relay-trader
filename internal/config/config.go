@@ -94,13 +94,14 @@ type MarketConfig struct {
 }
 
 type PerformanceConfig struct {
-	SettingsWriteEnabled bool    `yaml:"settings_write_enabled"`
-	FormulaVersion       string  `yaml:"formula_version"`
-	ETFT0FrictionRate    float64 `yaml:"etf_t0_friction_rate"`
-	AutoToleranceCNY     float64 `yaml:"auto_tolerance_cny"`
-	AutoToleranceBP      float64 `yaml:"auto_tolerance_bp"`
-	WarningToleranceCNY  float64 `yaml:"warning_tolerance_cny"`
-	WarningToleranceBP   float64 `yaml:"warning_tolerance_bp"`
+	ProfilePublishEnabled bool    `yaml:"-" json:"-"`
+	SettingsWriteEnabled  bool    `yaml:"settings_write_enabled"`
+	FormulaVersion        string  `yaml:"formula_version"`
+	ETFT0FrictionRate     float64 `yaml:"etf_t0_friction_rate"`
+	AutoToleranceCNY      float64 `yaml:"auto_tolerance_cny"`
+	AutoToleranceBP       float64 `yaml:"auto_tolerance_bp"`
+	WarningToleranceCNY   float64 `yaml:"warning_tolerance_cny"`
+	WarningToleranceBP    float64 `yaml:"warning_tolerance_bp"`
 }
 
 type OperationsConfig struct {

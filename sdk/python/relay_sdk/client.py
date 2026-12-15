@@ -1358,9 +1358,9 @@ class RelayClient:
 
     def get_performance_scope(self, *, account_id: str) -> Mapping[str, Any]:
         """Read a grouped production ledger binding for CLI comparison or pinned reads."""
-        return self._performance_read("scope", account_id, {}, None)["scope"]
+        return self._performance_request("scope", account_id, {}, None)["scope"]
 
-    def _performance_read(
+    def _performance_request(
         self, kind: str, account_id: str | None, query: Mapping[str, Any], expected: str | None,
     ) -> Mapping[str, Any]:
         pinned = expected is not None
@@ -1371,7 +1371,8 @@ class RelayClient:
                     or account_id in {".", ".."} or any(c in account_id for c in "/%,")):
                 raise ValueError("one explicit logical account required")
         account_id = self._resolve_account(account_id)
-        data = self._request("GET", f"/v1/accounts/{parse.quote(account_id, safe='')}/performance/{kind}", query=query)
+        method = "POST" if kind == "publish" else "GET"
+        data = self._request(method, f"/v1/accounts/{parse.quote(account_id, safe='')}/performance/{kind}", query=query)
         if kind != "scope" and not pinned and "scope" not in data:
             return data  # Legacy single-environment response.
         mismatch = RelayError("unverified performance scope", code="ACCOUNT_SCOPE_MISMATCH")
@@ -1382,7 +1383,7 @@ class RelayClient:
                 or not isinstance(scope.get("scope_sha256"), str) or not re.fullmatch("[0-9a-f]{64}", scope["scope_sha256"])
                 or (pinned and scope["scope_sha256"] != expected)):
             raise mismatch
-        if kind in {"scope", "preview"}:
+        if kind in {"scope", "preview", "publish"}:
             return data
         start = canonical_date(query.get("trade_date") or query.get("date_from"))
         end = canonical_date(query.get("trade_date") or query.get("date_to"))
@@ -1415,20 +1416,40 @@ class RelayClient:
         baseline_id: str, expected_scope_sha256: str,
     ) -> Mapping[str, Any]:
         """Preview one production account using its original snapshot group, without publishing."""
+        return self._securities_performance(account_id, account_ids, trade_date, baseline_id, expected_scope_sha256, None)
+
+    def publish_securities_performance(
+        self, *, account_id: str, account_ids: Iterable[str], trade_date: str,
+        baseline_id: str, expected_scope_sha256: str, expected_preview_sha256: str,
+    ) -> Mapping[str, Any]:
+        """Publish the pinned grouped preview once. Verify the ledger after any ambiguous outcome."""
+        if not isinstance(expected_preview_sha256, str) or not re.fullmatch("[0-9a-f]{64}", expected_preview_sha256):
+            raise ValueError("a lowercase preview SHA256 is required to publish")
+        return self._securities_performance(account_id, account_ids, trade_date, baseline_id,
+                                            expected_scope_sha256, expected_preview_sha256)
+
+    def _securities_performance(
+        self, account_id: str, account_ids: Iterable[str], trade_date: str,
+        baseline_id: str, expected_scope_sha256: str, digest: str | None,
+    ) -> Mapping[str, Any]:
         ids = self._job_account_ids(account_ids)
         day = canonical_date(trade_date)
         if account_id not in ids or expected_scope_sha256 is None:
             raise ValueError("the selected account and a pinned performance scope are required")
         if not isinstance(baseline_id, str) or not re.fullmatch("pb-[0-9a-f]{64}", baseline_id):
             raise ValueError("an explicit close baseline ID is required")
-        data = self._performance_read("preview", account_id, {
+        query = {
             "account_ids": ",".join(ids), "trade_date": day, "baseline_id": baseline_id,
             "expected_scope_sha256": expected_scope_sha256,
-        }, expected_scope_sha256)
-        mismatch = RelayError("unverified performance preview", code="ACCOUNT_SCOPE_MISMATCH")
+        }
+        kind = "preview"
+        if digest is not None:
+            kind = "publish"
+            query["expected_preview_sha256"] = digest
+        data = self._performance_request(kind, account_id, query, expected_scope_sha256)
+        mismatch = RelayError("unverified performance " + kind, code="ACCOUNT_SCOPE_MISMATCH")
         inputs = data.get("inputs")
         if (data.get("trade_date") != day or data.get("account_ids") != ids
-                or data.get("preview_only") is not True or data.get("persisted") is not False
                 or not isinstance(inputs, Mapping) or inputs.get("baseline_id") != baseline_id
                 or any(not isinstance(inputs.get(k), str) or not inputs[k].strip()
                        for k in ("open_run_id", "capture_run_id", "close_run_id"))):
@@ -1438,6 +1459,23 @@ class RelayClient:
         except ValueError as exc:
             raise mismatch from exc
         if previous >= day:
+            raise mismatch
+        if digest is not None:
+            if (data.get("preview_sha256") != digest or data.get("persisted") is not True
+                    or data.get("preview_only", False) is not False or data.get("status") != "provisional"
+                    or data.get("publication") not in ("created", "reused")
+                    or data.get("cost_status") not in ("calculated", "estimated")
+                    or type(data.get("cost_rows")) is not int or data["cost_rows"] < 0
+                    or any(type(data.get(k)) is not int or data[k] < 1 for k in ("version", "performance_nav_pk"))
+                    or not isinstance(data.get("reconciliation_id"), str) or not data["reconciliation_id"].strip()
+                    or not isinstance(inputs.get("opening_snapshot_sha256"), str)
+                    or not re.fullmatch("[0-9a-f]{64}", inputs["opening_snapshot_sha256"])):
+                raise mismatch
+            return data
+        if data.get("preview_only") is not True or data.get("persisted") is not False:
+            raise mismatch
+        if "preview_sha256" in data and (not isinstance(data["preview_sha256"], str)
+                                         or not re.fullmatch("[0-9a-f]{64}", data["preview_sha256"])):
             raise mismatch
 
         def matches(row: Any) -> bool:
@@ -1453,7 +1491,13 @@ class RelayClient:
         rows = cost.get("positions")
         if rows is not None and (not isinstance(rows, list) or not all(map(matches, rows))):
             raise mismatch
-        blocked = "blocked" in (cost["status"], nav["status"])
+        summary = cost.get("summary", {})
+        flags = cost.get("quality_flags") or []
+        if not isinstance(summary, Mapping) or not isinstance(flags, list):
+            raise mismatch
+        blocked = ("blocked" in (cost["status"], nav["status"])
+                   or summary.get("t0_residual_buckets", 0) != 0 or summary.get("t0_component_buckets", 0) != 0
+                   or "t0_residual_preview_only" in flags)
         if data.get("status") != ("blocked" if blocked else "preview"):
             raise mismatch
         return data
@@ -1467,7 +1511,7 @@ class RelayClient:
     ) -> Mapping[str, Any]:
         """Return one account's daily close equity and PnL summary."""
 
-        return self._performance_read("daily", account_id, {"trade_date": trade_date}, expected_scope_sha256)
+        return self._performance_request("daily", account_id, {"trade_date": trade_date}, expected_scope_sha256)
 
     def get_performance_contributions(
         self,
@@ -1529,7 +1573,7 @@ class RelayClient:
     ) -> Mapping[str, Any]:
         """Return close-equity performance series for an account."""
 
-        return self._performance_read("series", account_id, {
+        return self._performance_request("series", account_id, {
             "date_from": date_from, "date_to": date_to, "benchmark_security_id": benchmark_security_id,
         }, expected_scope_sha256)
 
@@ -1677,7 +1721,7 @@ class RelayClient:
     ) -> list[Mapping[str, Any]]:
         """Return current versioned economic NAV rows from relay's ledger."""
 
-        data = self._performance_read("economic-nav", account_id, {
+        data = self._performance_request("economic-nav", account_id, {
             "trade_date": trade_date, "date_from": date_from, "date_to": date_to,
         }, expected_scope_sha256)
         navs = data.get("navs", [])
@@ -1694,7 +1738,7 @@ class RelayClient:
     ) -> list[Mapping[str, Any]]:
         """Return economic NAV reconciliation rows from relay's ledger."""
 
-        data = self._performance_read("nav-reconciliations", account_id, {
+        data = self._performance_request("nav-reconciliations", account_id, {
             "trade_date": trade_date, "date_from": date_from, "date_to": date_to,
         }, expected_scope_sha256)
         items = data.get("reconciliations", [])

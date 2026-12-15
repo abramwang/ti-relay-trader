@@ -241,6 +241,8 @@ U3c 同一隔离演练中，`production_job_history_during_paper_outage` 在仿�
 
 `pre-open_from_archived_pages` 使用临时双库及本地行情夹具，验证周一取上周五未复权收盘价、零现金、完整空仓与缺末页区分、09:15 截止、缺价、禁止覆盖、写入回滚及 open/close 同日共存。未接入真实柜台或行情。
 
+`scoped_performance_preview` 复用上述归档验证预演与显式首次发布。覆盖默认关闭、选户/来源/行情变化、重算期间快照并发更新、旧成本拒绝、对账写失败整户回滚、同内容复用和成本篡改拒绝。直接联查成本、净值及对账三表，不以 HTTP 成功代替落库验收。
+
 `broker_close_from_archived_pages` 在流检查结束后向临时库写入合成归档，覆盖完整空持仓和缺末页同批、跨流、资金市值不符、旧快照及编号冲突。第二户持仓写入故障必须回滚前一户资金、持仓和任务报告。随后使用本地 HTTP 日线夹具验证收盘估值、资金纳秒时间、逆回购时点、同批选户基线及篡改保护，不连接真实柜台或 Meridian。
 
 [单户净值原子发布](../cmd/relay-docs/nav_publication_test.go)可单独用临时 PostgreSQL 运行，不依赖 Redis。验证并发首发、幂等复用、版本冲突、对账写失败、外层事务中的编码错误、T+1 与人工审核交错。确认输出为 PASS 而非 SKIP。

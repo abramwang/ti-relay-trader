@@ -239,6 +239,28 @@ This grouped GET validates opening and closing publications and uses Meridian fo
 `blocked` returns diagnostic results, not a successful calculation. Neither status writes
 costs, NAV or reconciliation records. There is no legacy or unpinned fallback.
 
+### Grouped performance publication
+
+Only for a separately authorized first publication on a production securities
+profile with `performance_publish_enabled` (off by default). After reviewing the
+preview, use the same inputs and its exact digest:
+
+```python
+if preview["status"] != "preview":
+    raise ValueError("blocked preview")
+receipt = client.publish_securities_performance(
+    **args, trade_date=day, account_ids=group, baseline_id=snapshot.baseline.baseline_id,
+    expected_preview_sha256=preview["preview_sha256"],
+)
+print(receipt["publication"], receipt["performance_nav_pk"], receipt["reconciliation_id"])
+```
+
+The server recalculates and compares the proposal. Costs, provisional NAV and
+same-day reconciliation commit together for one account. An exact replay
+returns `reused`; this endpoint does not revise prior publications. On conflict,
+timeout or a mismatched receipt, read back the NAV and reconciliation before
+deciding what to do. Do not retry automatically.
+
 ## Recoverable Event Stream
 
 On the opt-in grouped securities API, specify one logical account per stream

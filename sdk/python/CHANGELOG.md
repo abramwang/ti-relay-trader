@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `publish_securities_performance` for an explicitly enabled first publication
+  pinned to the grouped preview digest. Verify the returned version, cost status
+  and reconciliation identity without falling back to legacy rebuilds.
+
 - Add `preview_securities_performance` for a grouped, read-only cost and NAV preview
   pinned to one production account, ledger fingerprint, snapshot group and close baseline.
 
