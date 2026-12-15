@@ -75,6 +75,8 @@ PYTHONPATH=src:sdk/python python3 -m relay.jobs.performance_plan \
 
 ## 分组绩效预演
 
+上面的核对命令追加 `--preview` 可按同一份计划逐户试算。只处理 `preview_candidate`，另返回 `previews` 和 `preview_counts`。每户比对完整账本范围、三个批次、收盘基线、开盘估值日及快照摘要。已发布和待复核户不取价；单户 `blocked`（业务阻断）或 `preview_error`（取数失败、证据变化等）保留原因，继续其余户并退出 2。只有 `preview` 提供可供后续复核的 `preview_sha256`，不触发写入。
+
 在上述比对通过后，用[SDK 示例](../sdk/python/README.md#grouped-performance-preview)获取该日完整收盘基线，再对同一户调用 `preview_securities_performance`。传盘前、盘后采集和收盘估值共用的原始账户集合，即便其中部分账户不参与绩效。三次选户不一致时暂不支持预演。接口只算目标户，允许其他户失败，但目标户的开闭盘发布及查询证据必须完整。
 
 预演需访问 Meridian，不向柜台查询。先看 `status`，再分别看 `cost_ledger` 和 `economic_nav` 的状态与质量标记。任一阻断则整体为 `blocked`，不能视为成功；`preview` 也不构成发布凭证。不要把暂定净值、估算成本或空仓解释为已完成权威复算。

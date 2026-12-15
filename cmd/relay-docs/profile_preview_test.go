@@ -139,6 +139,7 @@ func verifyProfilePreview(t *testing.T, cfg config.Config, db *sql.DB, scope str
 		}
 	}
 	check(empty, "blocked", "missing_performance_inception")
+	previewPlanCLI(t, cfg, db, upstream.URL, scope, "blocked", 2)
 	if _, err := ledger.NewRepository(db).UpsertPerformanceInception(ctx, ledger.PerformanceInception{
 		AccountID: "900001", InceptionDate: "2026-10-09", Status: "confirmed", CleanStart: true, OpeningCash: 100,
 		RawPayload: map[string]any{"native": "private-fixture"}, Description: "private-fixture", ConfirmedBy: "private-fixture",
@@ -146,6 +147,7 @@ func verifyProfilePreview(t *testing.T, cfg config.Config, db *sql.DB, scope str
 		t.Fatal(err)
 	}
 	check(empty, "preview", `"open_run_id":"empty"`, `"capture_run_id":"capture-1"`, `"close_run_id":"close-1"`, `"close_economic_nav":100`)
+	previewPlanCLI(t, cfg, db, upstream.URL, scope, "preview", 0)
 	if bars.Load() != 0 {
 		t.Fatal("empty account borrowed another day's positions")
 	}
@@ -304,23 +306,47 @@ func verifyProfilePlanCLI(t *testing.T, cfg config.Config, db *sql.DB, upstream,
 	if err := json.Unmarshal([]byte(resp), &other); err != nil || other.Data.Scope.Digest == scope {
 		t.Fatal("shared gateway needs distinct fingerprints", err)
 	}
-	server := httptest.NewServer(h)
-	defer server.Close()
-	cmd := exec.CommandContext(t.Context(), "python3", "-m", "relay.jobs.performance_plan",
-		"--base-url", server.URL, "--snapshot-account-id", "900004", "--snapshot-account-id", "900001",
-		"--scope", "900004="+other.Data.Scope.Digest, "--scope", "900001="+scope, "--trade-date", "20261009",
-		"--open-run-id", "empty", "--capture-run-id", "capture-1", "--close-run-id", "close-1")
-	cmd.Dir = "../.."
-	cmd.Env = []string{"PYTHONPATH=src:sdk/python", "PYTHONDONTWRITEBYTECODE=1"}
-	body, err := cmd.CombinedOutput()
+	body := performanceCLI(t, h, "performance_plan", scope, 2, "--scope", "900004="+other.Data.Scope.Digest)
 	var result struct {
 		Plan   ledger.PerformancePlan
 		Counts map[string]int
 	}
-	if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 || json.Unmarshal(body, &result) != nil ||
+	if json.Unmarshal(body, &result) != nil ||
 		result.Counts["preview_candidate"] != 1 || result.Counts["review_required"] != 1 ||
 		len(result.Plan.Rows) != 2 || result.Plan.Rows[0].AccountID != "900001" ||
 		result.Plan.Rows[1].AccountID != "900004" || result.Plan.Rows[1].Reason == "" {
-		t.Fatalf("grouped performance plan failed: %v %s", err, body)
+		t.Fatalf("grouped performance plan failed: %s", body)
 	}
+}
+
+func previewPlanCLI(t *testing.T, cfg config.Config, db *sql.DB, upstream, scope, status string, code int) {
+	t.Helper()
+	body := performanceCLI(t, snapshotProfileHandler(t, cfg, db, upstream), "performance_plan", scope, code, "--preview")
+	var result struct {
+		Previews []struct {
+			Status string
+			Digest string `json:"preview_sha256"`
+		}
+	}
+	if json.Unmarshal(body, &result) != nil || len(result.Previews) != 1 || result.Previews[0].Status != status ||
+		(len(result.Previews[0].Digest) == 64) != (status == "preview") {
+		t.Fatalf("unexpected grouped preview: %s", body)
+	}
+}
+
+func performanceCLI(t *testing.T, h http.Handler, module, scope string, code int, extra ...string) []byte {
+	t.Helper()
+	server := httptest.NewServer(h)
+	defer server.Close()
+	args := []string{"-m", "relay.jobs." + module, "--base-url", server.URL,
+		"--snapshot-account-id", "900004", "--snapshot-account-id", "900001", "--scope", "900001=" + scope,
+		"--trade-date", "20261009", "--open-run-id", "empty", "--capture-run-id", "capture-1", "--close-run-id", "close-1"}
+	cmd := exec.CommandContext(t.Context(), "python3", append(args, extra...)...)
+	cmd.Dir = "../.."
+	cmd.Env = []string{"PYTHONPATH=src:sdk/python", "PYTHONDONTWRITEBYTECODE=1"}
+	body, err := cmd.CombinedOutput()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code || strings.Contains(string(body), "private-fixture") {
+		t.Fatalf("unexpected command outcome: %v %s", err, body)
+	}
+	return body
 }

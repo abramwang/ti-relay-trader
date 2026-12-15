@@ -6,6 +6,8 @@ import argparse
 import json
 import re
 import sys
+from collections import Counter
+from http.client import HTTPException
 from urllib import request
 
 from relay_sdk import RelayClient, RelayError
@@ -16,8 +18,51 @@ class _LocalOnly(request.HTTPRedirectHandler):
         return None
 
 
+def preview_accounts(client: RelayClient, selection: dict) -> list[dict]:
+    """Price candidates only. Never carry an unverified digest into a later write."""
+    rows = []
+    for source, scope in zip(selection["plan"]["accounts"], selection["account_scopes"]):
+        account = source["account_id"]
+        row = {"account_id": account, "status": source["status"]}
+        rows.append(row)
+        if source["status"] != "preview_candidate":
+            if "reason" in source:
+                row["reason"] = source["reason"]
+            continue
+        inputs = source["inputs"]
+        try:
+            result = client.preview_securities_performance(
+                account_id=account, account_ids=selection["snapshot_account_ids"],
+                expected_scope_sha256=scope["scope_sha256"], trade_date=selection["trade_date"],
+                baseline_id=inputs["baseline_id"],
+            )
+        except (RelayError, OSError, HTTPException, ValueError):
+            row.update(status="preview_error", reason="preview_unavailable")
+            continue
+        if result["scope"] != scope or result["inputs"] != inputs:
+            row.update(status="preview_error", reason="snapshot_or_binding_changed")
+            continue
+        cost, nav = result["cost_ledger"], result["economic_nav"]
+        flags = [source.get("quality_flags", []) for source in (cost, nav)]
+        formula = nav.get("formula_version")
+        if (not isinstance(formula, str) or not formula or nav["nav"].get("formula_version") != formula
+                or not all(isinstance(items, list) and all(isinstance(f, str) for f in items) for items in flags)):
+            row.update(status="preview_error", reason="invalid_calculation_evidence")
+            continue
+        row.update(cost_status=cost["status"], cost_rows=len(cost.get("positions") or []),
+                   nav_status=nav["status"], formula_version=formula, quality_flags=sorted(set(flags[0] + flags[1])))
+        if result["status"] == "blocked":
+            row.update(status="blocked", reason="calculation_blocked")
+        elif not result.get("preview_sha256"):
+            row.update(status="preview_error", reason="preview_digest_missing")
+        else:
+            row.update(status="preview", preview_sha256=result["preview_sha256"])
+    return rows
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--preview", action="store_true", help="also calculate candidates with historical prices, without writing")
     parser.add_argument("--base-url", required=True, help="grouped loopback API, with explicit port")
     parser.add_argument("--trade-date", required=True)
     parser.add_argument("--snapshot-account-id", required=True, action="append", help="repeat for the full capture group")
@@ -42,14 +87,21 @@ def main(argv: list[str] | None = None) -> int:
             snapshot_account_ids=args.snapshot_account_id, expected_scopes=scopes, trade_date=args.trade_date,
             open_run_id=args.open_run_id, capture_run_id=args.capture_run_id, close_run_id=args.close_run_id,
         )
-    except (ValueError, RelayError) as exc:
-        code = exc.code if isinstance(exc, RelayError) else "INVALID_SELECTION"
+    except (ValueError, RelayError, OSError, HTTPException) as exc:
+        code = exc.code if isinstance(exc, RelayError) else "PLAN_UNAVAILABLE"
         print(json.dumps({"error": code, "read_only": True}), file=sys.stderr)
         return 1
     states = [row["status"] for row in result["plan"]["accounts"]]
     counts = {key: states.count(key) for key in ("preview_candidate", "existing_grouped", "review_required")}
-    print(json.dumps({**result, "counts": counts}, ensure_ascii=False))
-    return 2 if counts["review_required"] else 0
+    output = {**result, "counts": counts}
+    if args.preview:
+        previews = preview_accounts(client, result)
+        output["previews"] = previews
+        output["preview_counts"] = Counter(row["status"] for row in previews)
+    print(json.dumps(output, ensure_ascii=False))
+    if counts["review_required"] or any(row["status"] in ("blocked", "preview_error") for row in output.get("previews", [])):
+        return 2
+    return 0
 
 
 if __name__ == "__main__":
