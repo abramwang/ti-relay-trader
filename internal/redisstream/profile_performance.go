@@ -46,15 +46,37 @@ func performanceScope(cfg config.Config, a config.AccountRouteConfig, identity, 
 }
 
 func BeginPerformanceRead(ctx context.Context, cfg config.Config, repo *ledger.Repository, id string) (*PerformanceRead, error) {
-	a, binding, err := performanceBinding(cfg, id)
-	if err != nil || repo == nil {
-		return nil, ledger.ErrLedgerCaptureBinding
-	}
-	view, store, err := repo.BeginProfileRead(ctx, cfg.Database.ExpectedName, a.StreamPrefix+":"+SuffixReply, binding)
+	view, store, scopes, err := BeginPerformanceGroupRead(ctx, cfg, repo, []string{id})
 	if err != nil {
 		return nil, err
 	}
-	return &PerformanceRead{view: view, Store: store, Scope: performanceScope(cfg, a, view.IdentityDigest(), binding)}, nil
+	return &PerformanceRead{view: view, Store: store, Scope: scopes[0]}, nil
+}
+
+// Shared gateways share a reply checkpoint, but never an account fingerprint.
+func BeginPerformanceGroupRead(ctx context.Context, cfg config.Config, repo *ledger.Repository, ids []string) (*ledger.ProfileReview, *ledger.Repository, []PerformanceScope, error) {
+	if repo == nil || len(ids) == 0 {
+		return nil, nil, nil, ledger.ErrLedgerCaptureBinding
+	}
+	bindings := make(map[string]string)
+	routes := make([]config.AccountRouteConfig, len(ids))
+	for i, id := range ids {
+		a, binding, err := performanceBinding(cfg, id)
+		stream := a.StreamPrefix + ":" + SuffixReply
+		if prior, seen := bindings[stream]; err != nil || (seen && prior != binding) {
+			return nil, nil, nil, ledger.ErrLedgerCaptureBinding
+		}
+		routes[i], bindings[stream] = a, binding
+	}
+	view, store, err := repo.BeginProfileGroupRead(ctx, cfg.Database.ExpectedName, bindings)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	scopes := make([]PerformanceScope, len(ids))
+	for i, a := range routes {
+		scopes[i] = performanceScope(cfg, a, view.IdentityDigest(), bindings[a.StreamPrefix+":"+SuffixReply])
+	}
+	return view, store, scopes, nil
 }
 
 func BeginPerformancePublication(ctx context.Context, cfg config.Config, repo *ledger.Repository, id string) (*ledger.ProfilePublication, PerformanceScope, error) {

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -59,6 +61,46 @@ func verifyProfilePreview(t *testing.T, cfg config.Config, db *sql.DB, scope str
 	}))
 	defer upstream.Close()
 	call := snapshotProfileRequest(t, cfg, db, upstream.URL)
+	planPath := "/v1/jobs/performance_daily/plan?snapshot_account_ids=900004,900001&account_ids=900001&expected_scope_sha256=" + scope
+	planDay := planPath + "&trade_date=20261012&open_run_id=open-valid&capture_run_id=capture-2&close_run_id=close-2"
+	planEmpty := planPath + "&trade_date=20261009&open_run_id=empty&capture_run_id=capture-1&close_run_id=close-1"
+	checkPlan := func(path, status, reason string) ledger.PerformancePlan {
+		t.Helper()
+		before := calls.Load()
+		body := call("GET", path, "", "", 200)
+		var out struct {
+			Data struct{ Plan ledger.PerformancePlan }
+		}
+		if err := json.Unmarshal([]byte(body), &out); err != nil || len(out.Data.Plan.Rows) != 1 ||
+			calls.Load() != before || strings.Contains(body, "070001A") || strings.Contains(body, "private-fixture") ||
+			!strings.Contains(body, `"read_only":true`) || !strings.Contains(body, `"execution_enabled":false`) {
+			t.Fatal("unsafe plan", err, body)
+		}
+		row := out.Data.Plan.Rows[0]
+		if row.AccountID != "900001" || row.Status != status || row.Reason != reason ||
+			(status != "review_required" && row.Inputs == nil) {
+			t.Fatal("unexpected plan", body)
+		}
+		return out.Data.Plan
+	}
+	for query, code := range map[string]int{
+		planDay + "&persist=true": 400, planDay + "&account_ids=900001": 400,
+		strings.Replace(planDay, scope, "malformed", 1):                           400,
+		strings.Replace(planDay, "900004,", "", 1):                                409,
+		strings.Replace(planDay, "900004,", "900002,", 1):                         400,
+		strings.Replace(planDay, "&account_ids=900001", "&account_ids=900004", 1): 400,
+		strings.Replace(planDay, scope, strings.Repeat("0", 64), 1):               409,
+		strings.Replace(planDay, "capture-2", "capture-1", 1):                     409,
+	} {
+		call("GET", query, "", "", code)
+	}
+	call("GET", planDay, "{}", "", 400)
+	partial := checkPlan(planEmpty, "preview_candidate", "")
+	if strings.Join(partial.CaptureIDs, ",") != "900001" || strings.Join(partial.CloseIDs, ",") != "900001" {
+		t.Fatal("failed sibling treated as published", partial)
+	}
+	checkPlan(planDay, "preview_candidate", "")
+	verifyProfilePlanCLI(t, cfg, db, upstream.URL, scope)
 	path := func(day string) string {
 		query := "account_ids=900004,900001&trade_date=" + day
 		body := call("GET", "/v1/accounts/900001/positions/baseline?"+query, "", "", 200)
@@ -181,6 +223,7 @@ func verifyProfilePreview(t *testing.T, cfg config.Config, db *sql.DB, scope str
 		t.Fatal(err)
 	}
 	write("POST", target, "", "", 409)
+	checkPlan(planDay, "review_required", "cost_without_nav")
 	checkRows(1)
 	exec("DELETE FROM performance_position_cost_states WHERE account_id='900001' AND trade_date='20261012' AND close_total_cost=11")
 	checkRows(0)
@@ -190,6 +233,10 @@ func verifyProfilePreview(t *testing.T, cfg config.Config, db *sql.DB, scope str
 			if !strings.Contains(body, field) {
 				t.Fatal("unexpected publication", body)
 			}
+		}
+		current := checkPlan(planDay, "existing_grouped", "").Rows[0]
+		if current.NAVVersions != 1 || current.CostRows != 1 || !strings.HasSuffix(target, current.RecordedPreview) || current.RecordedPreview == "" {
+			t.Fatal("missing original version evidence", current)
 		}
 		checkRows(3)
 	}
@@ -206,6 +253,10 @@ func verifyProfilePreview(t *testing.T, cfg config.Config, db *sql.DB, scope str
 		t.Fatal("published facts differ", err)
 	}
 	exec("UPDATE performance_position_cost_states SET close_total_cost=1 WHERE trade_date='20261012'")
+	checkPlan(planDay, "review_required", "publication_evidence_mismatch")
+	exec("UPDATE performance_nav_versions SET is_current=false WHERE trade_date='20261012'")
+	checkPlan(planDay, "review_required", "existing_version_review")
+	exec("UPDATE performance_nav_versions SET is_current=true WHERE trade_date='20261012'")
 	write("POST", target, "", "", 409)
 	before := calls.Load()
 	for _, stmt := range []string{
@@ -218,9 +269,58 @@ func verifyProfilePreview(t *testing.T, cfg config.Config, db *sql.DB, scope str
 	}
 	call("GET", day, "", "", 409)
 	call("GET", empty, "", "", 409)
+	checkPlan(planEmpty, "review_required", "snapshot_evidence_unverified")
+	checkPlan(planDay, "review_required", "snapshot_evidence_unverified")
 	write("POST", target, "", "", 409)
 	checkRows(3)
 	if calls.Load() != before {
 		t.Fatal("unsafe preview", calls.Load(), before)
+	}
+	exec(`UPDATE job_runs SET report_json=jsonb_set(report_json, '{broker_close_snapshot,result,position_snapshots}', '999')
+		WHERE run_id='capture-2'`)
+	call("GET", planDay, "", "", 409)
+}
+
+func verifyProfilePlanCLI(t *testing.T, cfg config.Config, db *sql.DB, upstream, scope string) {
+	t.Helper()
+	// Include the failed sibling as a performance target too, without changing
+	// the snapshot group or making it eligible for publication.
+	cfg.Accounts = slices.Clone(cfg.Accounts)
+	for i, a := range cfg.Accounts {
+		if a.AccountID == "900004" {
+			enabled := true
+			cfg.Accounts[i].ProfilePerformanceEnabled = &enabled
+		}
+	}
+	h := snapshotProfileHandler(t, cfg, db, upstream)
+	resp := profileRequest(t, h)("GET", "/v1/accounts/900004/performance/scope", "", "", 200)
+	var other struct {
+		Data struct {
+			Scope struct {
+				Digest string `json:"scope_sha256"`
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(resp), &other); err != nil || other.Data.Scope.Digest == scope {
+		t.Fatal("shared gateway needs distinct fingerprints", err)
+	}
+	server := httptest.NewServer(h)
+	defer server.Close()
+	cmd := exec.CommandContext(t.Context(), "python3", "-m", "relay.jobs.performance_plan",
+		"--base-url", server.URL, "--snapshot-account-id", "900004", "--snapshot-account-id", "900001",
+		"--scope", "900004="+other.Data.Scope.Digest, "--scope", "900001="+scope, "--trade-date", "20261009",
+		"--open-run-id", "empty", "--capture-run-id", "capture-1", "--close-run-id", "close-1")
+	cmd.Dir = "../.."
+	cmd.Env = []string{"PYTHONPATH=src:sdk/python", "PYTHONDONTWRITEBYTECODE=1"}
+	body, err := cmd.CombinedOutput()
+	var result struct {
+		Plan   ledger.PerformancePlan
+		Counts map[string]int
+	}
+	if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 || json.Unmarshal(body, &result) != nil ||
+		result.Counts["preview_candidate"] != 1 || result.Counts["review_required"] != 1 ||
+		len(result.Plan.Rows) != 2 || result.Plan.Rows[0].AccountID != "900001" ||
+		result.Plan.Rows[1].AccountID != "900004" || result.Plan.Rows[1].Reason == "" {
+		t.Fatalf("grouped performance plan failed: %v %s", err, body)
 	}
 }

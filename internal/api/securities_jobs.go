@@ -83,6 +83,9 @@ func (job securitiesJob) routes() []ledger.BrokerCloseRoute {
 }
 
 func bindSecuritiesJobs(mux *http.ServeMux, accounts map[string]*Server) {
+	mux.HandleFunc("GET /v1/jobs/performance_daily/plan", func(w http.ResponseWriter, r *http.Request) {
+		performancePlan(w, r, accounts)
+	})
 	bind := func(pattern string, status bool) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")

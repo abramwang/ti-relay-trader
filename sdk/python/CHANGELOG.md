@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `plan_securities_performance` to verify a grouped securities day's snapshot
+  cohort, performance subset, ledger fingerprints and existing versions without publishing.
+
 - Reject missing or malformed economic NAV and job history lists and inconsistent counts.
   A failed ledger read must not be interpreted as an empty account history.
 

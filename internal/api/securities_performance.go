@@ -37,6 +37,14 @@ func (h performanceHistory) write(w http.ResponseWriter, r *http.Request, data m
 	httpx.WriteOK(w, r, http.StatusOK, data)
 }
 
+func validPerformanceDigest(v string) bool {
+	if len(v) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(v)
+	return err == nil && v == strings.ToLower(v)
+}
+
 func validPerformanceFilters(kind string, q url.Values) bool {
 	if kind == "scope" {
 		return len(q) == 0
@@ -47,24 +55,17 @@ func validPerformanceFilters(kind string, q url.Values) bool {
 		}
 	}
 	if kind == "preview" || kind == "publish" {
-		validDigest := func(v string) bool {
-			if len(v) != 64 {
-				return false
-			}
-			_, err := hex.DecodeString(v)
-			return err == nil && v == strings.ToLower(v)
-		}
 		_, err := normalizeAPIDate(q.Get("trade_date"))
 		baseline, ok := strings.CutPrefix(q.Get("baseline_id"), "pb-")
 		expected := 4
 		if kind == "publish" {
-			if !validDigest(q.Get("expected_preview_sha256")) {
+			if !validPerformanceDigest(q.Get("expected_preview_sha256")) {
 				return false
 			}
 			expected++
 		}
 		return len(q) == expected && q.Has("account_ids") && err == nil &&
-			ok && validDigest(baseline) && validDigest(q.Get("expected_scope_sha256"))
+			ok && validPerformanceDigest(baseline) && validPerformanceDigest(q.Get("expected_scope_sha256"))
 	}
 	// Require either one explicit day or a complete interval. No relative
 	// defaults, benchmark lookups or account overrides in the grouped API.

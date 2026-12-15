@@ -20,6 +20,11 @@ import (
 
 func snapshotProfileRequest(t *testing.T, cfg config.Config, live *sql.DB, upstream string) profileCall {
 	t.Helper()
+	return profileRequest(t, snapshotProfileHandler(t, cfg, live, upstream))
+}
+
+func snapshotProfileHandler(t *testing.T, cfg config.Config, live *sql.DB, upstream string) http.Handler {
+	t.Helper()
 	client, err := market.NewMeridianClient(config.MarketConfig{BaseURL: upstream, TimeoutSeconds: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +35,7 @@ func snapshotProfileRequest(t *testing.T, cfg config.Config, live *sql.DB, upstr
 	if err != nil {
 		t.Fatal(err)
 	}
-	return profileRequest(t, h)
+	return h
 }
 
 func verifyProfileClose(t *testing.T, cfg config.Config, live, paper *sql.DB) {

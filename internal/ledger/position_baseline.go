@@ -131,6 +131,8 @@ type baselineSnapshotResult struct {
 	SnapshotOnly       *bool    `json:"snapshot_only"`
 	Errors             []string `json:"errors"`
 	AccountErrors      *int     `json:"account_error_count"`
+	AssetSnapshots     *int     `json:"asset_snapshots"`
+	PositionSnapshots  *int     `json:"position_snapshots"`
 	Accounts           []struct {
 		AccountID    string         `json:"account_id"`
 		Asset        *trading.Asset `json:"asset"`
@@ -168,7 +170,10 @@ type baselineQueryTerminal struct {
 }
 
 type baselineJobReport struct {
-	Open struct {
+	Selected  []string `json:"selected_account_ids"`
+	Published []string `json:"snapshot_account_ids"`
+	Open      struct {
+		OK     bool                   `json:"ok"`
 		Result baselineSnapshotResult `json:"result"`
 	} `json:"open_snapshot"`
 	CaptureRunID        string                  `json:"capture_run_id"`

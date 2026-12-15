@@ -43,20 +43,27 @@ func (r *ProfileReview) Close() { _ = r.tx.Rollback() }
 // BeginProfileRead keeps both the ownership check and subsequent queries on
 // the same read-only snapshot. A legacy or missing cursor proves no binding.
 func (repo *Repository) BeginProfileRead(ctx context.Context, expected, replyStream, binding string) (*ProfileReview, *Repository, error) {
+	return repo.BeginProfileGroupRead(ctx, expected, map[string]string{replyStream: binding})
+}
+
+// BeginProfileGroupRead checks every distinct reply stream on the same
+// repeatable-read snapshot that will supply job reports and accounting rows.
+func (repo *Repository) BeginProfileGroupRead(ctx context.Context, expected string, bindings map[string]string) (*ProfileReview, *Repository, error) {
 	db, ok := repo.exec.(*sql.DB)
-	if !ok || !validHandoffToken(binding) {
+	if !ok || len(bindings) == 0 {
 		return nil, nil, ErrLedgerCaptureBinding
 	}
 	view, err := BeginProfileReview(ctx, db, expected)
 	if err != nil {
 		return nil, nil, err
 	}
-	reader := NewRepository(view.tx)
-	if err := view.verifyProfileReply(ctx, replyStream, binding); err != nil {
-		view.Close()
-		return nil, nil, err
+	for stream, binding := range bindings {
+		if !validHandoffToken(binding) || view.verifyProfileReply(ctx, stream, binding) != nil {
+			view.Close()
+			return nil, nil, ErrLedgerCaptureBinding
+		}
 	}
-	return view, reader, nil
+	return view, NewRepository(view.tx), nil
 }
 
 func (view *ProfileReview) verifyProfileReply(ctx context.Context, replyStream, binding string) error {

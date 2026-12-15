@@ -241,6 +241,8 @@ U3b 复用下方 `TestProfileWorkerIsolated`。通过回环 HTTP 验证各组真
 
 U3c 同一隔离演练中，`production_job_history_during_paper_outage` 在仿真 Redis 中断期间验证生产组任务状态、完整选户与子集隔离、告警回写、旧新编号冲突、日期冲突和两库行数。上方 Python 回归另覆盖 SDK 范围校验及五类任务的只读预检，未执行线上任务。
 
+`scoped_performance_preview` 还通过 `python3` 调用[核对命令](../docs/TRADING_DAY_WORKFLOW.md#分组绩效核对)和临时回环 API，验证同网关不同账户的指纹与部分成功、错组选户、孤立成本、缺当前版本、快照计数及已发布记录变化。核对不取价或写入。独立命令测试：`PYTHONPATH=sdk/python:src python3 -m unittest tests.unit.test_performance_plan`。
+
 `pre-open_from_archived_pages` 使用临时双库及本地行情夹具，验证周一取上周五未复权收盘价、零现金、完整空仓与缺末页区分、09:15 截止、缺价、禁止覆盖、写入回滚及 open/close 同日共存。未接入真实柜台或行情。
 
 `scoped_performance_preview` 复用上述归档验证预演与显式首次发布。覆盖默认关闭、选户/来源/行情变化、重算期间快照并发更新、旧成本拒绝、对账写失败整户回滚、同内容复用和成本篡改拒绝。直接联查成本、净值及对账三表，不以 HTTP 成功代替落库验收。

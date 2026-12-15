@@ -1091,6 +1091,14 @@ class RelayClient:
             raise ValueError("distinct logical account IDs required")
         return sorted(ids)
 
+    @staticmethod
+    def _check_job_scope(data: Mapping[str, Any], job: str, ids: list[str]) -> None:
+        scope = data.get("scope")
+        if (not isinstance(scope, Mapping) or scope.get("environment") != "production"
+                or scope.get("asset_class") != "securities" or scope.get("account_ids") != ids
+                or scope.get("job_name") != job or scope.get("performance_only") is not job.startswith("performance_")):
+            raise RelayError("unverified job scope", code="ACCOUNT_SCOPE_MISMATCH")
+
     def _scoped_job_request(
         self,
         job: str,
@@ -1118,13 +1126,9 @@ class RelayClient:
         data = self._request(
             "GET" if payload is None else "POST", f"/v1/jobs/{job}/{resource}", query=query, json_body=payload,
         )
-        scope = data.get("scope")
-        mismatch = RelayError("unverified job scope", code="ACCOUNT_SCOPE_MISMATCH")
-        if (not isinstance(scope, Mapping) or scope.get("environment") != "production"
-                or scope.get("asset_class") != "securities" or scope.get("account_ids") != ids
-                or scope.get("job_name") != job or scope.get("performance_only") is not job.startswith("performance_")):
-            raise mismatch
+        self._check_job_scope(data, job, ids)
         if resource in {"runs", "snapshots"}:
+            mismatch = RelayError("unverified job scope", code="ACCOUNT_SCOPE_MISMATCH")
             rows = [data.get("run")] if payload is not None else data.get("runs")
             if not isinstance(rows, list) or (payload is None and data.get("count") != len(rows)):
                 raise mismatch
@@ -1368,6 +1372,15 @@ class RelayClient:
         """Read a grouped production ledger binding for CLI comparison or pinned reads."""
         return self._performance_request("scope", account_id, {}, None)["scope"]
 
+    @staticmethod
+    def _check_performance_scope(scope: Any, account_id: str, expected: str | None) -> None:
+        if (not isinstance(scope, Mapping) or scope.get("environment") != "production"
+                or scope.get("asset_class") != "securities" or scope.get("account_id") != account_id
+                or any(not isinstance(scope.get(k), str) or not scope[k].strip() for k in ("broker_id", "gateway_id"))
+                or not isinstance(scope.get("scope_sha256"), str) or not re.fullmatch("[0-9a-f]{64}", scope["scope_sha256"])
+                or (expected is not None and scope["scope_sha256"] != expected)):
+            raise RelayError("unverified performance scope", code="ACCOUNT_SCOPE_MISMATCH")
+
     def _performance_request(
         self, kind: str, account_id: str | None, query: Mapping[str, Any], expected: str | None,
     ) -> Mapping[str, Any]:
@@ -1384,13 +1397,7 @@ class RelayClient:
         if kind != "scope" and not pinned and "scope" not in data:
             return data  # Legacy single-environment response.
         mismatch = RelayError("unverified performance scope", code="ACCOUNT_SCOPE_MISMATCH")
-        scope = data.get("scope")
-        if (not isinstance(scope, Mapping) or scope.get("environment") != "production"
-                or scope.get("asset_class") != "securities" or scope.get("account_id") != account_id
-                or any(not isinstance(scope.get(k), str) or not scope[k].strip() for k in ("broker_id", "gateway_id"))
-                or not isinstance(scope.get("scope_sha256"), str) or not re.fullmatch("[0-9a-f]{64}", scope["scope_sha256"])
-                or (pinned and scope["scope_sha256"] != expected)):
-            raise mismatch
+        self._check_performance_scope(data.get("scope"), account_id, expected)
         if kind in {"scope", "preview", "publish"}:
             return data
         start = canonical_date(query.get("trade_date") or query.get("date_from"))
@@ -1417,6 +1424,82 @@ class RelayClient:
                 raise mismatch from exc
             if not start <= day <= end:
                 raise mismatch
+        return data
+
+    def plan_securities_performance(
+        self, *, snapshot_account_ids: Iterable[str], expected_scopes: Mapping[str, str],
+        trade_date: str, open_run_id: str, capture_run_id: str, close_run_id: str,
+    ) -> Mapping[str, Any]:
+        """Inspect the pinned performance subset without querying prices, calculating or publishing."""
+        group = self._job_account_ids(snapshot_account_ids)
+        if not isinstance(expected_scopes, Mapping):
+            raise ValueError("account-to-scope mapping required")
+        ids = self._job_account_ids(expected_scopes)
+        day = canonical_date(trade_date)
+        runs = {"open_run_id": open_run_id, "capture_run_id": capture_run_id, "close_run_id": close_run_id}
+        if (not set(ids).issubset(group)
+                or any(not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v) for v in expected_scopes.values())
+                or any(not isinstance(v, str) or not v or v != v.strip() for v in runs.values())
+                or len(set(runs.values())) != 3):
+            raise ValueError("a pinned performance subset and three distinct snapshot run IDs required")
+        data = self._request("GET", "/v1/jobs/performance_daily/plan", query={
+            "trade_date": day, "snapshot_account_ids": ",".join(group), "account_ids": ",".join(ids),
+            "expected_scope_sha256": ",".join(expected_scopes[i] for i in ids), **runs,
+        })
+        self._check_job_scope(data, "performance_daily", ids)
+        mismatch = RelayError("unverified performance plan", code="ACCOUNT_SCOPE_MISMATCH")
+        plan, scopes = data.get("plan"), data.get("account_scopes")
+        if (data.get("trade_date") != day or data.get("snapshot_account_ids") != group
+                or any(data.get(k) != v for k, v in runs.items())
+                or data.get("read_only") is not True or data.get("execution_enabled") is not False
+                or not isinstance(scopes, list) or len(scopes) != len(ids) or not isinstance(plan, Mapping)
+                or not isinstance(plan.get("accounts"), list) or len(plan["accounts"]) != len(ids)):
+            raise mismatch
+        stages = ("open_account_ids", "captured_account_ids", "valued_account_ids")
+        for key in stages:
+            published = plan.get(key)
+            if not isinstance(published, list) or published != [i for i in group if i in published]:
+                raise mismatch
+        if not set(plan["valued_account_ids"]).issubset(plan["captured_account_ids"]):
+            raise mismatch
+        for account, scope, row in zip(ids, scopes, plan["accounts"]):
+            self._check_performance_scope(scope, account, expected_scopes[account])
+            if (not isinstance(row, Mapping) or row.get("account_id") != account
+                    or any(type(row.get(k)) is not int or row[k] < 0 for k in ("cost_rows", "nav_versions"))):
+                raise mismatch
+            status = row.get("status")
+            if status == "review_required":
+                if not isinstance(row.get("reason"), str) or not row["reason"].strip():
+                    raise mismatch
+                if "inputs" not in row:
+                    continue
+            elif status == "preview_candidate":
+                if row["cost_rows"] or row["nav_versions"] or any(k in row for k in (
+                    "performance_nav_pk", "version", "nav_status", "formula_version", "reconciliation_id", "recorded_preview_sha256",
+                )):
+                    raise mismatch
+            elif status == "existing_grouped":
+                if (row["nav_versions"] != 1 or type(row.get("version")) is not int or row["version"] != 1
+                        or type(row.get("performance_nav_pk")) is not int or row["performance_nav_pk"] < 1
+                        or row.get("nav_status") != "provisional"
+                        or any(not isinstance(row.get(k), str) or not row[k].strip() for k in ("formula_version", "reconciliation_id"))
+                        or not isinstance(row.get("recorded_preview_sha256"), str)
+                        or not re.fullmatch("[0-9a-f]{64}", row["recorded_preview_sha256"])):
+                    raise mismatch
+            else:
+                raise mismatch
+            inputs = row.get("inputs")
+            if ((status != "review_required" and "reason" in row) or any(account not in plan[k] for k in stages)
+                    or not isinstance(inputs, Mapping) or any(inputs.get(k) != v for k, v in runs.items())
+                    or not isinstance(inputs.get("baseline_id"), str) or not re.fullmatch("pb-[0-9a-f]{64}", inputs["baseline_id"])
+                    or not isinstance(inputs.get("opening_snapshot_sha256"), str)
+                    or not re.fullmatch("[0-9a-f]{64}", inputs["opening_snapshot_sha256"])):
+                raise mismatch
+            try:
+                if canonical_date(inputs.get("opening_valuation_date")) >= day:
+                    raise mismatch
+            except ValueError as exc:
+                raise mismatch from exc
         return data
 
     def preview_securities_performance(

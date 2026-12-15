@@ -21,9 +21,18 @@ type PerformanceInputs struct {
 // VerifyPerformanceInputs must share the caller's ledger snapshot with both
 // calculations. The close baseline verifies the full archive before pagination.
 func (repo *Repository) VerifyPerformanceInputs(ctx context.Context, query PositionBaselineQuery, openScope string) (PerformanceInputs, error) {
+	if query.BaselineID == "" {
+		return PerformanceInputs{}, ErrInvalidLedgerInput
+	}
+	return repo.inspectPerformanceInputs(ctx, query, openScope)
+}
+
+// Only the read-only plan can discover the baseline. Preview and publication
+// still require the caller to provide the previously verified ID.
+func (repo *Repository) inspectPerformanceInputs(ctx context.Context, query PositionBaselineQuery, openScope string) (PerformanceInputs, error) {
 	var empty PerformanceInputs
 	tx, ok := repo.exec.(*sql.Tx)
-	if !ok || query.Group == nil || query.BaselineID == "" || openScope == "" {
+	if !ok || query.Group == nil || openScope == "" {
 		return empty, ErrInvalidLedgerInput
 	}
 	page, err := repo.GetPositionBaseline(ctx, query)

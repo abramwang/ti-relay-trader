@@ -1569,6 +1569,55 @@ class RelayClientTest(unittest.TestCase):
                 publish(**dict(args, **invalid))
             call.assert_not_called()
 
+    def test_performance_plan_separates_snapshot_group_from_pinned_targets(self):
+        run = self.client.plan_securities_performance
+        runs = dict(open_run_id="open", capture_run_id="capture", close_run_id="close")
+        args = dict(runs, trade_date="20261210", snapshot_account_ids=["c", "b", "a"],
+                    expected_scopes={"b": "b" * 64, "a": "a" * 64})
+        scopes = [dict(environment="production", asset_class="securities", account_id=i,
+                       broker_id="huaxin", gateway_id="shared", scope_sha256=i * 64) for i in "ab"]
+        inputs = dict(runs, baseline_id="pb-" + "0" * 64, opening_snapshot_sha256="1" * 64,
+                      opening_valuation_date="2026-12-09")
+        row = dict(account_id="a", status="preview_candidate", inputs=inputs, cost_rows=0, nav_versions=0)
+        existing = dict(row, account_id="b", status="existing_grouped", cost_rows=3, nav_versions=1,
+                        performance_nav_pk=12, version=1, nav_status="provisional", reconciliation_id="pair",
+                        formula_version="v1", recorded_preview_sha256="2" * 64)
+        plan = dict(accounts=[row, existing], open_account_ids=["a", "b", "c"], captured_account_ids=["a", "b"],
+                    valued_account_ids=["a", "b"])
+        scope = dict(job_name="performance_daily", account_ids=["a", "b"], environment="production",
+                     asset_class="securities", performance_only=True)
+        result = dict(runs, plan=plan, scope=scope, account_scopes=scopes, snapshot_account_ids=["a", "b", "c"],
+                      read_only=True, execution_enabled=False, trade_date="2026-12-10")
+        with patch.object(self.client, "_request", return_value=result) as call:
+            self.assertEqual(run(**args), result)
+            call.assert_called_once_with("GET", "/v1/jobs/performance_daily/plan", query=dict(
+                runs, account_ids="a,b", snapshot_account_ids="a,b,c", trade_date="2026-12-10",
+                expected_scope_sha256="a" * 64 + "," + "b" * 64))
+        for invalid in (
+            dict(trade_date="2026-12-11"), dict(capture_run_id="other"), dict(read_only=1), dict(execution_enabled=True),
+            dict(scope=dict(scope, performance_only=False)), dict(snapshot_account_ids=["a", "b"]),
+            dict(account_scopes=scopes[::-1]), dict(account_scopes=[scopes[0], dict(scopes[1], scope_sha256="a" * 64)]),
+            dict(plan=dict(plan, captured_account_ids=["a"])), dict(plan=dict(plan, open_account_ids=["b"])),
+            dict(plan=dict(plan, accounts=[row])), dict(plan=dict(plan, accounts=[row, dict(existing, version=2)])),
+            *(dict(plan=dict(plan, accounts=[dict(row, **bad), existing])) for bad in (
+                dict(inputs=None), dict(inputs=dict(inputs, open_run_id="other")),
+                dict(inputs=dict(inputs, opening_valuation_date="2026-12-10")), dict(cost_rows=1),
+                dict(nav_versions=True), dict(status="review_required"), dict(status="published"),
+            )),
+        ):
+            with patch.object(self.client, "_request", return_value=dict(result, **invalid)) as call:
+                with self.assertRaises(RelayError) as failure:
+                    run(**args)
+                self.assertEqual(failure.exception.code, "ACCOUNT_SCOPE_MISMATCH")
+                self.assertEqual(call.call_count, 1)
+        with patch.object(self.client, "_request") as call:
+            for invalid in (dict(snapshot_account_ids=["a"]), dict(snapshot_account_ids=["a", "a", "b"]),
+                            dict(expected_scopes={}), dict(expected_scopes={"a": "X" * 64}),
+                            dict(close_run_id="capture"), dict(open_run_id=" ")):
+                with self.assertRaises(ValueError):
+                    run(**dict(args, **invalid))
+            call.assert_not_called()
+
     def test_invalid_ledger_response_is_not_an_empty_nav_list(self):
         for body in ({}, {"navs": None}, {"navs": [None]}, {"navs": [], "count": 1}, {"navs": [], "count": False}):
             with self.subTest(body=body), patch.object(self.client, "_request", return_value=body):

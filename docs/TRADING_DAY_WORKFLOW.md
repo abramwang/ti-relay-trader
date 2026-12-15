@@ -49,7 +49,29 @@ relayctl performance-scope-check -config "$ACCOUNT_ROUTES" -account "$ACCOUNT_ID
 
 命令只读指定账户所在的 PostgreSQL，不访问 Redis、Meridian 或柜台。退出成功且 `matched=true` 才表示两端[账本归属](ARCHITECTURE.md#证券选户与任务)一致；失败不换配置重试。读[单户绩效](TRADING_API_SCHEMA.md#证券分组绩效)时向 SDK 传同一 `expected_scope_sha256`，即使空结果也须匹配。
 
-这不是复算命令，不给旧 `performance-rebuild` 增加写权限或自动切换账本。分组日任务尚未接入。
+这不是复算命令，不给旧 `performance-rebuild` 增加写权限或自动切换账本。分组日任务尚未接管 cron。
+
+## 分组绩效核对
+
+在隔离的分组服务上，先按上节独立核对每个绩效账户的指纹。下例两户参与原始采集，只有一户参与绩效。重复 `--snapshot-account-id` 列出三批快照共用的**全部**逻辑账户，重复 `--scope` 列出实际绩效目标。三项批次号取原发布记录，不按最新一条猜测。
+
+```bash
+PYTHONPATH=src:sdk/python python3 -m relay.jobs.performance_plan \
+  --base-url http://127.0.0.1:19092 --trade-date "$TRADE_DATE" \
+  --snapshot-account-id "$ACCOUNT_ID" --snapshot-account-id "$CAPTURE_ONLY_ID" \
+  --scope "$ACCOUNT_ID=$SCOPE_SHA256" --open-run-id "$OPEN_RUN" \
+  --capture-run-id "$CAPTURE_RUN" --close-run-id "$CLOSE_RUN"
+```
+
+仅一次[只读请求](TRADING_API_SCHEMA.md#分组绩效核对)。同一数据库快照核验账本绑定、盘前发布、盘后采集和收盘估值，逐户对照归档、成本、净值版本和对账记录。不取行情、不接触柜台，不写账或任务报告。
+
+| `plan.accounts[].status` | 解释与后续 |
+| --- | --- |
+| `preview_candidate` | 原始证据完整，当日没有净值、对账或成本。可用返回的 `inputs.baseline_id` 进入单户预演，不表示计算会成功。 |
+| `existing_grouped` | 已有分组暂定首版，存档输入、成本摘要和对账关联匹配。保留原版；记录的预演摘要未重新计算，不代替权威核验。 |
+| `review_required` | 查看 `reason`，例如未成功采集、快照证据不符、孤立成本或版本需核对。不补零、不覆盖。 |
+
+退出 0 表示本次核对没有需复核户；2 且有 JSON 结果表示存在需复核户，其他账户的判断保留。参数错误或请求失败时不产生计划，不能按空组继续。结果只代表读取时点；后续预演仍须复核同一组、批次和输入。
 
 ## 分组绩效预演
 

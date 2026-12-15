@@ -24,6 +24,17 @@
 
 返回 `data.accounts`、`data.source` 及 `data.scope={environment,asset_class,profiled}`。分组入口逐户返回布尔 `performance_enabled`，只表示是否参与绩效任务；旧单环境入口不输出该开关。别名从对应账本读取，读取失败用本组配置。目录不提供连接信息、原生资金号或实际登录证明。
 
+### 分组绩效核对
+
+`GET /v1/jobs/performance_daily/plan`，无请求体。查询参数各一项：
+
+- `trade_date`、`open_run_id`、`capture_run_id`、`close_run_id`：同日的盘前、盘后采集、收盘估值三个不同批次，估值须引用指定采集。
+- `snapshot_account_ids`：三批共用的完整原始选户；`account_ids`：按逻辑号升序的非空绩效子集；`expected_scope_sha256`：与子集同序的逐户账本指纹。列表以逗号分隔，账户不能重复，须在同一生产证券组。
+
+返回 `data.scope`（绩效任务范围）、`account_scopes`、排序后 `snapshot_account_ids`、日期和三个批次号、`read_only=true`、`execution_enabled=false`。其中 `plan.{open_account_ids,captured_account_ids,valued_account_ids}` 是原组各阶段的成功列表；`plan.accounts` 只列绩效目标，含 `account_id/status/cost_rows/nav_versions`，按实际证据附 `reason`、下节的 `inputs`、版本和对账标识、`recorded_preview_sha256`。状态及处置见[核对命令](TRADING_DAY_WORKFLOW.md#分组绩效核对)。
+
+整组选户或参数非法返回 400，指纹或批次不匹配返回 409，账本绑定不能证实返回 503。仅单户缺失发布证据可在 200 结果中标记需复核；没有隐式预演或发布。
+
 ### 证券分组绩效
 
 仅限已启用、非模拟且明确开启绩效的实盘证券账户，交易权限独立。不满足返回 403；无法核验账本、reply 位点或归档摘要返回 503，不换库。每次成功含 `data.scope={environment,asset_class,account_id,broker_id,gateway_id,scope_sha256}`，包括空列表；不返回原生资金号或连接信息。

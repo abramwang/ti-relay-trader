@@ -221,6 +221,25 @@ or a complete date interval; no benchmark on grouped reads. A pinned request rej
 responses, wrong accounts, dates or counts, and changed bindings, without retrying. The pin
 does not prove data freshness, publication status or permission to rebuild.
 
+### Grouped performance plan
+
+Pin the **full** opening and closing snapshot group and pass independently verified
+fingerprints for the performance subset. The mapping keys select the targets.
+
+```python
+result = client.plan_securities_performance(
+    snapshot_account_ids=[account_id, capture_only_account_id],
+    expected_scopes={account_id: scope["scope_sha256"]}, trade_date=day,
+    open_run_id=open_id, capture_run_id=capture_id, close_run_id=close_id,
+)
+for row in result["plan"]["accounts"]:
+    print(row["account_id"], row["status"], row.get("reason"))
+```
+
+This [read-only check](../../docs/TRADING_DAY_WORKFLOW.md#分组绩效核对) does not price
+or calculate. Only `preview_candidate` identifies a first-publication candidate.
+Do not republish `existing_grouped` or treat `review_required` as an empty account.
+
 ### Grouped performance preview
 
 Use the verified `args` above. Include the original snapshot group, even accounts not
