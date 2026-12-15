@@ -5,12 +5,10 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"html"
 	"html/template"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -54,12 +52,39 @@ type pageData struct {
 	Scripts          template.HTML
 	Docs             []docPage
 	Doc              *docPage
-	ProjectDir       string
 	EnvironmentLabel string
 	EnvironmentClass string
 }
 
-//go:embed web/templates/*.html web/static/*
+//go:embed web/templates/*.html
+//go:embed web/static/api-console.catalog.json
+//go:embed web/static/api-console.css
+//go:embed web/static/api-console.js
+//go:embed web/static/echarts.min.js
+//go:embed web/static/futures-account.css
+//go:embed web/static/futures-account.js
+//go:embed web/static/futures-command-history.js
+//go:embed web/static/futures-execution.js
+//go:embed web/static/futures-logs.js
+//go:embed web/static/futures-monitor.js
+//go:embed web/static/futures-notices.js
+//go:embed web/static/futures-runtime-logs.css
+//go:embed web/static/futures-runtime-logs.js
+//go:embed web/static/futures-trading-control.js
+//go:embed web/static/job-status.css
+//go:embed web/static/job-status.js
+//go:embed web/static/lucide-LICENSE.txt
+//go:embed web/static/lucide-chevron-left.svg
+//go:embed web/static/lucide-chevron-right.svg
+//go:embed web/static/lucide-download.svg
+//go:embed web/static/lucide-refresh-cw.svg
+//go:embed web/static/operations-status.css
+//go:embed web/static/operations-status.js
+//go:embed web/static/portal-ui.css
+//go:embed web/static/research-costs.css
+//go:embed web/static/research-costs.js
+//go:embed web/static/trade-terminal.css
+//go:embed web/static/trade-terminal.js
 var portalAssets embed.FS
 
 var apiConsoleTemplate = template.Must(template.ParseFS(portalAssets, "web/templates/api_console.html"))
@@ -392,8 +417,7 @@ func runDocsPortal(absRoot string, cfg relayconfig.Config, flagAddr string, addr
 	mux.HandleFunc("/", server.handleHome)
 	mux.HandleFunc("/healthz", server.handleHealthz)
 	mux.Handle("/v1/", api.NewWithDependencies(cfg, logger, apiDeps))
-	mux.HandleFunc("/docs", server.handleDocsIndex)
-	mux.HandleFunc("/docs/", server.handleDoc)
+	server.bindPublicFiles(mux)
 	mux.HandleFunc("/api-console", server.handleAPIConsole)
 	mux.HandleFunc("/trade", server.handleTradeTerminal)
 	if cfg.Service.FuturesTestViewerURL != "" {
@@ -406,15 +430,6 @@ func runDocsPortal(absRoot string, cfg relayconfig.Config, flagAddr string, addr
 	}
 	mux.HandleFunc("/jobs", server.handleJobStatus)
 	mux.HandleFunc("/operations", server.handleOperationsStatus)
-	staticFS, err := fs.Sub(portalAssets, "web/static")
-	if err != nil {
-		return err
-	}
-	mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(staticFS))))
-	mux.Handle("/sdk/", http.StripPrefix("/sdk/", http.FileServer(http.Dir(filepath.Join(absRoot, "public", "sdk")))))
-	mux.HandleFunc("/tests", server.handleTests)
-	mux.HandleFunc("/tree", server.handleTree)
-	mux.HandleFunc("/raw/", server.handleRaw)
 
 	logger.Info("relay_service_listening",
 		"mode", cfg.Service.Mode,
@@ -751,6 +766,7 @@ func exitError(format string, args ...any) {
 }
 
 type portalServer struct {
+	publicFiles              map[string][]byte
 	root                     string
 	logger                   *slog.Logger
 	cfg                      relayconfig.Config
@@ -823,7 +839,7 @@ func (s *portalServer) handleHome(w http.ResponseWriter, r *http.Request) {
       <a class="entry" href="/api-console"><span>API</span><strong>接口工作台</strong><small>标准交易与查询接口，写操作受服务端权限控制</small></a>
       <a class="entry" href="/jobs"><span>JOB</span><strong>后台任务</strong><small>盘前初始化、盘后结算与历史运行报告</small></a>
       <a class="entry" href="/operations"><span>OPS</span><strong>运行运维</strong><small>Gateway 心跳、Stream lag、checkpoint 与死信审核</small></a>
-      <a class="entry" href="/docs"><span>DEV</span><strong>开发者中心</strong><small>文档、SDK、Schema、测试与项目结构</small></a>
+      <a class="entry" href="/docs"><span>DEV</span><strong>开发者中心</strong><small>文档、SDK、Schema 与测试</small></a>
     </section>
     <section class="panel route-panel">
       <div class="panel-header"><span>环境与账户路由</span><small>` + html.EscapeString(accountList) + `</small></div>
@@ -870,11 +886,10 @@ func (s *portalServer) handleHome(w http.ResponseWriter, r *http.Request) {
 </div>`
 
 	s.render(w, pageData{
-		Title:      "relay 文档门户",
-		Active:     "home",
-		Summary:    "9092 文档门户模式",
-		Content:    template.HTML(content),
-		ProjectDir: s.root,
+		Title:   "relay 文档门户",
+		Active:  "home",
+		Summary: "9092 文档门户模式",
+		Content: template.HTML(content),
 	})
 }
 
@@ -1171,13 +1186,12 @@ func (s *portalServer) handleAPIConsole(w http.ResponseWriter, r *http.Request) 
 	}
 
 	s.render(w, pageData{
-		Title:      "接口测试台",
-		Active:     "console",
-		Summary:    "Form-based API console",
-		Head:       template.HTML(`<link rel="stylesheet" href="/assets/api-console.css?v=20260801-0006">`),
-		Content:    template.HTML(body.String()),
-		Scripts:    template.HTML(`<script defer src="/assets/api-console.js?v=20260806-0001"></script>`),
-		ProjectDir: s.root,
+		Title:   "接口测试台",
+		Active:  "console",
+		Summary: "Form-based API console",
+		Head:    template.HTML(`<link rel="stylesheet" href="/assets/api-console.css?v=20260801-0006">`),
+		Content: template.HTML(body.String()),
+		Scripts: template.HTML(`<script defer src="/assets/api-console.js?v=20260806-0001"></script>`),
 	})
 }
 
@@ -1232,13 +1246,12 @@ func (s *portalServer) handleJobStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.render(w, pageData{
-		Title:      "任务状态",
-		Active:     "jobs",
-		Summary:    "Daily jobs and background process monitor",
-		Head:       template.HTML(`<link rel="stylesheet" href="/assets/job-status.css?v=20261215-01">`),
-		Content:    template.HTML(body.String()),
-		Scripts:    template.HTML(`<script defer src="/assets/job-status.js?v=20261215-01"></script>`),
-		ProjectDir: s.root,
+		Title:   "任务状态",
+		Active:  "jobs",
+		Summary: "Daily jobs and background process monitor",
+		Head:    template.HTML(`<link rel="stylesheet" href="/assets/job-status.css?v=20261215-01">`),
+		Content: template.HTML(body.String()),
+		Scripts: template.HTML(`<script defer src="/assets/job-status.js?v=20261215-01"></script>`),
 	})
 }
 
@@ -1259,13 +1272,12 @@ func (s *portalServer) handleOperationsStatus(w http.ResponseWriter, r *http.Req
 	}
 
 	s.render(w, pageData{
-		Title:      "运行运维",
-		Active:     "operations",
-		Summary:    "Gateway heartbeat, Redis Stream lag and dead-letter operations",
-		Head:       template.HTML(`<link rel="stylesheet" href="/assets/operations-status.css?v=20261214-1">`),
-		Content:    template.HTML(body.String()),
-		Scripts:    template.HTML(`<script defer src="/assets/operations-status.js?v=20261214-1"></script>`),
-		ProjectDir: s.root,
+		Title:   "运行运维",
+		Active:  "operations",
+		Summary: "Gateway heartbeat, Redis Stream lag and dead-letter operations",
+		Head:    template.HTML(`<link rel="stylesheet" href="/assets/operations-status.css?v=20261214-1">`),
+		Content: template.HTML(body.String()),
+		Scripts: template.HTML(`<script defer src="/assets/operations-status.js?v=20261214-1"></script>`),
 	})
 }
 
@@ -1292,8 +1304,11 @@ func (s *portalServer) handleDocsIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var b strings.Builder
-	b.WriteString(`<section class="panel"><h1>文档</h1><p>这些内容直接读取仓库文件，便于线程恢复和项目协作。</p><div class="doc-list">`)
+	b.WriteString(`<section class="panel"><h1>文档</h1><div class="doc-list">`)
 	for _, doc := range docs {
+		if _, ok := s.publicFiles["/raw/"+doc.Path]; !ok {
+			continue
+		}
 		fmt.Fprintf(&b, `<a class="doc-item" href="/docs/%s"><strong>%s</strong><span>%s</span><code>%s</code></a>`,
 			html.EscapeString(doc.Slug),
 			html.EscapeString(doc.Title),
@@ -1304,25 +1319,27 @@ func (s *portalServer) handleDocsIndex(w http.ResponseWriter, r *http.Request) {
 	b.WriteString(`</div></section>`)
 
 	s.render(w, pageData{
-		Title:      "文档",
-		Active:     "docs",
-		Content:    template.HTML(b.String()),
-		Docs:       docs,
-		ProjectDir: s.root,
+		Title:   "文档",
+		Active:  "docs",
+		Content: template.HTML(b.String()),
+		Docs:    docs,
 	})
 }
 
 func (s *portalServer) handleDoc(w http.ResponseWriter, r *http.Request) {
 	slug := strings.TrimPrefix(r.URL.Path, "/docs/")
+	if r.URL.Path == "/tests" {
+		slug = "tests"
+	}
 	doc, ok := findDoc(slug)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 
-	body, err := s.readProjectFile(doc.Path)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	body, ok := s.publicFiles["/raw/"+doc.Path]
+	if !ok {
+		http.NotFound(w, r)
 		return
 	}
 
@@ -1330,92 +1347,18 @@ func (s *portalServer) handleDoc(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&content, `<div class="doc-tools"><a href="/raw/%s">Raw</a></div>`, html.EscapeString(doc.Path))
 	content.WriteString(renderMarkdown(string(body)))
 
+	active := "docs"
+	if slug == "tests" {
+		active = "tests"
+	}
 	s.render(w, pageData{
-		Title:      doc.Title,
-		Active:     "docs",
-		Summary:    doc.Path,
-		Content:    template.HTML(content.String()),
-		Docs:       docs,
-		Doc:        &doc,
-		ProjectDir: s.root,
+		Title:   doc.Title,
+		Active:  active,
+		Summary: doc.Path,
+		Content: template.HTML(content.String()),
+		Docs:    docs,
+		Doc:     &doc,
 	})
-}
-
-func (s *portalServer) handleTests(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/tests" {
-		http.NotFound(w, r)
-		return
-	}
-
-	body, err := s.readProjectFile("tests/README.md")
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	tree, err := buildTree(filepath.Join(s.root, "tests"), s.root)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	content := renderMarkdown(string(body)) +
-		`<section class="panel"><h2>测试目录树</h2><pre class="tree">` +
-		html.EscapeString(tree) +
-		`</pre></section>`
-
-	s.render(w, pageData{
-		Title:      "测试目录",
-		Active:     "tests",
-		Content:    template.HTML(content),
-		ProjectDir: s.root,
-	})
-}
-
-func (s *portalServer) handleTree(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/tree" {
-		http.NotFound(w, r)
-		return
-	}
-
-	tree, err := buildTree(s.root, s.root)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	content := `<section class="panel"><h1>项目结构</h1><p>已隐藏 .git 目录和常见构建产物。</p><pre class="tree">` +
-		html.EscapeString(tree) +
-		`</pre></section>`
-
-	s.render(w, pageData{
-		Title:      "项目结构",
-		Active:     "tree",
-		Content:    template.HTML(content),
-		ProjectDir: s.root,
-	})
-}
-
-func (s *portalServer) handleRaw(w http.ResponseWriter, r *http.Request) {
-	rel := strings.TrimPrefix(r.URL.Path, "/raw/")
-	body, err := s.readProjectFile(rel)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write(body)
-}
-
-func (s *portalServer) readProjectFile(rel string) ([]byte, error) {
-	clean := filepath.Clean(rel)
-	if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
-		return nil, errors.New("invalid project path")
-	}
-	path := filepath.Join(s.root, clean)
-	if !strings.HasPrefix(path, s.root+string(os.PathSeparator)) && path != s.root {
-		return nil, errors.New("path escapes project root")
-	}
-	return os.ReadFile(path)
 }
 
 func (s *portalServer) render(w http.ResponseWriter, data pageData) {
@@ -1434,79 +1377,6 @@ func findDoc(slug string) (docPage, bool) {
 		}
 	}
 	return docPage{}, false
-}
-
-func buildTree(root, projectRoot string) (string, error) {
-	type entry struct {
-		path string
-		info fs.FileInfo
-	}
-	var entries []entry
-	err := filepath.WalkDir(root, func(path string, dirEntry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		name := dirEntry.Name()
-		if dirEntry.IsDir() && shouldSkipDir(name) {
-			return filepath.SkipDir
-		}
-		if !dirEntry.IsDir() && shouldSkipFile(name) {
-			return nil
-		}
-		info, err := dirEntry.Info()
-		if err != nil {
-			return err
-		}
-		entries = append(entries, entry{path: path, info: info})
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].path < entries[j].path
-	})
-
-	var b strings.Builder
-	for _, entry := range entries {
-		rel, err := filepath.Rel(projectRoot, entry.path)
-		if err != nil {
-			return "", err
-		}
-		if rel == "." {
-			rel = filepath.Base(projectRoot)
-		}
-		depth := strings.Count(rel, string(os.PathSeparator))
-		if rel == filepath.Base(projectRoot) {
-			depth = 0
-		}
-		indent := strings.Repeat("  ", depth)
-		label := filepath.Base(rel)
-		if rel == filepath.Base(projectRoot) {
-			label = rel
-		}
-		if entry.info.IsDir() {
-			fmt.Fprintf(&b, "%s%s/\n", indent, label)
-			continue
-		}
-		fmt.Fprintf(&b, "%s%s\n", indent, label)
-	}
-	return b.String(), nil
-}
-
-func shouldSkipDir(name string) bool {
-	switch name {
-	case ".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".pytest_cache":
-		return true
-	default:
-		return false
-	}
-}
-
-func shouldSkipFile(name string) bool {
-	return strings.HasSuffix(name, ".pyc") ||
-		strings.HasSuffix(name, ".log") ||
-		strings.HasPrefix(name, ".DS_Store")
 }
 
 func renderMarkdown(md string) string {
@@ -2110,14 +1980,12 @@ var pageTemplate = template.Must(template.New("page").Parse(`<!doctype html>
       <a href="/trade">交易终端</a>
       <a class="{{if eq .Active "jobs"}}active{{end}}" href="/jobs">任务</a>
       <a href="/docs/python-sdk">SDK</a>
-      <a class="{{if eq .Active "tree"}}active{{end}}" href="/tree">项目结构</a>
       <a class="{{if eq .Active "tests"}}active{{end}}" href="/tests">测试</a>
       <a href="/healthz">健康</a>
     </nav>
   </header>
   <main>
     <div class="meta">
-      <span>项目目录: {{.ProjectDir}}</span>
       <span>生成时间: {{.Generated}}</span>
       {{if .Summary}}<span>{{.Summary}}</span>{{end}}
     </div>
