@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 
 	"ti-relay-trader/internal/api"
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/events"
 	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/orderflow"
 )
@@ -48,7 +50,7 @@ func terminalLedgerConfig(live, test config.Config) (config.Config, error) {
 	return cfg, nil
 }
 
-func (s *portalServer) bindTerminalLedger(mux *http.ServeMux, path string) (func(), error) {
+func (s *portalServer) bindTerminalLedger(mux *http.ServeMux, path string, notifications bool) (func(), error) {
 	if path == "" {
 		return func() {}, nil
 	}
@@ -67,23 +69,33 @@ func (s *portalServer) bindTerminalLedger(mux *http.ServeMux, path string) (func
 	if err != nil {
 		return nil, err
 	}
-	closeDB := func() { _ = db.Close() }
+	var listener *events.PostgresListener
+	cleanup := func() {
+		if listener != nil {
+			listener.Close()
+		}
+		_ = db.Close()
+	}
 	db.SetMaxOpenConns(3)
 	db.SetMaxIdleConns(1)
 	repo := ledger.NewRepository(db)
 	orders, err := orderflow.New(orderflow.Options{Config: cfg, Ledger: repo})
 	if err != nil {
-		closeDB()
+		cleanup()
 		return nil, err
 	}
-	handler, err := api.NewTerminalLedger(cfg, s.logger, orders, repo)
+	if notifications {
+		listener = events.StartProfilePostgresListener(context.Background(), cfg, s.logger)
+	}
+	handler, err := api.NewTerminalLedger(cfg, s.logger, orders, repo, listener)
 	if err != nil {
-		closeDB()
+		cleanup()
 		return nil, err
 	}
 	mux.Handle(terminalLedgerPrefix+"/", http.StripPrefix(terminalLedgerPrefix, handler))
 	s.testAccounts = cfg.Accounts
-	return closeDB, nil
+	s.testLedgerEvents = notifications
+	return cleanup, nil
 }
 
 // Only public display fields go into the page, never AccountRouteConfig.
@@ -127,6 +139,9 @@ func (s *portalServer) terminalSelection(r *http.Request, data map[string]string
 	for _, a := range s.testAccounts {
 		if id == a.AccountID && q.Get("terminal_scope") == "test" {
 			data["TestLedger"] = "true"
+			if s.testLedgerEvents {
+				data["TestLedgerEvents"] = "true"
+			}
 			data["Environment"] = "test"
 			data["EnvironmentClass"] = "test"
 			data["EnvironmentLabel"] = "仿真 · 只读账本"

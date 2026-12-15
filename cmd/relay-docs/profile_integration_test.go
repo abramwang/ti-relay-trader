@@ -579,7 +579,12 @@ accounts:
 
 func profileSSE(t *testing.T, server *httptest.Server, account, cursor string) func(string, string, string) string {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/v1/events/stream?account_id="+account, nil)
+	return accountSSE(t, server.URL, account, cursor)
+}
+
+func accountSSE(t *testing.T, base, account, cursor string) func(string, string, string) string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/v1/events/stream?account_id="+account, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -614,6 +619,11 @@ func profileSSE(t *testing.T, server *httptest.Server, account, cursor string) f
 			var e events.Event
 			if json.Unmarshal([]byte(data), &e) != nil || e.Type != kind || !slices.Equal(e.AccountIDs, []string{account}) || e.Stream != key || e.LastStreamID != id {
 				t.Fatalf("unexpected event for %s: %s", account, data)
+			}
+			if kind == events.TypeHeartbeat {
+				payload, _ := e.Data.(map[string]any)
+				cursor, _ := payload["current_cursor"].(string)
+				return cursor
 			}
 			return e.ID
 		}

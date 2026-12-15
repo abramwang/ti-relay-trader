@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/events"
+	"ti-relay-trader/internal/redisstream"
 )
 
 func terminalConfigs() (config.Config, config.Config) {
@@ -74,7 +76,7 @@ func TestTerminalLedgerGuard(t *testing.T) {
 		}
 	}
 	s.testAccounts = nil
-	if _, err := s.bindTerminalLedger(http.NewServeMux(), "relative.yaml"); err == nil {
+	if _, err := s.bindTerminalLedger(http.NewServeMux(), "relative.yaml", false); err == nil {
 		t.Fatal("accepted implicit relative config")
 	}
 	out := httptest.NewRecorder()
@@ -116,7 +118,7 @@ accounts:
 	}
 	s := &portalServer{cfg: live, logger: slog.Default()}
 	mux := http.NewServeMux()
-	cleanup, err := s.bindTerminalLedger(mux, path)
+	cleanup, err := s.bindTerminalLedger(mux, path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +155,86 @@ accounts:
 	}
 }
 
+func TestProfileWorkerIsolatedTerminalNotifications(t *testing.T) {
+	dsn, db := profilePG(t, isolatedPGConfig(t), "terminal_notifications_test")
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "notifications.yaml")
+	fixture := fmt.Sprintf(`service: {environment: test, mode: docs}
+database: {dsn: %q, expected_name: terminal_notifications_test}
+redis: {env: test}
+accounts:
+  - {account_id: paper, broker_id: huaxin, gateway_id: shared, enabled: true, stream_prefix: "relay:test:v1:huaxin:shared"}
+  - {account_id: other, broker_id: huaxin, gateway_id: shared, enabled: true, stream_prefix: "relay:test:v1:huaxin:shared"}
+`, dsn)
+	if err := os.WriteFile(path, []byte(fixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	live, _ := terminalConfigs()
+	s := &portalServer{cfg: live, logger: slog.Default()}
+	mux := http.NewServeMux()
+	cleanup, err := s.bindTerminalLedger(mux, path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	for query, code := range map[string]int{
+		"": 400, "?account_id=live": 404, "?account_id=paper&account_id=other": 400,
+		"?account_id=paper&env=test": 400,
+	} {
+		out := httptest.NewRecorder()
+		mux.ServeHTTP(out, httptest.NewRequest("GET", terminalLedgerPrefix+"/v1/events/stream"+query, nil))
+		if out.Code != code {
+			t.Fatalf("invalid event scope %s: %d", query, out.Code)
+		}
+	}
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	base := server.URL + terminalLedgerPrefix
+	paper := accountSSE(t, base, "paper", "")
+	other := accountSSE(t, base, "other", "")
+	const key = "relay:test:v1:huaxin:shared:reply"
+	notify := func(exec events.SQLExecutor, stream, id string, accounts ...string) {
+		t.Helper()
+		change := redisstream.LedgerChange{Stream: stream, AccountIDs: accounts, LastStreamID: id,
+			Role: redisstream.SuffixReply, Assets: 1}
+		if err := events.NewPostgresNotifier(exec).Notify(ctx, events.FromLedgerChange(change)[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notify(tx, key, "1-0", "paper")
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	notify(db, key, "2-0", "paper", "other")
+	notify(db, "relay:prod:v1:huaxin:shared:reply", "3-0", "paper")
+	notify(db, key, "4-0", "other")
+	notify(db, key, "5-0", "paper")
+	other(events.TypeAssetChanged, key, "4-0")
+	cursor := paper(events.TypeAssetChanged, key, "5-0")
+	accountSSE(t, base, "other", cursor)(events.TypeGap, "", "")
+	notify(db, key, "6-0", "paper")
+	paper(events.TypeAssetChanged, key, "6-0")
+	accountSSE(t, base, "paper", cursor)(events.TypeAssetChanged, key, "6-0")
+	var disconnected bool
+	if err := db.QueryRowContext(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+		WHERE datname=current_database() AND state='idle' AND query=$1`, "LISTEN "+events.PostgresChannel).Scan(&disconnected); err != nil || !disconnected {
+		t.Fatal("isolated notification listener not found", err)
+	}
+	paper(events.TypeGap, "", "")
+	paper(events.TypeGap, "", "")
+	notify(db, key, "7-0", "paper")
+	last := paper(events.TypeAssetChanged, key, "7-0")
+	notify(db, key, "8-0", "other")
+	// Wait across the ordinary ledger GET deadline for the actual SSE tick.
+	if got := paper(events.TypeHeartbeat, "", ""); last == "" || got != last {
+		t.Fatalf("heartbeat cursor %q, last paper event %q", got, last)
+	}
+}
+
 func TestTerminalAccountBrowser(t *testing.T) {
 	python := os.Getenv("RELAY_TERMINAL_BROWSER_PYTHON")
 	if python == "" {
@@ -168,15 +250,18 @@ func TestTerminalAccountBrowser(t *testing.T) {
 	live.Service.FuturesTestTradingEnabled = true
 	serviceEnvironment = "production"
 	defer func() { serviceEnvironment = old }()
-	s := &portalServer{cfg: live, testAccounts: cfg.Accounts, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	mux := http.NewServeMux()
-	s.bindPublicFiles(mux)
-	mux.HandleFunc("/", s.handleHome)
-	server := httptest.NewServer(mux)
-	defer server.Close()
+	start := func(notifications bool) string {
+		s := &portalServer{cfg: live, testAccounts: cfg.Accounts, testLedgerEvents: notifications, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		mux := http.NewServeMux()
+		s.bindPublicFiles(mux)
+		mux.HandleFunc("/", s.handleHome)
+		server := httptest.NewServer(mux)
+		t.Cleanup(server.Close)
+		return server.URL
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, python, "../../tests/integration/terminal_account_scope.py", server.URL)
+	cmd := exec.CommandContext(ctx, python, "../../tests/integration/terminal_account_scope.py", start(false), start(true))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, output)
 	}

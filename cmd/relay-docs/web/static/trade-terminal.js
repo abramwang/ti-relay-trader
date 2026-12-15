@@ -3,6 +3,7 @@
   const futuresOnly = terminalPrefix === "/futures-test";
   const scopedTerminal = !futuresOnly && Boolean(document.body.dataset.testDirectory);
   const testLedger = scopedTerminal && document.body.dataset.testLedger === "true";
+  const ledgerNotifications = testLedger && document.body.dataset.ledgerEvents === "true";
   const selectedID = scopedTerminal ? document.body.dataset.selectedAccount : "";
   const ledgerViews = ["trade", "asset", "orders", "logs"];
   let switchingAccount = false;
@@ -115,6 +116,7 @@
     positionQuoteLive: false,
     positionQuoteStreamErrorAt: 0,
     streamRefreshTimer: 0,
+    streamRetryTimer: 0,
     chartMarkerRefreshTimer: 0,
     chartLoadTimer: 0,
     chartAutoRefreshTimer: 0,
@@ -1548,7 +1550,7 @@
   }
 
   function connectEventStream() {
-    if (testLedger || !window.EventSource || !state.activeAccount) {
+    if (switchingAccount || (testLedger && !ledgerNotifications) || !window.EventSource || !state.activeAccount) {
       updateStreamFooter();
       return;
     }
@@ -1559,35 +1561,68 @@
     closeEventStream();
     const accountID = state.activeAccount;
     const source = new EventSource(apiURL("/v1/events/stream?account_id=" + encodeURIComponent(accountID)));
+    const current = () => !switchingAccount && state.eventSource === source && state.activeAccount === accountID;
     state.eventSource = source;
     state.eventSourceAccount = accountID;
     state.streamConnected = false;
     updateStreamFooter();
 
     source.addEventListener("open", () => {
+      if (!current() || testLedger) return;
       state.streamConnected = true;
       updateStreamFooter();
     });
     source.addEventListener("relay.connected", (event) => {
+      if (!current()) return;
+      const payload = parseStreamPayload(event);
+      if (testLedger && (!payload || !streamEventMatchesActiveAccount(payload))) return;
       state.streamConnected = true;
       updateStreamFooter();
-      const payload = parseStreamPayload(event);
-      pushLog("info", "实时通道已连接", payload && payload.account_ids ? payload.account_ids.join(",") : accountID);
+      pushLog("info", testLedger ? "账本通知已连接" : "实时通道已连接", payload && payload.account_ids ? payload.account_ids.join(",") : accountID);
+      // The first ledger read may precede subscription. Re-read on reconnect
+      // even when the browser did not supply a Last-Event-ID.
+      if (testLedger) reconcileLedgerStream();
     });
     source.addEventListener("relay.heartbeat", () => {
+      if (!current() || testLedger) return;
       state.streamConnected = true;
       updateStreamFooter();
     });
-    for (const type of ["order.changed", "fill.changed", "asset.changed", "positions.changed"]) {
-      source.addEventListener(type, (event) => handleLedgerStreamEvent(type, event));
+    source.addEventListener("relay.gap", event => {
+      if (!current()) return;
+      const payload = parseStreamPayload(event);
+      if (!payload || !streamEventMatchesActiveAccount(payload)) return;
+      const reason = payload.data?.reason;
+      if (testLedger && reason === "event_bridge_disconnected") state.streamConnected = false;
+      if (testLedger && reason === "event_bridge_reconnected") state.streamConnected = true;
+      updateStreamFooter();
+      pushLog("warn", "账本通知需重新核对", reason || "relay.gap");
+      reconcileLedgerStream();
+    });
+    for (const type of ["order.changed", "order.cancel.rejected", "fill.changed", "asset.changed", "positions.changed"]) {
+      source.addEventListener(type, (event) => {
+        if (current()) handleLedgerStreamEvent(type, event);
+      });
     }
     source.onerror = () => {
+      if (!current()) return;
       state.streamConnected = false;
       updateStreamFooter();
+      // Native EventSource retries network interruptions, but an initial
+      // HTTP 503 while LISTEN is reconnecting can permanently close it.
+      if (testLedger && source.readyState === EventSource.CLOSED) {
+        window.clearTimeout(state.streamRetryTimer);
+        state.streamRetryTimer = window.setTimeout(() => {
+          if (!current()) return;
+          closeEventStream();
+          connectEventStream();
+        }, 15000);
+      }
       const now = Date.now();
       if (now - state.streamErrorLoggedAt > 10000) {
         state.streamErrorLoggedAt = now;
-        pushLog("warn", "实时通道重连中", "保留 3 秒轮询兜底");
+        if (testLedger) pushLog("warn", "账本通知中断", "保留手动刷新");
+        else pushLog("warn", "实时通道重连中", "保留 3 秒轮询兜底");
       }
     };
   }
@@ -1599,6 +1634,9 @@
     }
     state.eventSourceAccount = "";
     state.streamConnected = false;
+    window.clearTimeout(state.streamRetryTimer);
+    window.clearTimeout(state.streamRefreshTimer);
+    state.streamRefreshTimer = 0;
     window.clearTimeout(state.chartMarkerRefreshTimer);
     updateStreamFooter();
   }
@@ -1831,7 +1869,8 @@
       return;
     }
     if (testLedger) {
-      els.footerRedis.textContent = "仿真账本 · 手动刷新";
+      els.footerRedis.textContent = !ledgerNotifications || !window.EventSource ? "仿真账本 · 手动刷新"
+        : state.streamConnected ? "仿真账本 · 通知已连接" : "仿真账本 · 通知未连接";
     } else if (state.streamConnected) {
       els.footerRedis.textContent = "sse live";
     } else if (state.eventSource) {
@@ -1855,10 +1894,10 @@
     if (!payload || !streamEventMatchesActiveAccount(payload)) {
       return;
     }
-    state.streamConnected = true;
+    if (!testLedger) state.streamConnected = true;
     state.lastPayload = payload;
     updateStreamFooter();
-    pushLog("info", "实时事件", type + (payload.last_stream_id ? " " + payload.last_stream_id : ""));
+    pushLog("info", testLedger ? "账本变更" : "实时事件", type + (payload.last_stream_id ? " " + payload.last_stream_id : ""));
     if (type === "asset.changed" || type === "positions.changed" || type === "fill.changed") {
       markPositionStatsDirty();
     }
@@ -1871,15 +1910,26 @@
 
   function streamEventMatchesActiveAccount(payload) {
     const accountIDs = Array.isArray(payload.account_ids) ? payload.account_ids : [];
+    if (testLedger) return accountIDs.length === 1 && accountIDs[0] === state.activeAccount;
     return accountIDs.length === 0 || accountIDs.includes(state.activeAccount);
   }
 
+  function reconcileLedgerStream() {
+    markPositionStatsDirty();
+    markMetricFillsDirty();
+    scheduleStreamRefresh();
+    scheduleChartMarkerRefresh("fill.changed");
+  }
+
   function scheduleStreamRefresh() {
+    if (testLedger && state.streamRefreshTimer) return;
     window.clearTimeout(state.streamRefreshTimer);
     if (!viewUsesLiveAccountData()) {
       return;
     }
     state.streamRefreshTimer = window.setTimeout(() => {
+      state.streamRefreshTimer = 0;
+      if (switchingAccount || !viewUsesLiveAccountData()) return;
       loadAccountData().catch((err) => pushLog("error", "实时刷新失败", err.message));
     }, 150);
   }
@@ -1971,7 +2021,26 @@
     renderMinuteChart();
   }
 
+  let pendingLedgerRead = null;
+  let ledgerReadAgain = false;
+
   async function loadAccountData() {
+    if (!ledgerNotifications) return readAccountData();
+    if (pendingLedgerRead) {
+      ledgerReadAgain = true;
+      return pendingLedgerRead;
+    }
+    pendingLedgerRead = readAccountData();
+    try {
+      await pendingLedgerRead;
+    } finally {
+      pendingLedgerRead = null;
+      if (ledgerReadAgain && !switchingAccount) scheduleStreamRefresh();
+      ledgerReadAgain = false;
+    }
+  }
+
+  async function readAccountData() {
     if (!state.activeAccount) {
       return;
     }

@@ -414,7 +414,8 @@ func runDocsPortal(absRoot string, cfg relayconfig.Config, flagAddr string, addr
 		aliases:                  apiDeps.Accounts,
 		credentialAdminAvailable: apiDeps.CredentialAdmin != nil && len(strings.TrimSpace(apiDeps.CredentialToken)) >= 32,
 	}
-	closeLedger, err := server.bindTerminalLedger(mux, os.Getenv("RELAY_TERMINAL_TEST_LEDGER_CONFIG"))
+	closeLedger, err := server.bindTerminalLedger(mux, os.Getenv("RELAY_TERMINAL_TEST_LEDGER_CONFIG"),
+		os.Getenv("RELAY_TERMINAL_TEST_LEDGER_EVENTS") == "true")
 	if err != nil {
 		// A broken optional projection must not take down the live API.
 		// Bookmarks for disabled accounts still fail closed.
@@ -775,6 +776,7 @@ func exitError(format string, args ...any) {
 
 type portalServer struct {
 	testAccounts             []relayconfig.AccountRouteConfig
+	testLedgerEvents         bool
 	publicFiles              map[string][]byte
 	root                     string
 	logger                   *slog.Logger

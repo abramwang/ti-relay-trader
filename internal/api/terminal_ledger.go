@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/events"
 	"ti-relay-trader/internal/httpx"
 )
 
 // NewTerminalLedger exposes only the account-bound reads needed by /trade.
 // Never mount a full API here: even a GET could expose unrelated services.
-func NewTerminalLedger(cfg config.Config, logger *slog.Logger, orders OrderService, snapshots SettlementStore) (http.Handler, error) {
+func NewTerminalLedger(cfg config.Config, logger *slog.Logger, orders OrderService, snapshots SettlementStore, listener *events.PostgresListener) (http.Handler, error) {
 	if cfg.Service.Environment != config.EnvironmentTest || cfg.Redis.Env != "test" || len(cfg.Accounts) == 0 {
 		return nil, errors.New("test ledger required")
 	}
@@ -22,7 +23,11 @@ func NewTerminalLedger(cfg config.Config, logger *slog.Logger, orders OrderServi
 			return nil, errors.New("terminal ledger must be read-only")
 		}
 	}
-	s := newServer(cfg, logger, Dependencies{Orders: orders, Settlements: snapshots})
+	deps := Dependencies{Orders: orders, Settlements: snapshots}
+	if listener != nil {
+		deps.AccountEvents, deps.EventBridgePing = listener.AccountHub, listener.Health
+	}
+	s := newServer(cfg, logger, deps)
 	mux := http.NewServeMux()
 	bind := func(path string, handler http.HandlerFunc) {
 		mux.HandleFunc("GET /v1/"+path, func(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +38,10 @@ func NewTerminalLedger(cfg config.Config, logger *slog.Logger, orders OrderServi
 			}
 			if _, found := cfg.AccountRoute(id); !found {
 				httpx.WriteNotFound(w, r)
+				return
+			}
+			if path == "events/stream" {
+				handler(w, r)
 				return
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -49,6 +58,9 @@ func NewTerminalLedger(cfg config.Config, logger *slog.Logger, orders OrderServi
 	bind("history/orders", s.handleHistoryOrders)
 	bind("history/fills", s.handleHistoryFills)
 	bind("history/transfers", s.handleHistoryComponentTransfers)
+	if listener != nil {
+		bind("events/stream", s.handleEventsStream)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet {

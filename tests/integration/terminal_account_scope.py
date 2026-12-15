@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 
-def verify(browser, base, width, height):
+def verify(browser, base, width, height, *, notifications=False):
     page = browser.new_page(viewport={"width": width, "height": height})
     page.set_default_timeout(6000)
     errors = []
@@ -16,6 +16,25 @@ def verify(browser, base, width, height):
     page.on("pageerror", lambda err: errors.append(str(err)))
     paper_prefix = "/terminal-ledger"
     mismatch = False
+    paper_cash = 222
+
+    if notifications:
+        page.add_init_script("""
+            const NativeStream = window.EventSource;
+            window.EventSource = class extends EventTarget {
+                constructor(path) {
+                    super();
+                    if (!path.startsWith('/terminal-ledger/')) return new NativeStream(path);
+                    this.path = path;
+                    window.paperStream = this;
+                }
+                close() { this.closed = true; }
+            };
+            window.emitLedger = (type, accounts, reason) => {
+                const data = JSON.stringify({type, account_ids: accounts, data: {reason}});
+                window.paperStream.dispatchEvent(new MessageEvent(type, {data}));
+            };
+        """)
 
     def serve(route):
         url = urlsplit(route.request.url)
@@ -47,7 +66,7 @@ def verify(browser, base, width, height):
             if path.endswith("/asset"):
                 if not path.endswith(f"/{account}/asset"):
                     errors.append(f"crossed asset {path}")
-                data = {"asset": {"account_id": "live" if mismatch else account, "cash_available": 222 if paper else 111}}
+                data = {"asset": {"account_id": "live" if mismatch else account, "cash_available": paper_cash if paper else 111}}
             elif path.endswith("/positions") or path.endswith("/positions/history"):
                 if f"/{account}/positions" not in path:
                     errors.append(f"crossed positions {path}")
@@ -104,6 +123,33 @@ def verify(browser, base, width, height):
         assert "terminal_scope=test" in page.locator('[data-view-link="trade"]').get_attribute("href")
         check_frame()
         screenshot("paper-asset")
+        if notifications:
+            assert page.evaluate("paperStream.path") == paper_prefix + "/v1/events/stream?account_id=paper"
+            paper_cash = 223
+            page.evaluate("emitLedger('relay.connected', ['paper'])")
+            expect(page.locator("#footerRedis")).to_contain_text("通知已连接")
+            expect(page.locator("#cashAvailable")).to_have_text("223.00")
+            calls.clear()
+            paper_cash = 224
+            page.evaluate("""() => {
+                for (const accounts of [[], ['live'], ['live', 'paper']]) emitLedger('asset.changed', accounts);
+            }""")
+            page.wait_for_timeout(350)
+            assert not any(p.endswith("/asset") for p in calls), calls
+            page.evaluate("""() => {
+                for (let i = 0; i < 20; i++) emitLedger('asset.changed', ['paper']);
+            }""")
+            expect(page.locator("#cashAvailable")).to_have_text("224.00")
+            assert sum(p.endswith("/asset") for p in calls) == 1
+            page.evaluate("emitLedger('relay.gap', ['paper'], 'event_bridge_disconnected')")
+            page.evaluate("emitLedger('relay.heartbeat', ['paper'])")
+            expect(page.locator("#footerRedis")).to_contain_text("通知未连接")
+            paper_cash = 222
+            page.evaluate("emitLedger('relay.gap', ['paper'], 'event_bridge_reconnected')")
+            expect(page.locator("#footerRedis")).to_contain_text("通知已连接")
+            expect(page.locator("#cashAvailable")).to_have_text("222.00")
+        else:
+            expect(page.locator("#footerRedis")).to_contain_text("手动刷新")
         mismatch = True
         page.click("#refreshPositionsButton")
         expect(page.locator("#ledgerWarning")).to_be_visible()
@@ -131,4 +177,5 @@ if __name__ == "__main__":
         browser = p.chromium.launch(headless=True)
         for viewport in ((1440, 900), (390, 844)):
             verify(browser, sys.argv[1], *viewport)
+        verify(browser, sys.argv[2], 1440, 900, notifications=True)
         browser.close()

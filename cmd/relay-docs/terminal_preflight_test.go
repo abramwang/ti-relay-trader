@@ -27,7 +27,7 @@ func TestTerminalLedgerReadPreflight(t *testing.T) {
 	}
 	s := &portalServer{cfg: *live, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	mux := http.NewServeMux()
-	closeDB, err := s.bindTerminalLedger(mux, testPath)
+	closeDB, err := s.bindTerminalLedger(mux, testPath, false)
 	if err != nil {
 		t.Fatal(err)
 	}

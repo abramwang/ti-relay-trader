@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261209-2">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
-<body data-terminal-prefix="{{.TerminalPrefix}}" data-futures-test-trading="{{.FuturesTrading}}"{{if .TestDirectory}} data-test-directory="{{.TestDirectory}}" data-selected-account="{{.SelectedAccount}}" data-test-ledger="{{.TestLedger}}"{{end}}>
+<body data-terminal-prefix="{{.TerminalPrefix}}" data-futures-test-trading="{{.FuturesTrading}}"{{if .TestDirectory}} data-test-directory="{{.TestDirectory}}" data-selected-account="{{.SelectedAccount}}" data-test-ledger="{{.TestLedger}}"{{end}}{{if .TestLedgerEvents}} data-ledger-events="true"{{end}}>
   <div class="terminal-shell view-trade" id="terminalShell">
     <header class="terminal-topbar">
       <a class="terminal-brand" href="/" aria-label="{{if .FuturesOnly}}relay期货量化交易系统{{else}}Relay Trader{{end}} 总览">
@@ -1084,7 +1084,7 @@
   <script defer src="{{.TerminalPrefix}}/assets/futures-trading-control.js?v=20261209-1"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261209-1"></script>
   {{end}}
-  <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261215-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261216-1"></script>
   {{if not .TestLedger}}
   <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261208-2"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-logs.js?v=20261209-5"></script>

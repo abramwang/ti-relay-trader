@@ -132,14 +132,22 @@ func (listener *PostgresListener) run(ctx context.Context) {
 }
 
 func (listener *PostgresListener) listen(ctx context.Context) error {
-	conn, err := pgx.Connect(ctx, listener.dsn)
+	cfg, err := pgx.ParseConfig(listener.dsn)
+	if err != nil {
+		return errors.New("invalid event listener database configuration")
+	}
+	if listener.profile != nil {
+		cfg.RuntimeParams["default_transaction_read_only"] = "on"
+	}
+	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer conn.Close(context.Background())
 	if listener.profile != nil {
-		var actual string
-		if err := conn.QueryRow(ctx, "SELECT current_database()").Scan(&actual); err != nil || actual != listener.profile.database {
+		var actual, mode string
+		if err := conn.QueryRow(ctx, "SELECT current_database(), current_setting('transaction_read_only')").Scan(&actual, &mode); err != nil ||
+			actual != listener.profile.database || mode != "on" {
 			return errors.New("profile event database identity not verified")
 		}
 	}

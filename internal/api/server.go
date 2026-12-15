@@ -458,7 +458,7 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 	}
 	hub := s.events
 	accountID := strings.TrimSpace(r.URL.Query().Get("account_id"))
-	if s.cfg.AccountProfile() != "" {
+	if s.cfg.AccountProfile() != "" || s.accountEvents != nil {
 		if s.accountEvents == nil || s.health.EventBridge == nil || s.health.EventBridge(r.Context()) != nil {
 			httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "account event bridge unavailable", nil)
 			return
@@ -555,7 +555,7 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 				Time:       timeutil.InBusinessLocation(now),
 				Source:     "relay-api",
 				Data: map[string]any{
-					"current_cursor": s.events.CurrentCursor(),
+					"current_cursor": hub.CurrentCursor(),
 				},
 			}); err != nil {
 				return
