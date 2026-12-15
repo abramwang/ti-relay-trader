@@ -11,6 +11,7 @@
 | 账户位置 | 支持的操作 |
 | --- | --- |
 | 路径 `/v1/accounts/{account_id}/` | GET `asset`、`positions`、`positions/history`、`fees`、`readiness`、`performance/lifecycle`；POST `{asset,positions,orders,fills,fees}/refresh`，请求体为空或 `{}` |
+| 路径 `/v1/accounts/{account_id}/performance/` | GET [单户绩效](#证券分组绩效) `scope`、`daily`、`series`、`economic-nav`、`nav-reconciliations` |
 | 单一查询参数 `account_id` | GET `/v1/orders`、`/v1/fills`、`/v1/transfers` 及对应 `/v1/history/...`，`/v1/command-status/{message_id}`、`/v1/order-cancel-attempts`、`/v1/admin/credentials`、`/v1/operations/status`、`/v1/events/stream` |
 | JSON 顶层字符串 `account_id` | POST `/v1/orders`、`/v1/orders/batch`、`/v1/orders/{gateway_order_id}/cancel`（仅已授权仿真）；`/v1/admin/credentials/rotate`、`/v1/admin/credentials/disable`（另需本组管理员令牌） |
 
@@ -22,6 +23,16 @@
 **账户目录是唯一例外。** `GET /v1/accounts` 支持各一个 `environment=production|test|all` 和 `asset_class=securities`。缺省环境在分组入口为 production，只有仿真组时返回空数组；旧单环境入口仍取本服务环境。分组入口的 production 视图排除标记为模拟的实盘组账户，显式 all 才能同时查看所有证券账户。test 以服务端环境为准，不依赖 `simulated`。保留停用户的身份，不包含独立期货清单。参数重复、未知、为空或使用物理路由名返回 400。不能将目录参数传给上表的命令或单户接口。
 
 返回 `data.accounts`、`data.source` 及 `data.scope={environment,asset_class,profiled}`。分组入口逐户返回布尔 `performance_enabled`，只表示是否参与绩效任务；旧单环境入口不输出该开关。别名从对应账本读取，读取失败用本组配置。目录不提供连接信息、原生资金号或实际登录证明。
+
+### 证券分组绩效
+
+只读已启用、非模拟且明确开启绩效的实盘证券账户，交易权限独立。不满足返回 403；无法核验账本、reply 位点或归档摘要返回 503，不换库。每次成功含 `data.scope={environment,asset_class,account_id,broker_id,gateway_id,scope_sha256}`，包括空列表；不返回原生资金号或连接信息。
+
+- `scope` 不带参数，仅返回上述范围，用于[本机账本比对](TRADING_DAY_WORKFLOW.md#分组绩效读取)。
+- `daily` 必传 `trade_date`，返回 `performance`。缺少收盘资金快照不是零资产。
+- `series`、`economic-nav`、`nav-reconciliations` 必传 `trade_date` 或一对 `date_from/date_to`，分别返回 `series/summary`、`navs/count`、`reconciliations/count`。日期为 YYYYMMDD 或 YYYY-MM-DD。重复参数、混用或额外筛选一律 400。
+
+诊断值、暂定净值及已确认结果沿用各自原状态，不以范围核验替代质量判断。未接入默认日期、基准行情、绩效预览或修改操作。
 
 ### 证券分组任务
 

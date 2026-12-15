@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -1355,20 +1356,70 @@ class RelayClient:
         }
         return self._request("POST", "/v1/settlements/snapshots", json_body=payload)
 
+    def get_performance_scope(self, *, account_id: str) -> Mapping[str, Any]:
+        """Read a grouped production ledger binding for CLI comparison or pinned reads."""
+        return self._performance_read("scope", account_id, {}, None)["scope"]
+
+    def _performance_read(
+        self, kind: str, account_id: str | None, query: Mapping[str, Any], expected: str | None,
+    ) -> Mapping[str, Any]:
+        pinned = expected is not None
+        if pinned and (not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected)):
+            raise ValueError("expected_scope_sha256 must be a lowercase SHA256")
+        if kind == "scope" or pinned:
+            if (not isinstance(account_id, str) or not account_id or account_id.strip() != account_id
+                    or account_id in {".", ".."} or any(c in account_id for c in "/%,")):
+                raise ValueError("one explicit logical account required")
+        account_id = self._resolve_account(account_id)
+        data = self._request("GET", f"/v1/accounts/{parse.quote(account_id, safe='')}/performance/{kind}", query=query)
+        if kind != "scope" and not pinned and "scope" not in data:
+            return data  # Legacy single-environment response.
+        mismatch = RelayError("unverified performance scope", code="ACCOUNT_SCOPE_MISMATCH")
+        scope = data.get("scope")
+        if (not isinstance(scope, Mapping) or scope.get("environment") != "production"
+                or scope.get("asset_class") != "securities" or scope.get("account_id") != account_id
+                or any(not isinstance(scope.get(k), str) or not scope[k].strip() for k in ("broker_id", "gateway_id"))
+                or not isinstance(scope.get("scope_sha256"), str) or not re.fullmatch("[0-9a-f]{64}", scope["scope_sha256"])
+                or (pinned and scope["scope_sha256"] != expected)):
+            raise mismatch
+        if kind == "scope":
+            return data
+        start = canonical_date(query.get("trade_date") or query.get("date_from"))
+        end = canonical_date(query.get("trade_date") or query.get("date_to"))
+        if kind == "daily":
+            rows, count = [data.get("performance")], 1
+        elif kind == "series":
+            summary = data.get("summary")
+            if (not isinstance(summary, Mapping) or summary.get("account_id") != account_id
+                    or summary.get("date_from") != start or summary.get("date_to") != end):
+                raise mismatch
+            rows, count = data.get("series"), summary.get("count")
+        else:
+            rows = data.get("navs" if kind == "economic-nav" else "reconciliations")
+            count = data.get("count")
+        if not isinstance(rows, list) or type(count) is not int or count != len(rows):
+            raise mismatch
+        for row in rows:
+            if not isinstance(row, Mapping) or row.get("account_id") != account_id:
+                raise mismatch
+            try:
+                day = canonical_date(row.get("trade_date"))
+            except ValueError as exc:
+                raise mismatch from exc
+            if not start <= day <= end:
+                raise mismatch
+        return data
+
     def get_performance_daily(
         self,
         *,
         trade_date: str,
         account_id: str | None = None,
+        expected_scope_sha256: str | None = None,
     ) -> Mapping[str, Any]:
         """Return one account's daily close equity and PnL summary."""
 
-        account_id = self._resolve_account(account_id)
-        return self._request(
-            "GET",
-            f"/v1/accounts/{parse.quote(account_id)}/performance/daily",
-            query={"trade_date": trade_date},
-        )
+        return self._performance_read("daily", account_id, {"trade_date": trade_date}, expected_scope_sha256)
 
     def get_performance_contributions(
         self,
@@ -1426,19 +1477,13 @@ class RelayClient:
         date_to: str,
         account_id: str | None = None,
         benchmark_security_id: str | None = None,
+        expected_scope_sha256: str | None = None,
     ) -> Mapping[str, Any]:
         """Return close-equity performance series for an account."""
 
-        account_id = self._resolve_account(account_id)
-        return self._request(
-            "GET",
-            f"/v1/accounts/{parse.quote(account_id)}/performance/series",
-            query={
-                "date_from": date_from,
-                "date_to": date_to,
-                "benchmark_security_id": benchmark_security_id,
-            },
-        )
+        return self._performance_read("series", account_id, {
+            "date_from": date_from, "date_to": date_to, "benchmark_security_id": benchmark_security_id,
+        }, expected_scope_sha256)
 
     def get_performance_series_csv(
         self,
@@ -1580,15 +1625,13 @@ class RelayClient:
         trade_date: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
+        expected_scope_sha256: str | None = None,
     ) -> list[Mapping[str, Any]]:
         """Return current versioned economic NAV rows from relay's ledger."""
 
-        account_id = self._resolve_account(account_id)
-        data = self._request(
-            "GET",
-            f"/v1/accounts/{parse.quote(account_id)}/performance/economic-nav",
-            query={"trade_date": trade_date, "date_from": date_from, "date_to": date_to},
-        )
+        data = self._performance_read("economic-nav", account_id, {
+            "trade_date": trade_date, "date_from": date_from, "date_to": date_to,
+        }, expected_scope_sha256)
         navs = data.get("navs", [])
         return [item for item in navs if isinstance(item, Mapping)]
 
@@ -1599,15 +1642,13 @@ class RelayClient:
         trade_date: str | None = None,
         date_from: str | None = None,
         date_to: str | None = None,
+        expected_scope_sha256: str | None = None,
     ) -> list[Mapping[str, Any]]:
         """Return economic NAV reconciliation rows from relay's ledger."""
 
-        account_id = self._resolve_account(account_id)
-        data = self._request(
-            "GET",
-            f"/v1/accounts/{parse.quote(account_id)}/performance/nav-reconciliations",
-            query={"trade_date": trade_date, "date_from": date_from, "date_to": date_to},
-        )
+        data = self._performance_read("nav-reconciliations", account_id, {
+            "trade_date": trade_date, "date_from": date_from, "date_to": date_to,
+        }, expected_scope_sha256)
         items = data.get("reconciliations", [])
         return [item for item in items if isinstance(item, Mapping)]
 

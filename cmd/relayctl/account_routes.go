@@ -2,14 +2,18 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/redisstream"
 )
 
@@ -27,6 +31,71 @@ type accountRouteCheck struct {
 	PerformanceEnabled bool               `json:"performance_enabled"`
 }
 
+func loadRouteCatalog(path string) (*config.AccountRoutes, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, errors.New("cannot open account routing catalog")
+	}
+	defer f.Close()
+	routes, err := config.DecodeAccountRoutes(f)
+	if err != nil {
+		return nil, errors.New("invalid account routing catalog")
+	}
+	return routes, nil
+}
+
+func runPerformanceScopeCheck(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("performance-scope-check", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	usage := errors.New("usage: relayctl performance-scope-check -config FILE -account ID -expect-scope SHA256")
+	values := make(map[string]string)
+	for _, name := range []string{"config", "account", "expect-scope"} {
+		fs.Func(name, "", func(v string) error {
+			if v == "" || values[name] != "" {
+				return usage
+			}
+			values[name] = v
+			return nil
+		})
+	}
+	if fs.Parse(args) != nil || fs.NArg() != 0 || fs.NFlag() != 3 {
+		return usage
+	}
+	id, expected := values["account"], values["expect-scope"]
+	if b, err := hex.DecodeString(expected); err != nil || len(b) != 32 || strings.ToLower(expected) != expected {
+		return usage
+	}
+	routes, err := loadRouteCatalog(values["config"])
+	if err != nil {
+		return err
+	}
+	a, _, ok := routes.Resolve(id)
+	if !ok || !a.PerformanceEnabled {
+		return errors.New("performance scope requires an eligible production account")
+	}
+	cfg, err := routes.SecuritiesReviewConfig(a.RedisProfile)
+	if err != nil {
+		return errors.New("invalid securities profile for performance")
+	}
+	unverified := errors.New("performance ledger binding not verified")
+	db, err := sql.Open("pgx", cfg.Database.DSN)
+	if err != nil {
+		return unverified
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	read, err := redisstream.BeginPerformanceRead(ctx, cfg, ledger.NewRepository(db), id)
+	if err != nil {
+		return unverified
+	}
+	defer read.Close()
+	if read.Scope.ScopeSHA256 != expected {
+		return errors.New("API and local performance scopes differ")
+	}
+	return json.NewEncoder(out).Encode(map[string]any{"scope": read.Scope, "matched": true, "read_only": true})
+}
+
 func runAccountHandoffCheck(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("account-handoff-check", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -37,14 +106,9 @@ func runAccountHandoffCheck(args []string, out io.Writer) error {
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *path == "" || *profile == "" || *legacy == "" {
 		return errors.New("usage: relayctl account-handoff-check -config FILE -profile NAME -legacy-config FILE [-verify-history]")
 	}
-	f, err := os.Open(*path)
+	routes, err := loadRouteCatalog(*path)
 	if err != nil {
-		return errors.New("cannot open account routing catalog")
-	}
-	defer f.Close()
-	routes, err := config.DecodeAccountRoutes(f)
-	if err != nil {
-		return errors.New("invalid account routing catalog")
+		return err
 	}
 	next, err := routes.SecuritiesReviewConfig(*profile)
 	if err != nil {
@@ -79,12 +143,7 @@ func runAccountRoutesCheck(args []string, out io.Writer) error {
 	if *path == "" || flags.NArg() != 0 {
 		return errors.New("usage: relayctl account-routes-check -config FILE")
 	}
-	f, err := os.Open(*path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	routes, err := config.DecodeAccountRoutes(f)
+	routes, err := loadRouteCatalog(*path)
 	if err != nil {
 		return err
 	}

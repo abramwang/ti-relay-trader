@@ -260,6 +260,8 @@ RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated(Handoff|Publication|Bind
 
 [位点交接](../cmd/relay-docs/profile_binding_test.go)使用真实旧收件循环建立两条合成位点。验证命令未读或待 ACK、结果未知、批单少子单终态、旧写者在用、核对摘要过期、删除中间记录等拒绝条件。第二条位点写失败时第一条也回滚；成功后再执行不移动位点，不给空流建位点，旧收发入口被拒绝。两次启动新组只新增一次投影。另以实际 CLI 的 `-verify-history` 区分末条一致但历史缺行与逐条一致。仅测试夹具模拟 OC 管理本地命令组，不操作账户命令。
 
+[分组绩效](../cmd/relay-docs/profile_performance_test.go)在上述双库演练中向两个临时库写入同逻辑号不同净值，并给同网关另一户写入不同记录。仿真 Redis 停止后核对四种绩效读数及空结果，编译并运行 `relayctl performance-scope-check`。覆盖错误来源、原生资金号变化、错误指纹、位点正常推进、归档摘要不符和缺失位点；不运行复算或调用真实账户。
+
 ## 证券发送前登记
 
 [实盘作用域演练](../cmd/relay-docs/profile_publication_test.go)使用上面的隔离脚本，临时数据库迁移到 000070，只有 Go 夹具显式启用合成 production 组。检查旧发送与接管两个方向的并发冲突、错绑定、撤回未使用绑定、迁移回退、已登记后删除及降级拒绝。用临时 Redis 完成单笔、批量、撤单，分别保留响应和在实际 XADD 后丢弃响应，重建服务后同一请求都只新增一条记录。不是实际生产部署、账户授权或柜台测试。

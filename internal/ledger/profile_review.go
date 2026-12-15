@@ -40,6 +40,30 @@ func openProfileReview(ctx context.Context, tx *sql.Tx, expected string, locked 
 
 func (r *ProfileReview) Close() { _ = r.tx.Rollback() }
 
+// BeginProfileRead keeps both the ownership check and subsequent queries on
+// the same read-only snapshot. A legacy or missing cursor proves no binding.
+func (repo *Repository) BeginProfileRead(ctx context.Context, expected, replyStream, binding string) (*ProfileReview, *Repository, error) {
+	db, ok := repo.exec.(*sql.DB)
+	if !ok || !validHandoffToken(binding) {
+		return nil, nil, ErrLedgerCaptureBinding
+	}
+	view, err := BeginProfileReview(ctx, db, expected)
+	if err != nil {
+		return nil, nil, err
+	}
+	reader := NewRepository(view.tx)
+	cp, err := reader.GetStreamCheckpoint(ctx, replyStream)
+	anchor, _ := cp.Metadata["profile_body_sha256"].(string)
+	cmp, idErr := CompareCurrentBaselineStreamIDs(cp.LastStreamID, "0")
+	if err != nil || cp.Role != "reply" || cp.StreamKey != replyStream || idErr != nil || cmp <= 0 ||
+		cp.Metadata["profile_binding_sha256"] != binding || !validHandoffToken(anchor) ||
+		checkArchiveAnchor(ctx, view.tx, replyStream, cp.LastStreamID, anchor) != nil {
+		view.Close()
+		return nil, nil, ErrLedgerCaptureBinding
+	}
+	return view, reader, nil
+}
+
 func (r *ProfileReview) SameLedger(other *ProfileReview) bool {
 	return r.name == other.name && r.schema == other.schema && r.epoch == other.epoch
 }

@@ -39,6 +39,18 @@ PYTHONPATH=sdk/python:src .venv/bin/python -m relay.jobs.post_close_capture \
 2. 写入前在同一事务内复核任务、原回包和 `broker_close`，以原资金观测时刻核算在途逆回购本金。原采集失败户不估值，其他已证实账户可发布，整批状态仍为失败。没有可发布户、来源不一致、已有同日收盘快照或写入异常则不提交。响应未知时按日期和编号查该范围的任务报告，不换编号补发。
 3. 读取某户历史基线时，每页带原 `account_ids`；核验两份发布报告、同源快照、归档资金和完整持仓。只有 `completeness=complete` 且 `missing_security_means_zero=true` 才能将缺失证券解释为零。历史基线不提供执行许可，不代表绩效、对账或净值已发布。
 
+## 分组绩效读取
+
+仅用于隔离核验，按逻辑账户逐户操作。在分组接口调用 `client.get_performance_scope(account_id=account_id)` 取得 `scope_sha256`。使用待核对的分组清单在本机比对同一户：
+
+```bash
+relayctl performance-scope-check -config "$ACCOUNT_ROUTES" -account "$ACCOUNT_ID" -expect-scope "$SCOPE_SHA256"
+```
+
+命令只读指定账户所在的 PostgreSQL，不访问 Redis、Meridian 或柜台。退出成功且 `matched=true` 才表示两端[账本归属](ARCHITECTURE.md#证券选户与任务)一致；失败不换配置重试。读[单户绩效](TRADING_API_SCHEMA.md#证券分组绩效)时向 SDK 传同一 `expected_scope_sha256`，即使空结果也须匹配。
+
+这不是复算命令，不给旧 `performance-rebuild` 增加写权限或自动切换账本。分组绩效发布和日任务执行尚未接入。
+
 ## 时间口径
 
 relay 的业务时间统一使用 `Asia/Shanghai`，即东八区 UTC+8。A 股没有夏令时，后续文档、配置、页面、API 业务字段、报表和 cron 调度都应使用这个时区，不使用容易歧义的三字母时区缩写。

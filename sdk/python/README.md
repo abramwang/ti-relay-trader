@@ -204,6 +204,23 @@ Read a published account with `client.get_position_baseline(account_id, trade_da
 Every page must echo the original group. This is a historical baseline, not a trading permission
 or performance publication. Omit the group only on the legacy single-environment API.
 
+## Grouped Performance Reads
+
+For an eligible production securities account, obtain the grouped API's ledger fingerprint and
+[check it with relayctl](../../docs/TRADING_DAY_WORKFLOW.md#分组绩效读取) before comparing records:
+
+```python
+scope = client.get_performance_scope(account_id=account_id)
+args = dict(account_id=account_id, expected_scope_sha256=scope["scope_sha256"])
+navs = client.list_economic_nav(trade_date=day, **args)
+series = client.get_performance_series(date_from=day, date_to=day, **args)
+```
+
+The same pin works with `get_performance_daily` and `list_nav_reconciliations`. Use an explicit day
+or a complete date interval; no benchmark on grouped reads. A pinned request rejects legacy
+responses, wrong accounts, dates or counts, and changed bindings, without retrying. The pin
+does not prove data freshness, publication status or permission to rebuild.
+
 ## Recoverable Event Stream
 
 On the opt-in grouped securities API, specify one logical account per stream

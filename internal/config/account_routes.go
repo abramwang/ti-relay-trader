@@ -263,6 +263,14 @@ func (routes *AccountRoutes) SecuritiesReviewConfig(name string) (Config, error)
 	return routes.SecuritiesWorkerConfig(name, routes.profiles[name].WorkerHealthAddr)
 }
 
+// ProfileJobAccount deliberately ignores trading permission: a paused
+// production account can still participate in performance reporting.
+func (cfg Config) ProfileJobAccount(id string, performance bool) (AccountRouteConfig, bool) {
+	a, ok := cfg.AccountRoute(id)
+	return a, ok && cfg.Service.Environment == EnvironmentProduction && a.Enabled && !a.Simulated &&
+		(!performance || (a.ProfilePerformanceEnabled != nil && *a.ProfilePerformanceEnabled))
+}
+
 func validProfileAddress(addr string) bool {
 	host, port, err := net.SplitHostPort(addr)
 	n, portErr := strconv.ParseUint(port, 10, 16)

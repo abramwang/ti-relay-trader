@@ -342,6 +342,7 @@ accounts:
 		return cp.LastStreamID
 	}
 	liveKey, paperKey := live.Accounts[0].StreamPrefix+":reply", paper.Accounts[0].StreamPrefix+":reply"
+	call("GET", performancePath+"scope", "", "", 503)
 	streams := httptest.NewServer(handler)
 	t.Cleanup(streams.Close)
 	liveEvent := profileSSE(t, streams, "900001", "")
@@ -393,6 +394,10 @@ accounts:
 	waitProfile(t, "paper Redis outage", func() bool { return worker.ProfileHealthCheckURL(paper.Worker.HealthURL, "test", "paper")(ctx) != nil })
 	t.Run("production job history during paper outage", func(t *testing.T) {
 		verifyProfileJobs(t, profileRequest(t, handler), liveDB, paperDB)
+	})
+	var performanceScope string
+	t.Run("production performance during paper outage", func(t *testing.T) {
+		performanceScope = verifyProfilePerformance(t, profileRequest(t, handler), plan, liveDB, paperDB)
 	})
 	call("GET", "/v1/operations/status?account_id=900002", "", "", 503)
 	call("GET", "/v1/accounts/900002/readiness", "", "", 503)
@@ -513,6 +518,9 @@ accounts:
 	if countReplies() != 5 || checkpoint(liveDB, liveKey) != "4-0" {
 		t.Fatal("wrong-scope batch advanced")
 	}
+	if body := call("GET", performancePath+"scope", "", "", 200); !strings.Contains(body, performanceScope) {
+		t.Fatal("shared gateway cursor movement changed ledger identity")
+	}
 	// Keep the same marker and stream ID, replacing only the local fixture
 	// body. The untrusted source must not resume or advance the checkpoint.
 	if err := liveRedis.Del(ctx, liveKey).Err(); err != nil {
@@ -529,9 +537,15 @@ accounts:
 	if countReplies() != 5 || checkpoint(liveDB, liveKey) != "4-0" {
 		t.Fatal("changed anchor rewrote history")
 	}
+	if _, err := liveDB.ExecContext(ctx, `UPDATE stream_checkpoints
+		SET metadata=metadata||jsonb_build_object('profile_body_sha256',repeat('0',64)) WHERE stream_key=$1`, liveKey); err != nil {
+		t.Fatal(err)
+	}
+	call("GET", performancePath+"scope", "", "", 503)
 	if _, err := liveDB.ExecContext(ctx, "DELETE FROM stream_checkpoints WHERE stream_key=$1", liveKey); err != nil {
 		t.Fatal(err)
 	}
+	call("GET", performancePath+"economic-nav?trade_date=20261210", "", "", 503)
 	if err := worker.RunWithOptions(limited, live, logger, worker.RunOptions{}); !errors.Is(err, ledger.ErrLedgerCaptureBinding) || checkpoint(liveDB, liveKey) != "" {
 		t.Fatalf("missing checkpoint with archived receipts treated as first boot: %v", err)
 	}

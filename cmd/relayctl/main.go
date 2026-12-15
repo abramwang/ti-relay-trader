@@ -28,6 +28,11 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "performance-scope-check":
+		if err := runPerformanceScopeCheck(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "account-handoff-check":
 		if err := runAccountHandoffCheck(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -719,6 +724,7 @@ func loadConfig(path string) (*config.Config, error) {
 func usage() {
 	_, _ = fmt.Fprintln(os.Stderr, `relayctl commands:
   account-routes-check  Validate account routing offline (-config FILE; no connections or changes)
+  performance-scope-check  Compare API account scope to the catalog ledger read-only (-config FILE -account ID -expect-scope SHA256)
   account-handoff-check Compare existing securities receipts read-only (-config FILE -profile NAME -legacy-config FILE [-verify-history])
   account-lifecycle-record  Record evidence-backed operating dates (dry-run default; no permission or NAV change)
   checkpoint-reconcile  Audit and recover a TEST reply checkpoint with four read-only queries

@@ -80,3 +80,26 @@ func TestAccountHandoffCheckRequiresExplicitSecuritiesInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestPerformanceScopeCheckRejectsAmbiguousOrIneligibleSelection(t *testing.T) {
+	const catalog = "../../config/account-routes.example.yaml"
+	t.Setenv("RELAY_CONFIG_PATH", catalog)
+	digest := strings.Repeat("a", 64)
+	for _, args := range [][]string{
+		nil,
+		{"-account", "live-001", "-expect-scope", digest},
+		{"-config", catalog, "-account", "live-001"},
+		{"-config", catalog, "-account", "live-001", "-expect-scope", "redacted"},
+		{"-config", catalog, "-account", "live-001", "-account", "paper-001", "-expect-scope", digest},
+		{"-config", catalog, "-account", "live-001", "-expect-scope", digest, "-persist"},
+		{"-config", catalog, "-account", "paper-001", "-expect-scope", digest},
+		{"-config", catalog, "-account", "paper-002", "-expect-scope", digest},
+		{"-config", catalog, "-account", "live-001-funds", "-expect-scope", digest},
+	} {
+		var out bytes.Buffer
+		err := runPerformanceScopeCheck(args, &out)
+		if err == nil || out.Len() != 0 || strings.Contains(err.Error(), "redacted") || strings.Contains(err.Error(), "binding not verified") {
+			t.Fatalf("unexpected output or late rejection: %d bytes, %v", out.Len(), err)
+		}
+	}
+}

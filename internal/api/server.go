@@ -1818,13 +1818,13 @@ func (s *Server) handleAccountPath(w http.ResponseWriter, r *http.Request) {
 				httpx.WriteMethodNotAllowed(w, r, http.MethodGet)
 				return
 			}
-			s.handleDailyPerformance(w, r, accountID)
+			s.handleDailyPerformance(w, r, accountID, s.history())
 		case "series":
 			if len(parts) != 3 || r.Method != http.MethodGet {
 				httpx.WriteMethodNotAllowed(w, r, http.MethodGet)
 				return
 			}
-			s.handlePerformanceSeries(w, r, accountID)
+			s.handlePerformanceSeries(w, r, accountID, s.history())
 		case "lifecycle":
 			if len(parts) != 3 || r.Method != http.MethodGet {
 				httpx.WriteMethodNotAllowed(w, r, http.MethodGet)
@@ -1911,7 +1911,7 @@ func (s *Server) handleAccountPath(w http.ResponseWriter, r *http.Request) {
 					httpx.WriteMethodNotAllowed(w, r, http.MethodGet)
 					return
 				}
-				s.handleListPerformanceNAVs(w, r, accountID)
+				s.handleListPerformanceNAVs(w, r, accountID, s.history())
 				return
 			}
 			if len(parts) == 4 && parts[3] == "preview" {
@@ -1948,7 +1948,7 @@ func (s *Server) handleAccountPath(w http.ResponseWriter, r *http.Request) {
 					httpx.WriteMethodNotAllowed(w, r, http.MethodGet)
 					return
 				}
-				s.handleListNAVReconciliations(w, r, accountID)
+				s.handleListNAVReconciliations(w, r, accountID, s.history())
 				return
 			}
 			if len(parts) == 4 && (parts[3] == "confirm" || parts[3] == "block") {
@@ -2557,8 +2557,8 @@ func (s *Server) handleAccountPositions(w http.ResponseWriter, r *http.Request, 
 	httpx.WriteOK(w, r, http.StatusOK, result)
 }
 
-func (s *Server) handleDailyPerformance(w http.ResponseWriter, r *http.Request, accountID string) {
-	if s.settles == nil {
+func (s *Server) handleDailyPerformance(w http.ResponseWriter, r *http.Request, accountID string, h performanceHistory) {
+	if h.settles == nil {
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "settlement store is unavailable", nil)
 		return
 	}
@@ -2571,20 +2571,20 @@ func (s *Server) handleDailyPerformance(w http.ResponseWriter, r *http.Request, 
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid trade_date", err.Error())
 		return
 	}
-	performance, err := s.settles.GetDailyPerformance(r.Context(), accountID, normalizedTradeDate)
+	performance, err := h.settles.GetDailyPerformance(r.Context(), accountID, normalizedTradeDate)
 	if err != nil {
 		s.writeOrderError(w, r, err)
 		return
 	}
-	if s.perf != nil {
-		navs, navErr := s.perf.ListPerformanceNAVs(r.Context(), accountID, "", normalizedTradeDate)
+	if h.nav != nil {
+		navs, navErr := h.nav.ListPerformanceNAVs(r.Context(), accountID, "", normalizedTradeDate)
 		if navErr != nil {
 			s.writePerformanceError(w, r, navErr)
 			return
 		}
 		performance = overlayPerformanceNAVSeries([]ledger.DailyPerformance{performance}, navs)[0]
 	}
-	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
+	h.write(w, r, map[string]any{
 		"performance": performance,
 	})
 }
@@ -2656,13 +2656,16 @@ func (s *Server) handlePerformanceTradeQuality(w http.ResponseWriter, r *http.Re
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{"trade_quality": result})
 }
 
-func (s *Server) handlePerformanceSeries(w http.ResponseWriter, r *http.Request, accountID string) {
-	series, summary, err := s.performanceSeriesFromRequest(r, accountID)
+func (s *Server) handlePerformanceSeries(w http.ResponseWriter, r *http.Request, accountID string, h performanceHistory) {
+	series, summary, err := s.performanceSeriesFromRequest(r, accountID, h)
 	if err != nil {
 		s.writePerformanceSeriesError(w, r, err)
 		return
 	}
-	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
+	if h.scope != nil && series == nil {
+		series = []ledger.DailyPerformance{}
+	}
+	h.write(w, r, map[string]any{
 		"summary": summary,
 		"series":  series,
 	})
@@ -2812,7 +2815,7 @@ func authoritativePerformanceNAVSource(nav ledger.PerformanceNAV, canonicalRunSu
 }
 
 func (s *Server) handlePerformanceSeriesCSV(w http.ResponseWriter, r *http.Request, accountID string) {
-	series, summary, err := s.performanceSeriesFromRequest(r, accountID)
+	series, summary, err := s.performanceSeriesFromRequest(r, accountID, s.history())
 	if err != nil {
 		s.writePerformanceSeriesError(w, r, err)
 		return
@@ -3340,7 +3343,7 @@ func (s *Server) handleReconcileEconomicNAV(w http.ResponseWriter, r *http.Reque
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{"economic_nav_reconciliation": result})
 }
 
-func (s *Server) handleListPerformanceNAVs(w http.ResponseWriter, r *http.Request, accountID string) {
+func (s *Server) handleListPerformanceNAVs(w http.ResponseWriter, r *http.Request, accountID string, h performanceHistory) {
 	if err := s.requirePerformanceAccount(accountID); err != nil {
 		s.writePerformanceError(w, r, err)
 		return
@@ -3350,15 +3353,15 @@ func (s *Server) handleListPerformanceNAVs(w http.ResponseWriter, r *http.Reques
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid economic nav query", err.Error())
 		return
 	}
-	navs, err := s.perf.ListPerformanceNAVs(r.Context(), accountID, dateFrom, dateTo)
+	navs, err := h.nav.ListPerformanceNAVs(r.Context(), accountID, dateFrom, dateTo)
 	if err != nil {
 		s.writePerformanceError(w, r, err)
 		return
 	}
-	httpx.WriteOK(w, r, http.StatusOK, map[string]any{"navs": navs, "count": len(navs)})
+	h.write(w, r, map[string]any{"navs": navs, "count": len(navs)})
 }
 
-func (s *Server) handleListNAVReconciliations(w http.ResponseWriter, r *http.Request, accountID string) {
+func (s *Server) handleListNAVReconciliations(w http.ResponseWriter, r *http.Request, accountID string, h performanceHistory) {
 	if err := s.requirePerformanceAccount(accountID); err != nil {
 		s.writePerformanceError(w, r, err)
 		return
@@ -3368,12 +3371,12 @@ func (s *Server) handleListNAVReconciliations(w http.ResponseWriter, r *http.Req
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid nav reconciliation query", err.Error())
 		return
 	}
-	items, err := s.perf.ListNAVReconciliations(r.Context(), accountID, dateFrom, dateTo)
+	items, err := h.nav.ListNAVReconciliations(r.Context(), accountID, dateFrom, dateTo)
 	if err != nil {
 		s.writePerformanceError(w, r, err)
 		return
 	}
-	httpx.WriteOK(w, r, http.StatusOK, map[string]any{"reconciliations": items, "count": len(items)})
+	h.write(w, r, map[string]any{"reconciliations": items, "count": len(items)})
 }
 
 func (s *Server) handleReviewNAVReconciliation(w http.ResponseWriter, r *http.Request, accountID string, action string) {
@@ -3433,8 +3436,8 @@ func (s *Server) handleReviewNAVReconciliation(w http.ResponseWriter, r *http.Re
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{"nav_reconciliation_review": result})
 }
 
-func (s *Server) performanceSeriesFromRequest(r *http.Request, accountID string) ([]ledger.DailyPerformance, PerformanceSeriesSummary, error) {
-	if s.settles == nil {
+func (s *Server) performanceSeriesFromRequest(r *http.Request, accountID string, h performanceHistory) ([]ledger.DailyPerformance, PerformanceSeriesSummary, error) {
+	if h.settles == nil {
 		return nil, PerformanceSeriesSummary{}, errSettlementStoreUnavailable
 	}
 	values := r.URL.Query()
@@ -3462,12 +3465,12 @@ func (s *Server) performanceSeriesFromRequest(r *http.Request, accountID string)
 	if err != nil {
 		return nil, PerformanceSeriesSummary{}, fmt.Errorf("%w: invalid date_to: %v", ledger.ErrInvalidLedgerInput, err)
 	}
-	series, err := s.settles.ListDailyPerformance(r.Context(), accountID, normalizedDateFrom, normalizedDateTo)
+	series, err := h.settles.ListDailyPerformance(r.Context(), accountID, normalizedDateFrom, normalizedDateTo)
 	if err != nil {
 		return nil, PerformanceSeriesSummary{}, err
 	}
-	if s.perf != nil {
-		navs, navErr := s.perf.ListPerformanceNAVs(r.Context(), accountID, normalizedDateFrom, normalizedDateTo)
+	if h.nav != nil {
+		navs, navErr := h.nav.ListPerformanceNAVs(r.Context(), accountID, normalizedDateFrom, normalizedDateTo)
 		if navErr != nil {
 			return nil, PerformanceSeriesSummary{}, navErr
 		}
@@ -3478,12 +3481,15 @@ func (s *Server) performanceSeriesFromRequest(r *http.Request, accountID string)
 		series = overlayPerformanceNAVSeries(series, navs)
 		var prior *ledger.PerformanceNAV
 		if len(series) > 0 {
-			if reader, ok := s.perf.(interface {
+			if reader, ok := h.nav.(interface {
 				PreviousPerformanceNAV(context.Context, string, string) (*ledger.PerformanceNAV, error)
 			}); ok {
 				var priorErr error
 				prior, priorErr = reader.PreviousPerformanceNAV(r.Context(), accountID, series[0].TradeDate)
 				if priorErr != nil {
+					if h.scope != nil {
+						return nil, PerformanceSeriesSummary{}, priorErr
+					}
 					prior = nil
 					s.logger.Warn("performance_capital_reference_prior_unavailable", "account_id", accountID, "error", priorErr)
 				}

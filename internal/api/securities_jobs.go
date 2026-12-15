@@ -43,11 +43,11 @@ func resolveSecuritiesJob(accounts map[string]*Server, name, selected string) (s
 	var bindings [][4]string
 	for i, id := range job.ids {
 		s := accounts[id]
-		if s == nil || (i > 0 && id == job.ids[i-1]) || (job.server != nil && job.server != s) || s.cfg.Service.Environment != config.EnvironmentProduction {
+		if s == nil || (i > 0 && id == job.ids[i-1]) || (job.server != nil && job.server != s) {
 			return securitiesJob{}, false
 		}
-		a, ok := s.cfg.AccountRoute(id)
-		if !ok || !a.Enabled || a.Simulated || (job.performance && (a.ProfilePerformanceEnabled == nil || !*a.ProfilePerformanceEnabled)) {
+		a, ok := s.cfg.ProfileJobAccount(id, job.performance)
+		if !ok {
 			return securitiesJob{}, false
 		}
 		job.server = s

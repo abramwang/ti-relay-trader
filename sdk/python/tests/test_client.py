@@ -1484,6 +1484,46 @@ class RelayClientTest(unittest.TestCase):
         self.assertEqual(review["status"], "passed")
         self.assertEqual(RelayHandler.requests[-1][1], "/v1/reconciliations/review-report")
 
+    def test_grouped_performance_reads_verify_account_ledger_dates_and_counts(self):
+        scope = {"environment": "production", "asset_class": "securities", "account_id": "a",
+                 "broker_id": "huaxin", "gateway_id": "shared", "scope_sha256": "c" * 64}
+        with patch.object(self.client, "_request", return_value={"scope": scope}) as call:
+            self.assertEqual(self.client.get_performance_scope(account_id="a"), scope)
+            call.assert_called_once_with("GET", "/v1/accounts/a/performance/scope", query={})
+        args = {"account_id": "a", "expected_scope_sha256": scope["scope_sha256"]}
+        day = "2026-12-10"
+        row = {"account_id": "a", "trade_date": day}
+        summary = {"account_id": "a", "date_from": day, "date_to": day, "count": 1}
+        good = {"scope": scope, "performance": row, "series": [row], "summary": summary,
+                "navs": [row], "reconciliations": [row], "count": 1}
+        with patch.object(self.client, "_request", return_value=good):
+            self.assertEqual(self.client.get_performance_daily(trade_date="20261210", **args)["performance"], row)
+            self.assertEqual(self.client.get_performance_series(date_from=day, date_to=day, **args)["series"], [row])
+            self.assertEqual(self.client.list_economic_nav(trade_date=day, **args), [row])
+            self.assertEqual(self.client.list_nav_reconciliations(date_from=day, date_to=day, **args), [row])
+        with patch.object(self.client, "_request", return_value={"scope": scope, "navs": [], "count": 0}):
+            self.assertEqual(self.client.list_economic_nav(trade_date=day, **args), [])
+        for bad in ({"navs": [], "count": 0}, dict(good, scope=None), dict(good, count=2),
+                    dict(good, navs=[None]), dict(good, navs=[dict(row, account_id="b")]),
+                    dict(good, navs=[dict(row, trade_date="2026-12-09")]), *(
+                        dict(good, scope=dict(scope, **change)) for change in (
+                            {"account_id": "b"}, {"environment": "test"}, {"asset_class": "futures"},
+                            {"scope_sha256": "d" * 64}, {"scope_sha256": None}, {"gateway_id": ""},
+                        )
+                    )):
+            with patch.object(self.client, "_request", return_value=bad) as call, self.assertRaises(RelayError) as error:
+                self.client.list_economic_nav(trade_date=day, **args)
+            self.assertEqual(error.exception.code, "ACCOUNT_SCOPE_MISMATCH")
+            self.assertEqual(call.call_count, 1)
+        for bad in (dict(summary, account_id="b"), dict(summary, count=0), dict(summary, date_to="2026-12-11")):
+            with patch.object(self.client, "_request", return_value=dict(good, summary=bad)), self.assertRaises(RelayError):
+                self.client.get_performance_series(date_from=day, date_to=day, **args)
+        with patch.object(self.client, "_request") as call:
+            for change in ({"account_id": None}, {"account_id": "a/b"}, {"expected_scope_sha256": "broken"}):
+                with self.assertRaises(ValueError):
+                    self.client.get_performance_daily(trade_date=day, **dict(args, **change))
+            call.assert_not_called()
+
     def test_performance_meridian_and_reconciliation_helpers(self):
         daily = self.client.get_performance_daily(trade_date="20260612")
         self.assertEqual(daily["net_asset"], 123.45)
