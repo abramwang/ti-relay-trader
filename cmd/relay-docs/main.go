@@ -414,6 +414,14 @@ func runDocsPortal(absRoot string, cfg relayconfig.Config, flagAddr string, addr
 		aliases:                  apiDeps.Accounts,
 		credentialAdminAvailable: apiDeps.CredentialAdmin != nil && len(strings.TrimSpace(apiDeps.CredentialToken)) >= 32,
 	}
+	closeLedger, err := server.bindTerminalLedger(mux, os.Getenv("RELAY_TERMINAL_TEST_LEDGER_CONFIG"))
+	if err != nil {
+		// A broken optional projection must not take down the live API.
+		// Bookmarks for disabled accounts still fail closed.
+		logger.Error("terminal_test_ledger_disabled", "error", err)
+	} else {
+		defer closeLedger()
+	}
 	mux.HandleFunc("/", server.handleHome)
 	mux.HandleFunc("/healthz", server.handleHealthz)
 	mux.Handle("/v1/", api.NewWithDependencies(cfg, logger, apiDeps))
@@ -766,6 +774,7 @@ func exitError(format string, args ...any) {
 }
 
 type portalServer struct {
+	testAccounts             []relayconfig.AccountRouteConfig
 	publicFiles              map[string][]byte
 	root                     string
 	logger                   *slog.Logger
@@ -789,6 +798,14 @@ func (s *portalServer) handleHome(w http.ResponseWriter, r *http.Request) {
 	accountSummary := summarizePortalAccounts(s.cfg.Accounts)
 	accountList := portalAccountList(s.cfg.Accounts)
 	accountAliases := s.accountAliases(r.Context())
+	accountRows := portalAccountRowsHTML(s.cfg.Accounts, envLabel, accountAliases)
+	if len(s.testAccounts) > 0 {
+		accountSummary.Configured += len(s.testAccounts)
+		accountList = fmt.Sprintf("实盘 %d · 仿真只读 %d", len(s.cfg.Accounts), len(s.testAccounts))
+		accountRows = portalAccountRowsHTML(s.cfg.Accounts, "实盘", accountAliases) +
+			portalAccountRowsHTML(s.testAccounts, "仿真账本", nil)
+		envLabel = "按账户"
+	}
 	configPath := strings.TrimSpace(s.configPath)
 	if configPath == "" {
 		configPath = "默认内置配置"
@@ -824,7 +841,7 @@ func (s *portalServer) handleHome(w http.ResponseWriter, r *http.Request) {
       <div class="hero-copy">
         <p class="eyebrow">ACCOUNT · ORDER · FILL · PERFORMANCE</p>
         <h2>Relay Trader</h2>
-        <p>账户、资金持仓、委托成交、绩效与交易日任务。生产环境与下单权限始终可见。</p>
+        <p>账户、资金持仓、委托成交、绩效与交易日任务。</p>
         <div class="actions">
           <a href="/trade">打开交易终端</a>
           <a href="/api-console">接口工作台</a>
@@ -846,7 +863,7 @@ func (s *portalServer) handleHome(w http.ResponseWriter, r *http.Request) {
       <div class="table-wrap">
         <table class="data-table">
           <thead><tr><th>环境</th><th>账户</th><th>别名</th><th>所属券商</th><th>Gateway</th><th>查询</th><th>交易权限</th></tr></thead>
-          <tbody>` + portalAccountRowsHTML(s.cfg.Accounts, envLabel, accountAliases) + `</tbody>
+          <tbody>` + accountRows + `</tbody>
         </table>
       </div>
     </section>
@@ -867,21 +884,25 @@ func (s *portalServer) handleHome(w http.ResponseWriter, r *http.Request) {
     <section class="panel">
       <div class="panel-header">安全约束</div>
       <div class="security-copy">
-        <div class="danger-banner">Production 保持可见；任何下单、批量下单和撤单都必须经过确认。</div>
+        <div class="danger-banner">实盘下单、批量下单和撤单均需确认。</div>
         <div class="kv"><span>环境隔离</span><strong>服务端配置</strong></div>
         <div class="kv"><span>账户隔离</span><strong>account_id</strong></div>
         <div class="kv"><span>Query-only</span><strong>保持原权限</strong></div>
         <div class="kv"><span>自动刷新</span><strong>` + autoRefreshState + `</strong></div>
       </div>
     </section>
-    <details class="panel environment-control">
+`
+	if len(s.testAccounts) == 0 {
+		content += `    <details class="panel environment-control">
       <summary>环境切换与本机命令</summary>
       <div class="environment-control-body">
         <p class="env-note">SDK 只连接 Relay；测试/生产 Redis、账户路由和交易权限由服务端决定。</p>
         <p class="env-note">当前配置：<code>` + html.EscapeString(configPath) + `</code></p>
         ` + s.environmentSwitchHTML() + `
       </div>
-    </details>
+    </details>`
+	}
+	content += `
   </aside>
 </div>`
 
@@ -968,7 +989,9 @@ func portalAccountRowsHTML(accounts []relayconfig.AccountRouteConfig, environmen
 			alias = "--"
 		}
 		queryStatus := "关闭"
-		if account.Enabled {
+		if environment == "仿真账本" {
+			queryStatus = "仅查账本"
+		} else if account.Enabled {
 			queryStatus = "可查询"
 		}
 		tradingStatus := "只读"
@@ -1218,6 +1241,11 @@ func (s *portalServer) handleTradeTerminal(w http.ResponseWriter, r *http.Reques
 		templateData["EnvironmentClass"] = "production"
 		templateData["EnvironmentLabel"] = "生产环境"
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	if !s.terminalSelection(r, templateData) {
+		http.NotFound(w, r)
+		return
+	}
 	if err := tradeTerminalTemplate.Execute(w, templateData); err != nil {
 		s.logger.Error("render_trade_terminal_failed", "error", err)
 	}
@@ -1364,6 +1392,9 @@ func (s *portalServer) handleDoc(w http.ResponseWriter, r *http.Request) {
 func (s *portalServer) render(w http.ResponseWriter, data pageData) {
 	data.Generated = timeutil.Now().Format("2006-01-02 15:04:05")
 	data.EnvironmentLabel, data.EnvironmentClass = environmentView(s.cfg.Service.Environment)
+	if len(s.testAccounts) > 0 && data.Active == "home" {
+		data.EnvironmentLabel, data.EnvironmentClass = "实盘 / 仿真", "mixed"
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := portalTemplate.Execute(w, data); err != nil {
 		s.logger.Error("render_page_failed", "error", err)

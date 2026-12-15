@@ -11,9 +11,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
-
 	"ti-relay-trader/internal/api"
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/events"
@@ -23,17 +20,7 @@ func openAPIDatabase(cfg config.Config) (*sql.DB, error) {
 	if cfg.AccountProfile() == "" {
 		return sql.Open("pgx", cfg.Database.DSN)
 	}
-	conn, err := pgx.ParseConfig(cfg.Database.DSN)
-	if err != nil || conn.Database != cfg.Database.ExpectedName {
-		return nil, errors.New("invalid profile database")
-	}
-	return stdlib.OpenDB(*conn, stdlib.OptionAfterConnect(func(ctx context.Context, c *pgx.Conn) error {
-		var actual string
-		if err := c.QueryRow(ctx, "SELECT current_database()").Scan(&actual); err != nil || actual != cfg.Database.ExpectedName {
-			return errors.New("profile database identity not verified")
-		}
-		return nil
-	})), nil
+	return openVerifiedDatabase(cfg, false)
 }
 
 func buildSecuritiesProfiles(routes *config.AccountRoutes, logger *slog.Logger) (http.Handler, func(), error) {

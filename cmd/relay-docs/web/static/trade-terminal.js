@@ -1,6 +1,11 @@
 (() => {
   const terminalPrefix = document.body?.dataset?.terminalPrefix || "";
   const futuresOnly = terminalPrefix === "/futures-test";
+  const scopedTerminal = !futuresOnly && Boolean(document.body.dataset.testDirectory);
+  const testLedger = scopedTerminal && document.body.dataset.testLedger === "true";
+  const selectedID = scopedTerminal ? document.body.dataset.selectedAccount : "";
+  const ledgerViews = ["trade", "asset", "orders", "logs"];
+  let switchingAccount = false;
   const state = {
     accounts: [],
     activeAccount: "",
@@ -425,10 +430,16 @@
   }
 
   function apiURL(path) {
+    if (testLedger && !path.startsWith("/v1/meridian/") && path !== "/v1/status" && path !== "/v1/accounts") {
+      return "/terminal-ledger" + path;
+    }
     return terminalPrefix + path;
   }
 
   async function request(path, options = {}) {
+    if (switchingAccount || (testLedger && (options.method || "GET") !== "GET")) {
+      throw new Error("当前账户不可执行此操作");
+    }
     const init = {
       method: options.method || "GET",
       headers: {
@@ -444,6 +455,7 @@
     }
     const response = await fetch(apiURL(path), init);
     const text = await response.text();
+    if (switchingAccount) throw new Error("账户已切换");
     let payload = {};
     if (text) {
       try {
@@ -457,14 +469,22 @@
         throw error;
       }
     }
-    state.lastPayload = payload;
     if (!response.ok || payload.ok === false) {
       const message = payload.error && payload.error.message ? payload.error.message : "HTTP " + response.status;
       const error = new Error(message);
       error.payload = payload;
       throw error;
     }
-    return Object.prototype.hasOwnProperty.call(payload, "data") ? payload.data : payload;
+    const data = Object.prototype.hasOwnProperty.call(payload, "data") ? payload.data : payload;
+    if (scopedTerminal && init.method === "GET" && state.activeAccount && /^\/v1\/(?:accounts\/[^/]+\/(?:asset|positions)|(?:history\/)?(?:orders|fills|transfers)(?:\?|$))/.test(path)) {
+      const rows = [data.asset, data.order, ...(data.positions || []), ...(data.orders || []), ...(data.fills || []), ...(data.transfers || [])];
+      if (rows.some(row => row && row.account_id !== state.activeAccount) ||
+          (data.query?.account_id && data.query.account_id !== state.activeAccount)) {
+        throw new Error("账本响应账户不匹配");
+      }
+    }
+    if (!testLedger || (path !== "/v1/status" && path !== "/v1/accounts")) state.lastPayload = payload;
+    return data;
   }
 
   function formatNumber(value, digits = 2) {
@@ -1349,7 +1369,7 @@
   }
 
   function navigateView(view) {
-    const url = view === "trade" ? "/trade" : "/trade#" + view;
+    const url = "/trade" + (scopedTerminal ? window.location.search : "") + (view === "trade" ? "" : "#" + view);
     window.history.pushState({ view }, "", url);
     setActiveView(view);
   }
@@ -1363,6 +1383,7 @@
   }
 
   function setActiveView(view) {
+    if (testLedger && !ledgerViews.includes(view)) view = "asset";
     if (!["trade", "batch", "orders", "asset", "performance", "research", "snapshots", "logs", "performance-settings"].includes(view)) {
       view = "trade";
     }
@@ -1448,7 +1469,7 @@
       state.systemStatus = data;
       const dependencies = data.dependencies || {};
       const apiOK = futuresOnly ? data.environment === "test" : data.status === "ok";
-      updateEnvironmentBadge(data.environment);
+      updateEnvironmentBadge(testLedger ? "test" : data.environment);
       const tradingDay = data.trading_day || {};
       const statusTradeDate = compactDate(tradingDay.previous_or_current_trading_date || tradingDay.trade_date);
       if (statusTradeDate) {
@@ -1458,7 +1479,7 @@
         setTerminalDefaultDate(statusTradeDate, "meridian-trading-day", { applyToInputs: true, orderDate });
       }
       setStatus(els.apiStatus, apiOK, (futuresOnly ? "观察 API: " : "API: ") + (apiOK ? "connected" : data.status || "degraded"));
-      if (!futuresOnly) {
+      if (!futuresOnly && !testLedger) {
         setStatus(els.redisStatus, dependencyOK(dependencies.redis), dependencyLabel("Redis", dependencies.redis));
         setStatus(els.dbStatus, dependencyOK(dependencies.database), dependencyLabel("DB", dependencies.database));
       }
@@ -1492,12 +1513,34 @@
     els.environmentBadge.title = normalized === "production"
       ? "当前服务连接生产环境"
       : normalized === "test" ? "当前服务连接测试环境" : "尚未确认服务环境";
+    if (scopedTerminal) {
+      els.environmentBadge.textContent = testLedger ? "仿真 · 只读账本" : normalized === "production" ? "实盘" : "账户未核验";
+      els.environmentBadge.title = testLedger ? "华鑫仿真账本 · 非实时柜台" : "当前证券账户为实盘";
+    }
     updateBatchGuard();
   }
 
   async function loadAccounts() {
     const data = await request("/v1/accounts");
     state.accounts = data.accounts || [];
+    if (scopedTerminal) {
+      const paper = JSON.parse(document.body.dataset.testDirectory);
+      const live = state.accounts;
+      state.accounts = [];
+      if (state.systemStatus?.environment !== "production" || !Array.isArray(live) || !Array.isArray(paper) ||
+          live.some(a => (a.environment && a.environment !== "production") || (a.asset_class && a.asset_class !== "securities")) ||
+          paper.some(a => a.environment !== "test" || a.asset_class !== "securities" || a.trading_enabled !== false)) {
+        throw new Error("账户目录环境校验失败");
+      }
+      const accounts = [...live.map(a => ({...a, environment: "production"})), ...paper];
+      if (accounts.some(a => !a.account_id) || new Set(accounts.map(a => a.account_id)).size !== accounts.length) {
+        throw new Error("账户目录存在重号或缺少账户标识");
+      }
+      const target = selectedID ? accounts.find(a => a.account_id === selectedID) : live[0];
+      if (!target || (target.environment === "test") !== testLedger) throw new Error("所选账户不可用");
+      state.accounts = accounts;
+      state.activeAccount = target.account_id;
+    }
     if (!state.activeAccount && state.accounts.length > 0) {
       state.activeAccount = state.accounts[0].account_id;
     }
@@ -1505,7 +1548,7 @@
   }
 
   function connectEventStream() {
-    if (!window.EventSource || !state.activeAccount) {
+    if (testLedger || !window.EventSource || !state.activeAccount) {
       updateStreamFooter();
       return;
     }
@@ -1787,7 +1830,9 @@
     if (!els.footerRedis) {
       return;
     }
-    if (state.streamConnected) {
+    if (testLedger) {
+      els.footerRedis.textContent = "仿真账本 · 手动刷新";
+    } else if (state.streamConnected) {
       els.footerRedis.textContent = "sse live";
     } else if (state.eventSource) {
       els.footerRedis.textContent = "sse reconnecting / poll 3s";
@@ -1938,6 +1983,19 @@
       fetchFillsPage(),
       fetchComponentTransfersPage()
     ]);
+
+    if (testLedger) {
+      const warning = byID("ledgerWarning");
+      const results = [assetResult, positionsResult, ordersResult, fillsResult, transfersResult];
+      const failed = ["资金", "持仓", "委托", "成交", "划转"].filter((_, i) =>
+        results[i].status !== "fulfilled" || !results[i].value);
+      warning.hidden = failed.length === 0;
+      warning.title = failed.join("、") + "缺少有效数据";
+      if (positionsResult.status !== "fulfilled") state.positions = [];
+      if (ordersResult.status !== "fulfilled") state.orders = [];
+      if (fillsResult.status !== "fulfilled") state.fills = [];
+      if (transfersResult.status !== "fulfilled") state.transfers = [];
+    }
 
     if (assetResult.status === "fulfilled") {
       state.asset = assetResult.value;
@@ -2842,11 +2900,49 @@
     }}));
   }
 
+  // A new document separates request callbacks, subscriptions and unsent
+  // drafts. Only carry a verified directory selection and a supported view.
+  function openAccount(id) {
+    const target = state.accounts.find(a => a.account_id === id);
+    if (!target || id === state.activeAccount || switchingAccount) return;
+    switchingAccount = true;
+    closeTerminalStreams();
+    document.body.inert = true;
+    els.priceInput.value = "";
+    els.qtyInput.value = "";
+    els.batchPasteInput.value = "";
+    state.batchRows = [];
+    state.selectedOrderID = "";
+    const query = new URLSearchParams({terminal_account: id, terminal_scope: target.environment});
+    let view = state.activeView;
+    if (target.environment === "test" && !ledgerViews.includes(view)) view = "asset";
+    window.location.assign("/trade?" + query + (view === "trade" ? "" : "#" + view));
+  }
+
+  function renderAccountScopes() {
+    const group = byID("accountScopes");
+    group.replaceChildren();
+    for (const [env, label] of [["production", "实盘"], ["test", "仿真"]]) {
+      const rows = state.accounts.filter(a => a.environment === env);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.scope = env;
+      button.textContent = label + " " + rows.length;
+      button.setAttribute("aria-pressed", String((env === "test") === testLedger));
+      button.disabled = !rows.length;
+      button.addEventListener("click", () => {
+        if ((env === "test") !== testLedger && rows.length) openAccount(rows[0].account_id);
+      });
+      group.appendChild(button);
+    }
+  }
+
   function renderAccounts() {
     notifyResearchContext();
     els.accountTabs.innerHTML = "";
     els.orderAccount.innerHTML = "";
     els.batchAccount.innerHTML = "";
+    if (scopedTerminal) renderAccountScopes();
     if (state.accounts.length === 0) {
       els.accountTabs.innerHTML = '<button type="button" class="active">无账户</button>';
       updateBatchGuard();
@@ -2866,6 +2962,7 @@
       tab.appendChild(strong);
       tab.appendChild(small);
       tab.addEventListener("click", async () => {
+        if (scopedTerminal) return openAccount(account.account_id);
         state.activeAccount = account.account_id;
         state.selectedOrderID = "";
         state.performanceLoaded = false;
@@ -2889,7 +2986,7 @@
           await loadPerformance();
         }
       });
-      els.accountTabs.appendChild(tab);
+      if (!scopedTerminal || (account.environment === "test") === testLedger) els.accountTabs.appendChild(tab);
 
       const option = document.createElement("option");
       option.value = account.account_id;
@@ -2897,6 +2994,7 @@
         ? suffix
         : label + " - " + account.account_id + " / " + accountBrokerLabel(account);
       option.selected = account.account_id === state.activeAccount;
+      if (scopedTerminal) option.textContent = (account.environment === "test" ? "仿真 · " : "实盘 · ") + option.textContent;
       els.orderAccount.appendChild(option);
 
       const batchOption = option.cloneNode(true);
@@ -2909,7 +3007,7 @@
     editButton.title = "编辑当前账户的服务端显示别名";
     editButton.disabled = !state.activeAccount;
     editButton.addEventListener("click", editActiveAccountAlias);
-    els.accountTabs.appendChild(editButton);
+    if (!testLedger) els.accountTabs.appendChild(editButton);
     if (state.activeAccount && /^manual-batch-account-/.test(els.batchIdempotencyKey.value)) {
       els.batchIdempotencyKey.value = newBatchIdempotencyKey();
       invalidateBatchValidation("账户上下文已就绪，请校验批次。");
@@ -2949,6 +3047,7 @@
   }
 
   function accountTradingEnabled(accountID) {
+    if (switchingAccount || testLedger || (scopedTerminal && (accountID !== state.activeAccount || state.environment !== "production"))) return false;
     const account = state.accounts.find((item) => item.account_id === accountID);
     return Boolean(account && account.enabled !== false && account.trading_enabled === true);
   }
@@ -7309,7 +7408,7 @@
         });
         const [ordersResult, commandStatus] = await Promise.all([
           request("/v1/history/orders?" + params.toString()),
-          request("/v1/command-status/" + encodeURIComponent(messageID))
+          request("/v1/command-status/" + encodeURIComponent(messageID) + "?account_id=" + encodeURIComponent(accountID))
         ]);
         const reports = Array.isArray(ordersResult.orders) ? ordersResult.orders : [];
         state.batchResult = Object.assign({}, state.batchResult, {
@@ -7546,6 +7645,12 @@
 
   function updateRisk() {
     updateBatchGuard();
+    if (testLedger) {
+      els.submitOrderButton.disabled = true;
+      els.submitOrderButton.textContent = "仿真账本 · 只读";
+      els.riskAlert.textContent = "仅展示已入账的仿真数据";
+      return;
+    }
     renderFuturesContext();
     syncFuturesOrderPreview();
     const priceViolation = syncFuturesPriceValidation();
@@ -7579,7 +7684,7 @@
       els.riskAlert.textContent = "风控警报：委托金额超过当前可用资金。";
       return;
     }
-    els.riskAlert.textContent = "风控提示：测试账户指令将写入测试 Redis。";
+    els.riskAlert.textContent = state.environment === "production" ? "实盘账户 · 委托将提交至真实柜台" : "仿真账户 · 委托将提交至测试柜台";
   }
 
   function futuresPreviewIntent() {
@@ -7708,6 +7813,7 @@
 
   async function submitOrder(event) {
     event.preventDefault();
+    if (testLedger || switchingAccount) return;
     const accountID = els.orderAccount.value || state.activeAccount;
     if (futuresMarketSelected()) {
       if (rejectFuturesPrice()) return;
@@ -7780,6 +7886,7 @@
   }
 
   async function refreshAccountResource(kind) {
+    if (testLedger) return loadAccountData();
     if (!state.activeAccount) {
       return;
     }
@@ -8005,6 +8112,7 @@
       setTableSort(header.dataset.sortTable, header.dataset.sortKey);
     });
     els.orderAccount.addEventListener("change", async () => {
+      if (scopedTerminal) return openAccount(els.orderAccount.value);
       state.activeAccount = els.orderAccount.value;
       state.performanceLoaded = false;
       state.performanceContribution = null;
@@ -8028,6 +8136,7 @@
       }
     });
     els.batchAccount.addEventListener("change", async () => {
+      if (scopedTerminal) return openAccount(els.batchAccount.value);
       state.activeAccount = els.batchAccount.value;
       state.performanceLoaded = false;
       state.performanceContribution = null;
@@ -8356,7 +8465,19 @@
   }
 
   async function boot() {
-    if (futuresOnly) {
+    if (scopedTerminal) {
+      window.addEventListener("pageshow", event => { if (event.persisted) window.location.reload(); });
+      for (const link of els.viewLinks) link.search = window.location.search;
+      for (const input of [els.orderForm, els.batchPasteInput, els.priceInput, els.qtyInput]) input.autocomplete = "off";
+    }
+    if (testLedger) {
+      for (const link of els.viewLinks) if (!ledgerViews.includes(link.dataset.viewLink)) link.hidden = true;
+      els.marketSelector.disabled = true;
+      for (const button of [els.refreshAssetButton, els.refreshPositionsButton, els.refreshOrdersButton, els.refreshFillsButton]) {
+        button.title = "重新读取仿真账本";
+      }
+    }
+    if (futuresOnly || testLedger) {
       els.redisStatus.hidden = true;
       els.dbStatus.hidden = true;
     }
@@ -8404,7 +8525,7 @@
       renderAll();
     }
     window.setInterval(() => {
-      if (state.performanceDetailsLoading || !viewUsesLiveAccountData() || state.streamConnected) {
+      if (testLedger || state.performanceDetailsLoading || !viewUsesLiveAccountData() || state.streamConnected) {
         return;
       }
       loadAccountData().catch((err) => pushLog("error", "轮询刷新失败", err.message));

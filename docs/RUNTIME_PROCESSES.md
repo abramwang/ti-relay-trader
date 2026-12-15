@@ -124,6 +124,30 @@ scripts/relay-runtime-service.sh install-cron
 
 该命令删除旧 `RELAY_DOCS_AUTOSTART` 块并安装 `RELAY_RUNTIME_AUTOSTART`：容器启动时及每分钟分别检查两个进程。生产配置出现任何 `trading_enabled: true` 时，自动启动默认拒绝，除非显式设置受控放行变量。
 
+## U4a 证券仿真账本
+
+待授权的门户增量，非分组服务接管。生产 `docs` 进程可单独设置
+`RELAY_TERMINAL_TEST_LEDGER_CONFIG`（绝对路径，指向已核准、只含拟展示证券账户的 TEST 配置）。
+默认不启用；不向共享 YAML 增加字段。部署时必须保留原门户和凭据环境文件的可回退副本及权限，
+只在该进程受限环境文件中启用，避免命令行泄密；不修改 worker、计划任务或 Redis。
+该入口与主站沿用相同访问边界，启用前核对允许展示的账户范围。
+
+- 总览展示两组账户，`/trade` 按账户标实盘/仿真，切户重新加载并放弃旧草稿和订阅。
+  保存的账户与组别必须匹配；重号、无效绑定或已撤下的仿真链接不跳转实盘。
+- `/terminal-ledger/v1/` 只允许明确账户的资金、持仓、委托、成交和划转 GET（含历史），不挂完整 API。
+  TEST 数据库连接检查实际库名和只读模式；不创建发布器、消费进程、柜台刷新或账户推送。
+  数据只代表账本已有记录，不作为实时资产和可执行证明。仿真入口失效时核查
+  `terminal_test_ledger_disabled` 或对应读取错误，不切全局环境。
+- 生产 `/v1/accounts`、策略接口、任务及运维仍是原生产范围，飞泰页面独立；使用方无需为此升级 SDK。
+  实时仿真交易仍须按 U2/U3 交接，不得依赖该前端路径下单。
+- 发布前可显式将 `RELAY_PREFLIGHT_PORTAL`、`RELAY_PREFLIGHT_TEST_LEDGER` 设为两个配置绝对路径，
+  执行 `go test -count=1 ./cmd/relay-docs -run '^TestTerminalLedgerReadPreflight$' -v`。
+  只用生产配置校验目录，仅读取 TEST 账本每类首行、检查归属，不打印正文。
+  浏览器用例设置 `RELAY_TERMINAL_BROWSER_PYTHON` 指向安装 Playwright 的解释器后执行
+  `go test -count=1 ./cmd/relay-docs -run '^TestTerminalAccountBrowser$'`，全部账户为合成数据。
+- 发布后核验本机和外部入口、只读账本和原生产目录、飞泰入口、权限及 worker 未变；不靠真实报单验收。
+  回退先核实原发布物和环境文件，按授权恢复二者，仅重启门户；不更改账本、权限或位点。
+
 ## 环境切换
 
 本机环境切换继续使用：

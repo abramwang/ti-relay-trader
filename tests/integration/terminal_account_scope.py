@@ -1,0 +1,134 @@
+"""Offline browser exercise driven by TestTerminalAccountBrowser's loopback server."""
+
+import os
+import sys
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def verify(browser, base, width, height):
+    page = browser.new_page(viewport={"width": width, "height": height})
+    page.set_default_timeout(6000)
+    errors = []
+    calls = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    paper_prefix = "/terminal-ledger"
+    mismatch = False
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        path = url.path
+        if url.netloc != urlsplit(base).netloc or route.request.method != "GET":
+            errors.append(f"unexpected {route.request.method} {path}")
+            return route.abort()
+        if path == "/trade" or path.startswith("/assets/") or path == "/":
+            return route.continue_()
+        if path == "/favicon.ico":
+            return route.fulfill(status=204)
+        query = parse_qs(url.query)
+        calls.append(path)
+        if path == "/v1/status":
+            data = {"status": "ok", "environment": "production", "dependencies": {}}
+        elif path == "/v1/accounts":
+            data = {"accounts": [
+                dict(account_id=name, alias=f"实盘 {idx}", environment="production", asset_class="securities",
+                     broker_id="huaxin", gateway_id=name, enabled=True, trading_enabled=not idx)
+                for idx, name in enumerate(["live", "two", "three", "four", "five", "six"])
+            ]}
+        elif path.startswith("/v1/meridian/") or path.startswith("/v1/futures/"):
+            data = {}
+        elif path.endswith("/events/stream"):
+            return route.fulfill(content_type="text/event-stream", body=": test\n\n")
+        else:
+            paper = path.startswith(paper_prefix + "/")
+            account = "paper" if paper else "live"
+            if path.endswith("/asset"):
+                if not path.endswith(f"/{account}/asset"):
+                    errors.append(f"crossed asset {path}")
+                data = {"asset": {"account_id": "live" if mismatch else account, "cash_available": 222 if paper else 111}}
+            elif path.endswith("/positions") or path.endswith("/positions/history"):
+                if f"/{account}/positions" not in path:
+                    errors.append(f"crossed positions {path}")
+                data = {"positions": []}
+            elif path.endswith(("/orders", "/transfers", "/fills")):
+                if query.get("account_id") != [account]:
+                    errors.append(f"crossed query {path}")
+                data = {path.split("/")[-1]: []}
+            else:
+                errors.append(f"unexpected GET {path}")
+                return route.abort()
+        return route.fulfill(json={"ok": True, "data": data})
+
+    page.route("**/*", serve)
+    out = os.getenv("RELAY_TERMINAL_SCREENSHOTS")
+
+    def screenshot(name):
+        if out:
+            page.screenshot(path=Path(out) / f"{name}-{width}.png")
+
+    def check_frame():
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+        for selector in ("#accountScopes", "#environmentBadge", "#accountTabs"):
+            box = page.locator(selector).bounding_box()
+            assert box and box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (selector, box)
+
+    try:
+        page.goto(base + "/trade")
+        expect(page.locator("#accountScopes")).to_contain_text("仿真 1")
+        expect(page.locator("#environmentBadge")).to_have_text("实盘")
+        expect(page.locator("#availableCash")).to_have_text("111.00")
+        check_frame()
+        screenshot("live")
+        page.fill("#priceInput", "99.99")
+        with page.expect_navigation():
+            page.click('[data-scope="test"]')
+        expect(page.locator("#environmentBadge")).to_have_text("仿真 · 只读账本")
+        expect(page.locator("#submitOrderButton")).to_be_disabled()
+        expect(page.locator("#orderAccount")).to_have_value("paper")
+        expect(page.locator("#availableCash")).to_have_text("222.00")
+        expect(page.locator("#priceInput")).not_to_have_value("99.99")
+        expect(page.locator('[data-view-link="batch"]')).not_to_be_visible()
+        check_frame()
+        screenshot("paper")
+        calls.clear()
+        page.click('[data-view-link="asset"]')
+        page.click("#refreshPositionsButton")
+        page.evaluate("document.querySelector('#orderForm').requestSubmit()")
+        page.wait_for_function("document.querySelector('#cashAvailable').textContent.includes('222.00')")
+        assert any(p.startswith(paper_prefix) for p in calls), calls
+        assert all(p.startswith((paper_prefix, "/v1/meridian/")) or p == "/v1/status" for p in calls), calls
+        assert "terminal_scope=test" in page.url
+        expect(page.locator("#ledgerWarning")).to_be_hidden()
+        assert "terminal_scope=test" in page.locator('[data-view-link="trade"]').get_attribute("href")
+        check_frame()
+        screenshot("paper-asset")
+        mismatch = True
+        page.click("#refreshPositionsButton")
+        expect(page.locator("#ledgerWarning")).to_be_visible()
+        expect(page.locator("#cashAvailable")).not_to_have_text("222.00")
+        mismatch = False
+        page.click('[data-view-link="orders"]')
+        check_frame()
+        screenshot("paper-orders")
+        page.click('[data-view-link="asset"]')
+        with page.expect_navigation():
+            page.click('[data-scope="production"]')
+        expect(page.locator("#environmentBadge")).to_have_text("实盘")
+        expect(page.locator("#cashAvailable")).to_have_text("111.00")
+        assert not errors, errors
+    except Exception:
+        screenshot("error")
+        print("browser:", errors, calls[-12:], file=sys.stderr)
+        raise
+    finally:
+        page.close()
+
+
+if __name__ == "__main__":
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        for viewport in ((1440, 900), (390, 844)):
+            verify(browser, sys.argv[1], *viewport)
+        browser.close()
