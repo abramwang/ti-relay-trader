@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2720,18 +2721,21 @@ func (s *Server) performanceDefaultRange(ctx context.Context, accountID string, 
 	if err != nil && !errors.Is(err, ledger.ErrJobRunNotFound) {
 		return PerformanceDefaultRange{}, err
 	}
-	canonicalDates := make(map[string]bool, len(runs))
+	canonicalRuns := make(map[string][]ledger.JobRun)
 	for _, run := range runs {
-		if canonicalPerformanceRunSucceeded(run) && run.TargetTradeDate <= referenceDate {
-			canonicalDates[run.TargetTradeDate] = true
+		if run.TargetTradeDate <= referenceDate {
+			canonicalRuns[run.TargetTradeDate] = append(canonicalRuns[run.TargetTradeDate], run)
 		}
 	}
 	sort.SliceStable(navs, func(i, j int) bool { return navs[i].TradeDate > navs[j].TradeDate })
 	for _, nav := range navs {
-		if nav.TradeDate > referenceDate {
+		if nav.AccountID != accountID || nav.TradeDate > referenceDate {
 			continue
 		}
-		anchorSource, authoritative := authoritativePerformanceNAVSource(nav, canonicalDates[nav.TradeDate])
+		verified := slices.ContainsFunc(canonicalRuns[nav.TradeDate], func(run ledger.JobRun) bool {
+			return canonicalRunVerifiedNAV(run, nav)
+		})
+		anchorSource, authoritative := authoritativePerformanceNAVSource(nav, verified)
 		if !authoritative {
 			continue
 		}
@@ -2767,13 +2771,43 @@ func previousCalendarMonthDate(value string) (string, error) {
 	return time.Date(targetMonth.Year(), targetMonth.Month(), targetDay, 0, 0, 0, 0, time.UTC).Format("2006-01-02"), nil
 }
 
-func canonicalPerformanceRunSucceeded(run ledger.JobRun) bool {
+func canonicalRunVerifiedNAV(run ledger.JobRun, nav ledger.PerformanceNAV) bool {
 	status := strings.ToLower(strings.TrimSpace(run.Status))
-	if status != "succeeded" && status != "completed" {
+	if run.JobName != "performance_canonical" || run.TargetTradeDate != nav.TradeDate ||
+		(status != "succeeded" && status != "completed") {
 		return false
 	}
-	completed, _ := run.Report["canonical_completed"].(bool)
-	return completed
+	report := run.Report
+	in := func(key string) bool { return slices.Contains(reviewStrings(report[key]), nav.AccountID) }
+	if !in("selected_account_ids") || !in("performance_published_accounts") || in("performance_blocked_accounts") {
+		return false
+	}
+	// Legacy reports have account-level publication but no version receipts.
+	// A day-wide completion flag alone never proves this account's NAV.
+	_, hasRows := report["performance_publications"]
+	_, hasPoll := report["poll_finished"]
+	_, hasVerified := report["canonical_verified_accounts"]
+	if !hasRows && !hasPoll && !hasVerified {
+		return report["canonical_completed"] == true
+	}
+	if report["poll_finished"] != true || !in("canonical_verified_accounts") || in("canonical_unverified_accounts") ||
+		!nav.IsCurrent || nav.PerformanceNAVPK <= 0 || nav.Version <= 0 {
+		return false
+	}
+	var found bool
+	for _, row := range reviewMapSlice(report["performance_publications"]) {
+		if row["account_id"] != nav.AccountID {
+			continue
+		}
+		if found || row["publication_status"] != "published" || row["canonical_price"] != true ||
+			row["formula_version"] != nav.FormulaVersion || row["nav_status"] != nav.Status ||
+			fmt.Sprint(row["performance_nav_pk"]) != strconv.FormatInt(nav.PerformanceNAVPK, 10) ||
+			fmt.Sprint(row["version"]) != strconv.Itoa(nav.Version) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 func authoritativePerformanceNAVSource(nav ledger.PerformanceNAV, canonicalRunSucceeded bool) (string, bool) {

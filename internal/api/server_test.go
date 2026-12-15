@@ -3958,7 +3958,8 @@ func TestPerformanceDefaultRangeUsesLatestCanonicalAccountNAV(t *testing.T) {
 		},
 		{
 			JobName: "performance_canonical", TargetTradeDate: "2026-09-22", Status: "succeeded",
-			Report: map[string]any{"canonical_completed": true},
+			Report: map[string]any{"canonical_completed": true, "selected_account_ids": []string{"acct-1"},
+				"performance_published_accounts": []string{"acct-1"}},
 		},
 		{
 			JobName: "performance_canonical", TargetTradeDate: "2026-09-21", Status: "succeeded",
@@ -4003,6 +4004,50 @@ func TestPerformanceDefaultRangeUsesLatestCanonicalAccountNAV(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), expected) {
 			t.Fatalf("response missing %s: %s", expected, rec.Body.String())
 		}
+	}
+}
+
+func TestCanonicalRunVerifiesOnlyCurrentAccountVersion(t *testing.T) {
+	nav := ledger.PerformanceNAV{
+		AccountID: "a", TradeDate: "2026-09-22", PerformanceNAVPK: 7, Version: 2,
+		IsCurrent: true, FormulaVersion: "v2", Status: "provisional",
+	}
+	row := map[string]any{
+		"account_id": "a", "performance_nav_pk": json.Number("7"), "version": float64(2),
+		"publication_status": "published", "canonical_price": true, "formula_version": "v2", "nav_status": nav.Status,
+	}
+	run := ledger.JobRun{
+		JobName: "performance_canonical", TargetTradeDate: nav.TradeDate, Status: "succeeded",
+		Report: map[string]any{
+			"poll_finished": true, "canonical_completed": false,
+			"selected_account_ids": []any{"a", "b"}, "performance_published_accounts": []any{"a", "b"},
+			"canonical_verified_accounts": []any{"a"}, "canonical_unverified_accounts": []any{"b"},
+			"performance_publications": []any{row},
+		},
+	}
+	if !canonicalRunVerifiedNAV(run, nav) {
+		t.Fatal("unrelated blocked account suppressed a verified version")
+	}
+	for _, mutate := range []func(*ledger.PerformanceNAV){
+		func(v *ledger.PerformanceNAV) { v.AccountID = "b" },
+		func(v *ledger.PerformanceNAV) { v.PerformanceNAVPK++ },
+		func(v *ledger.PerformanceNAV) { v.Version++ },
+		func(v *ledger.PerformanceNAV) { v.FormulaVersion = "v3" },
+		func(v *ledger.PerformanceNAV) { v.IsCurrent = false },
+	} {
+		other := nav
+		mutate(&other)
+		if canonicalRunVerifiedNAV(run, other) {
+			t.Fatal("reused another account or version's verification")
+		}
+	}
+	run.Report["performance_publications"] = []any{row, row}
+	if canonicalRunVerifiedNAV(run, nav) {
+		t.Fatal("ambiguous version receipts")
+	}
+	run.Report = map[string]any{"canonical_completed": true}
+	if canonicalRunVerifiedNAV(run, nav) {
+		t.Fatal("legacy day-only completion was treated as account evidence")
 	}
 }
 

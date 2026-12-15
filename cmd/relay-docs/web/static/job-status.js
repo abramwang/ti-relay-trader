@@ -252,6 +252,15 @@
     return { runs: visibleRuns, collapsedCount };
   }
 
+  function performanceNeedsReview(run) {
+    if (!["performance_daily", "performance_canonical"].includes(run.job_name)) return false;
+    const report = run.report || {};
+    const quality = report.performance_summary || {};
+    return Boolean(report.completed_with_account_issues || quality.blocked > 0 || quality.preview_only > 0 ||
+      report.performance_publication_issue_accounts?.length || report.canonical_unverified_accounts?.length ||
+      (run.job_name === "performance_canonical" && report.poll_finished && !report.canonical_completed && !report.skipped));
+  }
+
   function dailyState(run, schedule, status, runsByName) {
     if (!schedule.enabled) return { label: "未启用", className: "skipped" };
     const tradeDate = status && status.trading_day && status.trading_day.date;
@@ -261,7 +270,11 @@
       }
       const label = statusLabel(run.status, run.skipped);
       if (run.skipped) return { label: "已跳过", className: "skipped" };
-      if (label === "succeeded" || label === "completed" || label === "ok") return { label: "已完成", className: "succeeded" };
+      if (["succeeded", "completed", "ok"].includes(label)) {
+        return performanceNeedsReview(run)
+          ? { label: "已执行 · 待核对", className: "review" }
+          : { label: "已完成", className: "succeeded" };
+      }
       if (label === "running") return { label: "运行中", className: "running" };
       if (label === "failed" || label === "error") return { label: "失败", className: "failed" };
       return { label, className: statusClass(run.status, run.skipped) };
@@ -415,22 +428,43 @@
     const parts = [];
     if (run.job_name === "performance_canonical" && report.comparison_summary) {
       const comparison = report.comparison_summary;
-      parts.push(report.canonical_completed ? "权威复算完成" : "权威复算未完成");
-      parts.push(`对比 ${Number(comparison.compared_accounts || 0)}`);
-      parts.push(`变化 ${Number(comparison.changed_accounts || 0)}`);
-      parts.push(`最大差额 ${formatNumber(comparison.max_abs_close_economic_nav_delta, 2)}`);
+      if (Array.isArray(report.canonical_verified_accounts)) {
+        parts.push(`权威核验 ${report.canonical_verified_accounts.length}`);
+        if (report.canonical_unverified_accounts?.length) parts.push(`未通过 ${report.canonical_unverified_accounts.length}`);
+      } else {
+        parts.push(report.canonical_completed && !performanceNeedsReview(run) ? "权威复算完成" : "权威复算未完成");
+      }
+      if (comparison.compared_accounts > 0) {
+        parts.push(`对比 ${Number(comparison.compared_accounts)}`);
+        parts.push(`变化 ${Number(comparison.changed_accounts || 0)}`);
+        parts.push(`最大差额 ${formatNumber(comparison.max_abs_close_economic_nav_delta, 2)}`);
+      }
       if (Array.isArray(comparison.warning_accounts) && comparison.warning_accounts.length) {
         parts.push(`超阈值 ${comparison.warning_accounts.length}`);
       }
-      return parts.join(" · ");
+      if (!report.performance_summary) return parts.join(" · ");
     }
     const performance = report.performance_summary;
     if (performance && typeof performance === "object") {
-      parts.push(`正常 ${Number(performance.ready || 0)}`);
+      parts.push(`试算正常 ${Number(performance.ready || 0)}`);
       if (Number(performance.attention || 0)) parts.push(`关注 ${Number(performance.attention)}`);
-      if (Number(performance.blocked || 0)) parts.push(`阻断 ${Number(performance.blocked)}`);
+      const blocked = report.publication_summary?.business_blocked ?? performance.blocked;
+      if (Number(blocked || 0)) parts.push(`阻断 ${Number(blocked)}`);
       if (Number(performance.not_applicable || 0)) parts.push(`不适用 ${Number(performance.not_applicable)}`);
-      if (Number(performance.published || 0)) parts.push(`已发布 ${Number(performance.published)}`);
+      const publication = report.publication_summary;
+      if (publication) {
+        if (publication.review_errors) parts.push(`复核异常 ${Number(publication.review_errors)}`);
+        parts.push(`已确认发布 ${Number(publication.published)}`);
+        if (publication.created) parts.push(`新建 ${Number(publication.created)}`);
+        if (publication.reused) parts.push(`复用 ${Number(publication.reused)}`);
+        if (publication.existing) parts.push(`已有 ${Number(publication.existing)}`);
+        if (publication.missing) parts.push(`无净值 ${Number(publication.missing)}`);
+        if (publication.unknown) parts.push(`读取未知 ${Number(publication.unknown)}`);
+        if (publication.unverified) parts.push(`回执不符 ${Number(publication.unverified)}`);
+        if (publication.write_unknown) parts.push(`写入未知 ${Number(publication.write_unknown)}`);
+      } else if (performance.published !== undefined) {
+        parts.push(`已发布 ${Number(performance.published)}`);
+      }
       if (Number(performance.preview_only || 0)) parts.push(`仅试算 ${Number(performance.preview_only)}`);
       return parts.join(" · ");
     }
@@ -524,8 +558,10 @@
     els.body.innerHTML = runs.map((run, index) => {
       const schedule = jobSchedule(statusView, run.job_name);
       const waitingForMeridian = run.job_name === "performance_canonical" && run.report && run.report.waiting_for_meridian;
-      const status = waitingForMeridian ? "waiting" : statusLabel(run.status, run.skipped);
-      const runStatusClass = waitingForMeridian ? "running" : statusClass(run.status, run.skipped);
+      const label = statusLabel(run.status, run.skipped);
+      const review = ["succeeded", "completed", "ok"].includes(label) && performanceNeedsReview(run);
+      const status = waitingForMeridian ? "waiting" : review ? "已执行 · 待核对" : label;
+      const runStatusClass = waitingForMeridian ? "running" : review ? "review" : statusClass(run.status, run.skipped);
       const alert = alertDeliveryView(run);
       const error = run.error_summary || accountErrorSummary(run) || (Array.isArray(run.report && run.report.errors) ? run.report.errors.join("; ") : "");
       return `

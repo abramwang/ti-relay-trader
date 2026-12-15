@@ -23,10 +23,20 @@ from .common import (
     main_for,
     normalize_trade_date,
     now_iso,
+    read_performance_nav,
     resolve_trading_day,
     result_to_jsonable,
     run_daily_performance,
     today_trade_date,
+)
+from .performance_evidence import (
+    CANONICAL_PRICE_SOURCE,
+    LEVEL1_FALLBACK_FLAG,
+    is_canonical_nav,
+    nav_price_source,
+    rebuild_receipts,
+    record_publications,
+    same_day,
 )
 
 try:
@@ -41,9 +51,6 @@ except ModuleNotFoundError:  # pragma: no cover - same repo-local fallback as co
 
 JOB_NAME = "performance_canonical"
 WATERMARK_SCHEMA = "postclose_reference_watermark.v1"
-LEVEL1_FALLBACK_FLAG = "meridian_level1_close_fallback"
-DAILY_UNAVAILABLE_FLAG = "meridian_daily_bars_unavailable"
-CANONICAL_PRICE_SOURCE = "meridian_1d_pre_close_and_close"
 REQUIRED_DAILY_DATASETS = (
     "daily_bar_stock_none",
     "daily_bar_etf_none",
@@ -77,6 +84,7 @@ def run_canonical_performance(
         "skipped": False,
         "errors": [],
         "canonical_completed": False,
+        "poll_finished": False,
     }
 
     if trading_day is None:
@@ -105,7 +113,7 @@ def run_canonical_performance(
     target_trade_date = normalize_trade_date(trading_day.target_trade_date)
     if not trading_day.is_trading_day and not options.allow_non_trading_day:
         report["skipped"] = True
-        report["canonical_completed"] = True
+        report["poll_finished"] = True
         report["skip_reason"] = "target date is not an A-share trading day"
         return finish_report(report)
 
@@ -118,12 +126,23 @@ def run_canonical_performance(
         include_result=False,
     )
     report["previous_run_query"] = existing_runs_report
-    completed_run = matching_completed_run(existing_runs, target_trade_date)
-    if completed_run:
-        report["skipped"] = True
-        report["canonical_completed"] = True
-        report["skip_reason"] = "canonical performance already completed for this watermark"
-        report["completed_run_id"] = str(completed_run.get("run_id") or "")
+    if existing_runs_report.get("error") or not isinstance(existing_runs, list) or any(
+        not isinstance(run, Mapping) or not same_day(run.get("target_trade_date"), target_trade_date)
+        or run.get("job_name") != JOB_NAME or not isinstance(run.get("report"), Mapping)
+        or not run.get("run_id") or run.get("status") not in ("succeeded", "skipped", "failed", "completed")
+        for run in existing_runs
+    ):
+        report["ok"] = False
+        report["errors"].append("prior canonical run status unavailable")
+        return finish_report(report)
+
+    # A completed poll owns its run ID. Never overwrite it with a new waiting
+    # report, even if the watermark endpoint subsequently becomes unavailable.
+    prior = previous_terminal_run(existing_runs, target_trade_date)
+    if prior:
+        account_ids = list_job_accounts(relay_client, options, report, performance=True)
+        if account_ids:
+            reuse_terminal_report(report, prior, account_ids)
         return finish_report(report)
 
     if options.trigger == WATERMARK_POLL_TRIGGER:
@@ -178,25 +197,26 @@ def run_canonical_performance(
     account_ids = list_job_accounts(relay_client, options, report, performance=True)
     if not account_ids:
         return finish_report(report)
+    if options.dry_run:
+        report["skipped"] = True
+        report["skip_reason"] = "dry run; no canonical writes"
+        return finish_report(report)
 
     previous_navs: dict[str, Mapping[str, Any]] = {}
     candidate_accounts: list[str] = []
     nav_query_errors: list[str] = []
     for account_id in account_ids:
-        navs_value, navs_report = capture_call(
-            "list_economic_nav",
-            relay_client.list_economic_nav,
-            account_id=account_id,
-            trade_date=target_trade_date,
-            include_result=False,
-        )
-        if navs_report.get("error"):
-            nav_query_errors.append(f"{account_id}: {navs_report['error']}")
+        current, error = read_performance_nav(relay_client, account_id, target_trade_date)
+        if error:
+            nav_query_errors.append(f"{account_id}: {error}")
             continue
-        current = current_nav(navs_value, target_trade_date)
         if current:
             previous_navs[account_id] = current
-        if not current or not is_canonical_nav(current):
+        if not current or (
+            current["status"] == "provisional"
+            and nav_price_source(current) == "meridian_level1_pre_close_and_last"
+            and LEVEL1_FALLBACK_FLAG in (current.get("quality_flags") or [])
+        ):
             candidate_accounts.append(account_id)
     if nav_query_errors:
         report["ok"] = False
@@ -205,8 +225,12 @@ def run_canonical_performance(
 
     report["rebuild_account_ids"] = candidate_accounts
     report["already_canonical_account_ids"] = [
-        account_id for account_id in account_ids if account_id not in candidate_accounts
+        account_id for account_id, row in previous_navs.items() if is_canonical_nav(row) and row["status"] != "blocked"
     ]
+    receipts = {}
+    # Stop automated polling once we enter the write/verification phase.
+    # This says nothing about the business outcome of any individual account.
+    report["poll_finished"] = True
     if candidate_accounts:
         try:
             relayctl = (relayctl_builder or build_relayctl)()
@@ -216,11 +240,14 @@ def run_canonical_performance(
                 candidate_accounts,
                 command_runner=command_runner,
             )
+            receipts = rebuild_receipts(rebuild_report, target_trade_date, candidate_accounts)
+            report["rebuild"] = {
+                "date_from": rebuild_report["date_from"], "date_to": rebuild_report["date_to"],
+                "persist": True, "items": list(receipts.values()),
+            }
         except Exception as exc:  # noqa: BLE001 - retain a structured cron failure.
-            report["ok"] = False
             report["errors"].append(f"canonical performance rebuild: {exc}")
-            return finish_report(report)
-        report["rebuild"] = summarize_rebuild_report(rebuild_report)
+            receipts = {account: {"error": "rebuild outcome unknown"} for account in candidate_accounts}
 
     quality_options = replace(
         options,
@@ -228,29 +255,44 @@ def run_canonical_performance(
         account_ids=tuple(account_ids),
         target_date=target_trade_date,
         persist=False,
+        publication_report="",
+        publication_failed=False,
         trigger="meridian_canonical_ready",
         skip_refresh=True,
     )
-    quality_report = quality_runner(
-        quality_options,
-        client=relay_client,
-        trading_day=trading_day,
-    )
+    try:
+        quality_report = quality_runner(quality_options, client=relay_client, trading_day=trading_day)
+    except Exception as exc:  # read back any completed writes even if the review failed
+        quality_report = {"ok": False, "errors": [str(exc)]}
     quality_report["trigger"] = "meridian_canonical_ready"
+    for label in ("ready", "attention", "blocked", "not_applicable"):
+        key = f"performance_{label}_accounts"
+        quality_report.setdefault(key, [])
+    groups = [quality_report[f"performance_{label}_accounts"]
+              for label in ("ready", "attention", "blocked", "not_applicable")]
+    reviewed = [account for group in groups for account in group]
+    if sorted(reviewed) != sorted(account_ids) or sorted(quality_report.get("selected_account_ids", reviewed)) != sorted(account_ids):
+        report["errors"].append("canonical quality selection incomplete or different")
+    quality_report.setdefault("performance_summary", {"accounts": len(account_ids)})
+    comparisons = []
+    after, errors = {}, {}
+    for account_id in account_ids:
+        row, error = read_performance_nav(relay_client, account_id, target_trade_date)
+        after[account_id], errors[account_id] = row, error
+        if (row and row["status"] != "blocked" and is_canonical_nav(row)
+                and account_id in previous_navs and previous_navs[account_id]["status"] != "blocked"):
+            comparisons.append(compare_nav_versions(account_id, previous_navs[account_id], row))
+    record_publications(quality_report, account_ids, after, errors, receipts)
     report["performance_quality"] = performance_quality_summary(quality_report)
-    report["performance_summary"] = result_to_jsonable(quality_report.get("performance_summary", {}))
-    report["performance_ready_accounts"] = list(quality_report.get("performance_ready_accounts", []))
-    report["performance_attention_accounts"] = list(quality_report.get("performance_attention_accounts", []))
-    report["performance_blocked_accounts"] = list(quality_report.get("performance_blocked_accounts", []))
-    report["performance_not_applicable_accounts"] = list(
-        quality_report.get("performance_not_applicable_accounts", [])
-    )
-    report["performance_published_accounts"] = list(
-        quality_report.get("performance_published_accounts", [])
-    )
-    report["performance_preview_only_accounts"] = list(
-        quality_report.get("performance_preview_only_accounts", [])
-    )
+    for key, value in quality_report.items():
+        if key.startswith("performance_") or key == "publication_summary":
+            report[key] = value
+    report["nav_version_comparisons"] = comparisons
+    report["comparison_summary"] = summarize_comparisons(comparisons)
+    if not quality_report.get("ok"):
+        report["errors"].append("canonical performance quality task failed")
+    if any(report["publication_summary"][key] for key in ("unknown", "write_unknown", "unverified")):
+        report["errors"].append("canonical publication or ledger readback could not be verified")
 
     if options.persist:
         quality_value, quality_persistence = capture_call(
@@ -268,47 +310,37 @@ def run_canonical_performance(
         if quality_persistence.get("error"):
             report["errors"].append(quality_persistence["error"])
 
-    comparisons: list[dict[str, Any]] = []
-    canonical_source_errors: list[str] = []
-    for account_id in account_ids:
-        navs_value, navs_report = capture_call(
-            "list_economic_nav",
-            relay_client.list_economic_nav,
-            account_id=account_id,
-            trade_date=target_trade_date,
-            include_result=False,
-        )
-        if navs_report.get("error"):
-            canonical_source_errors.append(f"{account_id}: {navs_report['error']}")
+    verified, unresolved = [], []
+    ready, attention, blocked, not_applicable = groups
+    for item in report["performance_publications"]:
+        account = item["account_id"]
+        state, write = item["publication_status"], item["write_status"]
+        if account in not_applicable and state == "missing" and write == "not_written":
             continue
-        current = current_nav(navs_value, target_trade_date)
-        if account_id in report["performance_published_accounts"] and not is_canonical_nav(current):
-            canonical_source_errors.append(f"{account_id}: published NAV is not based on canonical daily bars")
-        previous = previous_navs.get(account_id)
-        if previous and current:
-            comparisons.append(compare_nav_versions(account_id, previous, current))
-    report["nav_version_comparisons"] = comparisons
-    report["comparison_summary"] = summarize_comparisons(comparisons)
-
-    blocked_accounts = report["performance_blocked_accounts"]
-    preview_only_accounts = report["performance_preview_only_accounts"]
-    if not quality_report.get("ok", False):
-        report["errors"].append("canonical performance quality task failed")
-    if blocked_accounts:
+        if account in receipts:
+            proven = write in ("created", "reused")
+        else:
+            before = previous_navs.get(account, {})
+            proven = (write == "existing" and before.get("performance_nav_pk") == item["performance_nav_pk"]
+                      and before.get("version") == item["version"])
+        if (account in ready or account in attention) and proven and state == "published" and item["canonical_price"] and not item["formula_mismatch"]:
+            verified.append(account)
+        else:
+            unresolved.append(account)
+    report["canonical_verified_accounts"] = verified
+    report["canonical_unverified_accounts"] = unresolved
+    if blocked:
         report.setdefault("warnings", []).append(
-            "canonical prices are ready but account performance remains blocked: "
-            + ",".join(blocked_accounts)
+            "canonical prices are ready but account performance remains blocked: " + ",".join(blocked)
         )
-    if preview_only_accounts:
-        report["errors"].append(
-            "canonical performance was not published for accounts: " + ",".join(preview_only_accounts)
-        )
-    report["errors"].extend(canonical_source_errors)
+    if unresolved:
+        report.setdefault("warnings", []).append("canonical results unverified: " + ",".join(unresolved))
     report["ok"] = not report["errors"]
-    report["canonical_completed"] = report["ok"]
-    report["completed_with_account_issues"] = report["canonical_completed"] and bool(
-        blocked_accounts or preview_only_accounts
-    )
+    report["completed_with_account_issues"] = bool(unresolved)
+    report["canonical_completed"] = report["ok"] and not unresolved and bool(verified)
+    if report["ok"] and not unresolved and not verified:
+        report["skipped"] = True
+        report["skip_reason"] = "no applicable performance accounts"
 
     comparison_summary = report["comparison_summary"]
     if comparison_summary["warning_accounts"]:
@@ -387,47 +419,49 @@ def evaluate_canonical_watermark(payload: Mapping[str, Any], target_trade_date: 
     }
 
 
-def matching_completed_run(runs: Any, target_trade_date: str) -> Mapping[str, Any] | None:
-    if not isinstance(runs, list):
-        return None
-    target = normalize_trade_date(target_trade_date)
+def previous_terminal_run(runs: list[Any], day: str) -> Mapping[str, Any] | None:
     for run in runs:
-        if not isinstance(run, Mapping):
+        if not isinstance(run, Mapping) or not same_day(run.get("target_trade_date"), day):
             continue
-        report = run.get("report") if isinstance(run.get("report"), Mapping) else {}
-        if (
-            normalize_trade_date(str(run.get("target_trade_date") or "")) == target
-            and str(run.get("status") or "") in {"succeeded", "completed"}
-            and report.get("canonical_completed") is True
-        ):
+        prior = run.get("report")
+        if (isinstance(prior, Mapping) and not prior.get("completed_run_id")
+                and (prior.get("poll_finished") is True or prior.get("canonical_completed") is True)):
             return run
     return None
 
 
-def current_nav(values: Any, target_trade_date: str) -> Mapping[str, Any]:
-    if not isinstance(values, list):
-        return {}
-    target = normalize_trade_date(target_trade_date)
-    for value in values:
-        if isinstance(value, Mapping) and normalize_trade_date(str(value.get("trade_date") or "")) == target:
-            return value
-    return {}
-
-
-def nav_price_source(nav: Mapping[str, Any]) -> str:
-    components = nav.get("pnl_components") if isinstance(nav.get("pnl_components"), Mapping) else {}
-    valuation = components.get("market_valuation") if isinstance(components.get("market_valuation"), Mapping) else {}
-    return str(valuation.get("price_source") or "")
-
-
-def is_canonical_nav(nav: Mapping[str, Any]) -> bool:
-    flags = {str(flag) for flag in nav.get("quality_flags", [])}
-    return (
-        bool(nav)
-        and nav_price_source(nav) == CANONICAL_PRICE_SOURCE
-        and LEVEL1_FALLBACK_FLAG not in flags
-        and DAILY_UNAVAILABLE_FLAG not in flags
-    )
+def reuse_terminal_report(report: dict[str, Any], run: Mapping[str, Any], accounts: list[str]) -> None:
+    """A prior stop prevents automatic rewrites, not proof of another cohort's success."""
+    prior = run["report"]
+    report["poll_finished"] = True
+    report["completed_run_id"] = str(run.get("run_id") or "")
+    selected = prior.get("selected_account_ids")
+    if (prior.get("poll_finished") is not True or not isinstance(selected, list)
+            or not all(isinstance(v, str) for v in selected) or sorted(selected) != sorted(accounts)):
+        report["ok"] = False
+        report["errors"].append("prior canonical run has different or unverified account scope; review required")
+        return
+    for key, value in prior.items():
+        if key.startswith("performance_") or key in (
+            "publication_summary", "comparison_summary", "completed_with_account_issues",
+            "canonical_verified_accounts", "canonical_unverified_accounts",
+        ):
+            report[key] = value
+    verified = prior.get("canonical_verified_accounts", [])
+    excluded = prior.get("performance_not_applicable_accounts", [])
+    if (prior.get("ok") is not True or run.get("status") not in ("succeeded", "completed")
+            or prior.get("canonical_completed") is not True or prior.get("completed_with_account_issues")
+            or prior.get("canonical_unverified_accounts") or prior.get("performance_blocked_accounts")
+            or prior.get("performance_publication_issue_accounts") or not verified
+            or not isinstance(verified, list) or not isinstance(excluded, list)
+            or not all(isinstance(v, str) for v in verified + excluded)
+            or sorted(verified + excluded) != sorted(accounts)):
+        report["ok"] = False
+        report["errors"].append("prior canonical poll ended without verified completion; review required")
+        return
+    report["canonical_completed"] = True
+    report["skipped"] = True
+    report["skip_reason"] = "canonical performance already verified for this account selection"
 
 
 def build_relayctl() -> Path:
@@ -501,40 +535,6 @@ def run_relayctl_rebuild(
     return payload
 
 
-def summarize_rebuild_report(report: Mapping[str, Any]) -> dict[str, Any]:
-    items = report.get("items") if isinstance(report.get("items"), list) else []
-    summaries: list[dict[str, Any]] = []
-    for item in items:
-        if not isinstance(item, Mapping):
-            continue
-        cost = item.get("cost_ledger") if isinstance(item.get("cost_ledger"), Mapping) else {}
-        nav = item.get("economic_nav") if isinstance(item.get("economic_nav"), Mapping) else {}
-        nav_record = nav.get("nav") if isinstance(nav.get("nav"), Mapping) else {}
-        summaries.append(
-            {
-                "account_id": str(item.get("account_id") or ""),
-                "trade_date": str(item.get("trade_date") or ""),
-                "cost_status": str(cost.get("status") or ""),
-                "nav_status": str(nav.get("status") or ""),
-                "persisted": bool(nav.get("persisted")),
-                "nav_version": int_value(nav_record.get("version")),
-                "nav_pk": int_value(nav_record.get("performance_nav_pk")),
-                "price_source": str(
-                    (nav.get("valuation") or {}).get("price_source")
-                    if isinstance(nav.get("valuation"), Mapping)
-                    else ""
-                ),
-                "error": str(item.get("error") or ""),
-            }
-        )
-    return {
-        "date_from": str(report.get("date_from") or ""),
-        "date_to": str(report.get("date_to") or ""),
-        "persist": bool(report.get("persist")),
-        "items": summaries,
-    }
-
-
 def performance_quality_summary(report: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "ok": bool(report.get("ok")),
@@ -587,7 +587,7 @@ def nav_audit_summary(nav: Mapping[str, Any]) -> dict[str, Any]:
         "close_economic_nav": float_value(nav.get("close_economic_nav")),
         "account_day_pnl": float_value(nav.get("account_day_pnl")),
         "daily_return": float_value(nav.get("daily_return")),
-        "quality_flags": [str(flag) for flag in nav.get("quality_flags", [])],
+        "quality_flags": [str(flag) for flag in nav.get("quality_flags") or []],
         "created_at": str(nav.get("created_at") or ""),
         "updated_at": str(nav.get("updated_at") or ""),
     }

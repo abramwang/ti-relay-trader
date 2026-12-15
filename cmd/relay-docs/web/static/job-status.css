@@ -265,14 +265,6 @@
   }
 }
 
-@media (max-width: 640px) {
-  .jobs-overview,
-  .job-cards,
-  .job-card dl {
-    grid-template-columns: 1fr;
-  }
-}
-
 /* QuantStage operations monitor */
 .page-jobs .page-main {
   padding: 4px;
@@ -446,6 +438,7 @@
   color: #42c6ad;
 }
 
+.status-badge.review,
 .status-badge.running {
   border-color: rgba(255, 152, 0, 0.45);
   background: rgba(255, 152, 0, 0.08);
@@ -619,5 +612,13 @@
 @media (max-width: 1360px) {
   .jobs-content-grid {
     grid-template-columns: minmax(0, 1fr) 330px;
+  }
+}
+
+@media (max-width: 640px) {
+  .jobs-overview,
+  .job-cards,
+  .job-card dl {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

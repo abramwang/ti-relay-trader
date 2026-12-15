@@ -218,11 +218,17 @@ if [[ ${#performance_args[@]} -eq 0 ]]; then
 fi
 
 performance_accounts_csv="$(IFS=,; echo "${performance_account_ids[*]}")"
+exec 9>"$PERFORMANCE_LOCK"
+if ! flock -n 9; then
+  echo "relay post-close pipeline: performance lock busy; no publication attempted" >&2
+  exit 1
+fi
 echo "relay post-close pipeline: settlement succeeded for $trade_date; publishing performance NAV"
 if ! build_relayctl; then
   echo "relay post-close pipeline: relayctl build failed" >&2
   exit 1
 fi
+publication_args=(--publication-report "$performance_publish_report")
 if ! "$RELAYCTL_BIN" performance-rebuild \
   -config "$RELAY_CONFIG_PATH" \
   -accounts "$performance_accounts_csv" \
@@ -231,13 +237,14 @@ if ! "$RELAYCTL_BIN" performance-rebuild \
   -persist \
   -timeout 10m \
   > "$performance_publish_report"; then
-  echo "relay post-close pipeline: performance publication failed" >&2
-  exit 1
+  echo "relay post-close pipeline: publisher failed; checking ledger without retry" >&2
+  publication_args=(--publication-failed)
 fi
 
-echo "relay post-close pipeline: performance publication completed; recording quality report"
-if ! flock -n "$PERFORMANCE_LOCK" "$PYTHON_BIN" -m relay.jobs.performance_daily \
+echo "relay post-close pipeline: rebuild returned; verifying account publication receipts"
+if ! "$PYTHON_BIN" -m relay.jobs.performance_daily \
   "${performance_args[@]}" \
+  "${publication_args[@]}" \
   --target-date "$trade_date" \
   --timeout "$PERFORMANCE_HTTP_TIMEOUT_SECONDS" \
   --persist \
@@ -247,4 +254,7 @@ if ! flock -n "$PERFORMANCE_LOCK" "$PYTHON_BIN" -m relay.jobs.performance_daily 
   exit 1
 fi
 
+if [[ "${publication_args[0]}" == --publication-failed ]]; then
+  exit 1
+fi
 echo "relay post-close pipeline: completed for $trade_date; performance accounts=$performance_accounts_csv"

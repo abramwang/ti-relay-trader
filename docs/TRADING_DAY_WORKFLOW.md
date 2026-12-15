@@ -94,9 +94,18 @@ relay 每个交易日需要两个稳定流程：
 
 生产环境默认在交易日 15:01 执行，OC 由部署计划在 15:30 关停。14:56 只是策略侧停止新增交易和预结算观察起点，不直接固化日终快照；15:00 前仍可能出现尾单回报，因此资金、持仓、订单和成交的权威刷新仍在 15:01 统一发起。测试环境可按联调需要手工触发或调整 cron，但配置和日志都必须明确是 `Asia/Shanghai`。
 
-`performance_daily` 不再固定等待到 17:45，而由 15:01 启动的盘后流水线在 `post_close_settlement` 成功持久化后立即触发，并显式复用该报告的 `target_trade_date`。任务优先使用 Meridian 当日 `1d`；若当前交易日的 `1d` 返回 `503 archive_incomplete` 或尚未包含目标证券，则使用同源 Level1 realtime 的 `pre_close/last` 并留下 `meridian_daily_bars_unavailable` 和 `meridian_level1_close_fallback` 标记。该降级仅允许用于东八区当前交易日，历史日期仍严格要求权威日线。Meridian 的 Level1 归档/质量完成时间和 canonical 日线水位分别通过状态接口判断，不按固定时间猜测，详细契约见 [docs/MERIDIAN_POSTCLOSE_READINESS_COORDINATION_20260826.md](/home/ti-relay-trader/docs/MERIDIAN_POSTCLOSE_READINESS_COORDINATION_20260826.md:1)。流水线不查询 OC：服务器本机 `relayctl performance-rebuild` 直接连接 Relay 数据库和 Meridian，仅将成本账与经济净值均非 blocked 的账户发布为 provisional；随后 Python 质量任务核对正式 NAV 是否存在，并输出 `ready/attention/blocked/not_applicable` 与 `published/preview_only`。公网 `performance.settings_write_enabled` 继续关闭，网页/API 不能借此修改绩效账。`not_applicable` 仅表示可信空起点账户当日没有资金和任何交易活动，不参与告警或收益率；真实质量缺口继续阻断且不落 NAV。单户质量问题不会拖累其他账户。盘后结算失败或非交易日时不会启动绩效任务；历史缺口保持诊断和阻断，交割单只作外部核验，不触发历史补数或自动重建。
+## 绩效任务核验
 
-`performance_canonical` 读取 Meridian `/v1/quality/postclose-reference`，只有 schema、目标交易日、整体状态以及 `daily_bar_stock_none/daily_bar_etf_none/daily_bar_index_none` 三个 `published_watermark` 全部通过门禁后才执行。Meridian 当前父任务在 16:30 启动，随后于 16:40/16:50 完成本地校准、质量复验和发布，状态机截止为 17:05；Relay 在 17:10 首查，随后每 10 分钟重试至 19:10，保留 125 分钟恢复窗口。同一交易日轮询复用一个任务记录；19:10 仍未通过门禁时转为 Meridian 上游阻塞。门禁未通过时不调用 OC、不覆盖快照也不重算；通过后只重建尚带 Level1 降级标记的已启用账户，再运行同日绩效质量检查。显式账户名单也不能绕过 `enabled=false`，盘后流水线只处理本轮已成功取得 broker close 的账户。canonical 价格已落地但账户因资金连续性等账务质量保持 blocked 时，任务本身记成功并保留账户级告警；只有水位、执行、发布来源或可发布账户失败才判任务失败。`performance_nav_versions` 保留旧 provisional 版本并新增 `meridian_1d_pre_close_and_close` 版本，任务报告保存旧/新主键、版本、NAV、PnL、收益率和差额；差额超过 `50 CNY` 或 `0.1 bp` 中较高门限时告警。成功标记和 PostgreSQL 已完成报告共同保证同日幂等，服务或 cron 重启不会重复生成版本。
+以下为常规任务的新报告口径，尚未切换分组执行或部署。旧报告不回填新证据。
+
+- 盘后只发布配置名单中本轮 `broker_close` 和 `close` 均成功的账户。流水线持同一绩效锁调用本机 `relayctl performance-rebuild`，随后把同日回执传给 `performance_daily --publication-report`。发布程序异常退出时转入 `--publication-failed`，查看账本、标记写入未知并保留任务失败，不重试。成本账与净值仍是不同的提交边界。
+- `ok` 是任务执行结果。`performance_summary` 保留兼容的试算分类，`blocked` 包含复核异常；`publication_summary.business_blocked/review_errors` 分列业务阻断和复核异常，二者不重复计数。已证实没有资金或交易活动的干净起点才算 `not_applicable`。
+- `performance_publications[]` 按所选账户列出当前账本状态 `published/blocked/missing/unknown`。试算超时仍核对账本；只有试算可用且账本明确为空才算 `preview_only`。读取失败、日期错、重复行不是空结果。当前存在不代表本轮写入。
+- `write_status` 仅在回执覆盖同日同批、成本已提交、净值主键、版本、状态、公式及行情来源匹配时计 `created/reused`。未要求发布时观察到已有行记 `existing`；其余区分未请求、明确未写、未核验和结果未知。先看账户明细，再看汇总，不能将重叠维度相加。
+- 当日缺权威日线时可暂用 Level1 并保留降级标记；历史日期不能降级。Meridian [水位契约](MERIDIAN_POSTCLOSE_READINESS_COORDINATION_20260826.md)要求 `/v1/quality/postclose-reference` 的 schema、目标日、状态及股票、ETF、指数三个未复权日线水位均通过。17:10 首查，之后每 10 分钟至 19:10。未就绪不写净值，超时报告上游阻塞。
+- 权威任务独立校验入选资格。仅未发布或明确带 Level1 来源和降级标志的暂定行可进入常规重建；已终审、阻断、来源不明的已有版本不自动改写。记录变更前后主键、版本、净值、盈亏、收益率和差额，默认差额阈值取 50 元和原净值 0.1 bp 中较高者。
+- `poll_finished` 表示停止自动轮询，`canonical_completed` 还要求任务成功且所有适用户均已核验，不能与账户问题同时为真。`canonical_verified_accounts` 与 `canonical_unverified_accounts` 分列。绩效默认截止日引用权威任务时，按该账户及当前版本取证；旧报告至少要证明入选、已发布且未阻断。独立的券商账单、授权重建和已终审规则不变。
+- 定时脚本只读本次新报告。标记 `performance-canonical-YYYYMMDD.done` 表示核验通过，`.review` 表示需核对，`.skipped` 表示不适用。记录日期及排序去重后的账户集合；账户变动、旧标记范围不明或既有完成报告无法核验时停止，不按成功跳过或自动重跑。发布结果未知时核对回执、账本和任务记录，不删除标记换取重发。
 
 ## 盘前初始化
 

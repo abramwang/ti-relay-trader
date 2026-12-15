@@ -183,6 +183,18 @@ class JobAlertTest(unittest.TestCase):
             ["acct-blocked"],
         )
 
+    def test_publication_gaps_alert_even_for_a_successfully_executed_job(self) -> None:
+        report = base_report()
+        report.update(job="performance_canonical", performance_publication_issue_accounts=["a"],
+                      canonical_unverified_accounts=["a", "b"], publication_summary={"published": 1})
+        opener = FakeOpener([204])
+        config = AlertConfig(enabled=True, webhook_url="https://alerts.example/relay")
+        delivery = dispatch_daily_job_alert(report, config=config, opener=opener)
+        self.assertEqual(delivery["issue_types"], ["performance_publication_unverified", "canonical_unverified"])
+        payload = json.loads(opener.requests[0][0].data)
+        self.assertEqual(payload["accounts"], ["a", "b"])
+        self.assertEqual(payload["details"]["publication_summary"], {"published": 1})
+
     def test_performance_attention_is_warning(self) -> None:
         report = base_report()
         report["job"] = "performance_daily"

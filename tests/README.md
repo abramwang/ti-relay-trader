@@ -235,6 +235,8 @@ LD_LIBRARY_PATH=/home/ti-relay-trader/.runtime/redis-isolated-tools/extracted/us
 
 U3a 选户回归：`PYTHONPATH=sdk/python:src python3 -m unittest discover -s tests/unit -p '*job*.py'` 和 `PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests`。检查旧响应、范围回显、重复编号、跨环境误选、绩效开关与空选择阻断。以下双库演练另核对旧客户端默认列表、显式仿真或全量列表、两库独立别名和物理资金号不外露。
 
+U3c [绩效任务核验](../docs/TRADING_DAY_WORKFLOW.md#绩效任务核验)：另跑 `PYTHONPATH=sdk/python:src python3 -m unittest tests.unit.test_post_close_pipeline tests.unit.test_canonical_performance_script`、`node --test tests/unit/job_status.test.cjs`、`go test ./internal/api -run 'CanonicalRun|PerformanceDefaultRange'`。合成回执、账本及临时脚本覆盖试算超时、读取未知、版本不符、终止轮询、发布异常不重发和同日不同账户隔离，不执行真实复算。
+
 U3b 复用下方 `TestProfileWorkerIsolated`。通过回环 HTTP 验证各组真实 PG 通知到单户 SSE、共享网关迟到回报、同户续读与跨户 gap；仅中断临时仿真库监听，随后停止临时仿真 Redis，验证另一组继续推送。核对单户启停、暂停免查、就绪与运维选用相同心跳以及错实例拒绝。所有账户和心跳均为测试构造。
 
 U3c 同一隔离演练中，`production_job_history_during_paper_outage` 在仿真 Redis 中断期间验证生产组任务状态、完整选户与子集隔离、告警回写、旧新编号冲突、日期冲突和两库行数。上方 Python 回归另覆盖 SDK 范围校验及五类任务的只读预检，未执行线上任务。

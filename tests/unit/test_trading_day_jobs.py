@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -485,6 +487,10 @@ class TradingDayJobTest(unittest.TestCase):
         client.performance_flags["acct-blocked"] = ["position_quantity_not_reconciled"]
         client.economic_navs["acct-ready"] = [
             {
+                "account_id": "acct-ready",
+                "is_current": True,
+                "performance_nav_pk": 1,
+                "version": 1,
                 "trade_date": "2026-06-15",
                 "status": "provisional",
                 "formula_version": "performance_economic_nav.test",
@@ -519,6 +525,57 @@ class TradingDayJobTest(unittest.TestCase):
         self.assertEqual(report["accounts"][1]["performance"]["status"], "attention")
         self.assertFalse(report["accounts"][1]["performance"]["fee_complete"])
         self.assertEqual(report["accounts"][2]["performance"]["status"], "blocked")
+
+    def test_daily_publication_is_independent_of_preview_and_read_failure(self) -> None:
+        class Client(FakeClient):
+            def preview_economic_nav(self, *, account_id, trade_date):
+                if account_id == "written":
+                    raise TimeoutError("preview timed out")
+                return super().preview_economic_nav(account_id=account_id, trade_date=trade_date)
+
+            def list_economic_nav(self, *, account_id, trade_date):
+                if account_id == "unknown":
+                    raise TimeoutError("read timed out")
+                return super().list_economic_nav(account_id=account_id, trade_date=trade_date)
+
+        client = Client()
+        accounts = ["written", "blocked", "unknown"]
+        client.accounts = [SimpleNamespace(account_id=a, enabled=True) for a in accounts]
+        client.cost_status["blocked"] = "blocked"
+        day = "2026-06-15"
+        row = {
+            "account_id": "written", "trade_date": day, "status": "provisional", "version": 2,
+            "is_current": True, "performance_nav_pk": 10, "formula_version": "performance_economic_nav.test",
+        }
+        client.economic_navs["written"] = [row]
+        items = [{
+            "account_id": a, "trade_date": day,
+            "cost_ledger": {"status": "calculated" if a != "blocked" else "blocked", "persisted": a != "blocked"},
+            "economic_nav": {"status": "blocked", "persisted": False},
+        } for a in accounts]
+        items[0]["economic_nav"] = {"persisted": True, "status": "provisional", "publication": "reused", "nav": row}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "publish.json"
+            path.write_text(json.dumps({"persist": True, "date_from": day, "date_to": day, "items": items}))
+            options = JobOptions(job_name="performance_daily", publication_report=str(path))
+            report = run_daily_performance(options, client=client, trading_day=trading_day())
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["performance_published_accounts"], ["written"])
+        self.assertEqual(report["performance_review_error_accounts"], ["written"])
+        self.assertEqual(report["performance_blocked_accounts"], ["written", "blocked"])
+        self.assertEqual(report["performance_publication_issue_accounts"], ["unknown"])
+        self.assertEqual(report["performance_preview_only_accounts"], [])
+        self.assertEqual(report["publication_summary"]["reused"], 1)
+        self.assertEqual(report["publication_summary"]["business_blocked"], 1)
+        self.assertEqual(report["publication_summary"]["missing"], 1)
+        self.assertEqual(report["publication_summary"]["unknown"], 1)
+        self.assertIsNone(report["accounts"][0]["performance"]["fee_complete"])
+        failed = run_daily_performance(
+            JobOptions(job_name="performance_daily", publication_failed=True), client=client, trading_day=trading_day(),
+        )
+        self.assertFalse(failed["ok"])
+        self.assertEqual(failed["performance_published_accounts"], ["written"])
+        self.assertEqual(failed["publication_summary"]["write_unknown"], 3)
 
     def test_daily_performance_marks_empty_clean_start_not_applicable(self) -> None:
         client = FakeClient()

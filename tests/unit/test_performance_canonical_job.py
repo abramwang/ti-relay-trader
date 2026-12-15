@@ -62,6 +62,7 @@ def nav(
 ) -> dict[str, object]:
     return {
         "performance_nav_pk": version,
+        "is_current": True,
         "account_id": account_id,
         "trade_date": "2026-08-26",
         "version": version,
@@ -226,12 +227,13 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
                             {
                                 "account_id": "acct-ready",
                                 "trade_date": "2026-08-26",
-                                "cost_ledger": {"status": "calculated"},
+                                "cost_ledger": {"status": "calculated", "persisted": True},
                                 "economic_nav": {
+                                    "publication": "created",
                                     "status": "provisional",
                                     "persisted": True,
                                     "valuation": {"price_source": CANONICAL_PRICE_SOURCE},
-                                    "nav": {"performance_nav_pk": 2, "version": 2},
+                                    "nav": client.navs["acct-ready"][0],
                                 },
                             },
                             {
@@ -285,6 +287,8 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
 
         self.assertTrue(report["ok"])
         self.assertTrue(report["canonical_completed"])
+        self.assertEqual(report["canonical_verified_accounts"], ["acct-ready"])
+        self.assertEqual(report["publication_summary"]["created"], 1)
         self.assertEqual(report["performance_blocked_accounts"], [])
         self.assertEqual(report["comparison_summary"]["compared_accounts"], 1)
         self.assertEqual(report["comparison_summary"]["max_abs_close_economic_nav_delta"], 1)
@@ -294,7 +298,7 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
         self.assertEqual(client.recorded_jobs[0]["job_name"], "performance_daily")
         self.assertEqual(client.recorded_jobs[0]["trigger"], "meridian_canonical_ready")
 
-    def test_account_quality_block_does_not_fail_completed_canonical_price_job(self) -> None:
+    def test_account_block_stops_poll_without_claiming_canonical_success(self) -> None:
         client = FakeClient()
         blocked_nav = nav(
             "acct-ready",
@@ -343,20 +347,120 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
         )
 
         self.assertTrue(report["ok"])
-        self.assertTrue(report["canonical_completed"])
+        self.assertFalse(report["canonical_completed"])
+        self.assertTrue(report["poll_finished"])
+        self.assertEqual(report["canonical_unverified_accounts"], ["acct-ready"])
         self.assertTrue(report["completed_with_account_issues"])
         self.assertEqual(report["rebuild_account_ids"], [])
         self.assertEqual(report["performance_blocked_accounts"], ["acct-ready"])
         self.assertIn("account performance remains blocked", report["warnings"][0])
+
+    def test_no_rebuild_if_job_history_is_incomplete_or_does_not_match(self) -> None:
+        for run in ({}, {"job_name": "performance_daily", "run_id": "daily", "target_trade_date": "20260826",
+                         "status": "succeeded", "report": {"ok": True}}):
+            client = FakeClient()
+            client.job_runs = [run]
+            report = run_canonical_performance(
+                JobOptions(job_name="performance_canonical"), client=client, trading_day=trading_day(),
+                watermark_loader=lambda *_: watermark(), relayctl_builder=lambda: self.fail("unexpected write"),
+            )
+            self.assertFalse(report["ok"])
+            self.assertNotIn("rebuild_account_ids", report)
+            self.assertNotIn("run_id", report)
+
+    def test_existing_versions_outside_explicit_fallback_are_not_rebuilt(self) -> None:
+        for source, status, fallback, verified in (
+            (CANONICAL_PRICE_SOURCE, "provisional", False, True),
+            ("unrecognized", "provisional", True, False),
+            ("meridian_level1_pre_close_and_last", "provisional", False, False),
+            ("meridian_level1_pre_close_and_last", "finalized", True, False),
+        ):
+            with self.subTest(source=source, status=status):
+                client = FakeClient()
+                row = nav("acct-ready", version=1, close=1000, price_source=source, fallback=fallback)
+                row["status"] = status
+                client.navs["acct-ready"] = [row]
+                report = run_canonical_performance(
+                    JobOptions(job_name="performance_canonical", account_ids=("acct-ready",)),
+                    client=client, trading_day=trading_day(), watermark_loader=lambda *_: watermark(),
+                    relayctl_builder=lambda: self.fail("unapproved revision"),
+                    quality_runner=lambda *a, **k: {"ok": True, "performance_ready_accounts": ["acct-ready"]},
+                )
+                self.assertEqual(report["rebuild_account_ids"], [])
+                self.assertEqual(report["publication_summary"]["existing"], 1)
+                self.assertEqual(report["canonical_completed"], verified)
+                self.assertTrue(report["poll_finished"])
+
+    def test_no_automatic_write_on_different_legacy_or_failed_terminal_poll(self) -> None:
+        for previous in (
+            {"canonical_completed": True},
+            {"poll_finished": True, "canonical_completed": True, "selected_account_ids": ["other"]},
+            {"poll_finished": True, "canonical_completed": False, "selected_account_ids": ["acct-ready"]},
+            {"poll_finished": True, "canonical_completed": True, "ok": True, "selected_account_ids": ["acct-ready"],
+             "canonical_verified_accounts": ["other"]},
+        ):
+            with self.subTest(previous=previous):
+                client = FakeClient()
+                client.job_runs = [{"job_name": "performance_canonical", "target_trade_date": "20260826", "status": "succeeded",
+                                    "report": previous, "run_id": "prior"}]
+                report = run_canonical_performance(
+                    JobOptions(job_name="performance_canonical", trigger="meridian_watermark_poll",
+                               account_ids=("acct-ready",)),
+                    client=client, trading_day=trading_day(),
+                    watermark_loader=lambda *_: watermark(), relayctl_builder=lambda: self.fail("unexpected write"),
+                )
+                self.assertFalse(report["ok"])
+                self.assertFalse(report["canonical_completed"])
+                self.assertTrue(report["poll_finished"])
+                self.assertNotIn("run_id", report)
+                self.assertEqual(report["completed_run_id"], "prior")
+
+    def test_receipts_must_cover_exact_batch_and_current_version(self) -> None:
+        for case in ("missing", "duplicate", "date", "version", "account", "cost", "readback"):
+            with self.subTest(case=case):
+                client = FakeClient()
+                account = "acct-ready"
+
+                def run_command(command, **kwargs):
+                    row = nav(account, version=2, close=1001, price_source=CANONICAL_PRICE_SOURCE, fallback=False)
+                    client.navs[account] = [row, row] if case == "readback" else [row]
+                    receipt = {**row, "version": 3 if case == "version" else 2}
+                    item = {
+                        "account_id": account if case != "account" else "other", "trade_date": "20260826",
+                        "cost_ledger": {"status": "calculated", "persisted": case != "cost"},
+                        "economic_nav": {"persisted": True, "status": "provisional", "nav": receipt, "publication": "created"},
+                    }
+                    response = {"date_from": "20260826", "date_to": "20260825" if case == "date" else "20260826",
+                                "persist": True, "items": [] if case == "missing" else [item, item] if case == "duplicate" else [item]}
+                    return subprocess.CompletedProcess(command, 0, stdout=json.dumps(response))
+
+                report = run_canonical_performance(
+                    JobOptions(job_name="performance_canonical", account_ids=(account,)),
+                    client=client, trading_day=trading_day(), watermark_loader=lambda *_: watermark(),
+                    relayctl_builder=lambda: Path("/tmp/relayctl"), command_runner=run_command,
+                    quality_runner=lambda *a, **k: {"ok": True, "performance_ready_accounts": [account]},
+                )
+                self.assertFalse(report["ok"])
+                self.assertTrue(report["poll_finished"])
+                self.assertFalse(report["canonical_completed"])
+                self.assertEqual(report["canonical_unverified_accounts"], [account])
+                self.assertEqual(report["publication_summary"]["created"], 0)
+                self.assertEqual(report["performance_published_accounts"], [] if case == "readback" else [account])
 
     def test_skips_rebuild_when_completed_job_is_already_persisted(self) -> None:
         client = FakeClient()
         client.job_runs = [
             {
                 "run_id": "performance_canonical-existing",
+                "job_name": "performance_canonical",
                 "target_trade_date": "2026-08-26",
                 "status": "succeeded",
-                "report": {"canonical_completed": True},
+                "report": {
+                    "ok": True, "canonical_completed": True, "poll_finished": True,
+                    "selected_account_ids": ["acct-empty", "acct-ready"],
+                    "canonical_verified_accounts": ["acct-ready"],
+                    "performance_not_applicable_accounts": ["acct-empty"],
+                },
             }
         ]
 
@@ -365,6 +469,7 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
             client=client,
             trading_day=trading_day(),
             watermark_loader=lambda _base, _timeout: watermark(),
+            relayctl_builder=lambda: self.fail("prior completion must not invoke CLI"),
         )
 
         self.assertTrue(report["canonical_completed"])

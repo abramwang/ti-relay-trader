@@ -188,9 +188,9 @@ relayctl account-handoff-check -config /private/account-routes.yaml \
 - 同一账户和交易日用事务级 advisory lock 串行化首次发布及后续变更，加行锁复核当前版本和对账的身份、更新时间。内容相同的发布复用已有记录，否则拒绝基于旧版本或过期对账的修改。版本切换、同日对账一起提交；人工确认或阻断也同时更新两表。
 - [隔离验证](../cmd/relay-docs/nav_publication_test.go)覆盖第二步失败回滚、并发首发、重复触发、T+1 观测与人工审核冲突。此事务不冻结上游采集数据或行情。分组发布仍需复核选户、账本及开闭盘输入，单户成功不代表整批完成。
 
-**4. 区分任务完成、试算质量与每户发布。** [日常报告](../src/relay/jobs/common.py) 的 `run_daily_performance` 先从试算取公式版本，只有试算 ready/attention 且版本匹配才计为已发布。试算超时会同时失去公式版本和发布状态；反过来，查询已发布版本失败也不能证明“仅试算”。[权威任务](../src/relay/jobs/performance_canonical.py) 允许 `canonical_completed=true` 与 `completed_with_account_issues=true` 同时出现。[任务页](../cmd/relay-docs/web/static/job-status.js) 的 `dailyState` 主要看运行状态，`finalResult` 在有版本比较时提前返回，可能漏掉阻断户数。
+**4. 区分任务执行、试算质量与每户发布。** [日常报告](../src/relay/jobs/common.py)和[权威任务](../src/relay/jobs/performance_canonical.py)共用[回执及账本核验](../src/relay/jobs/performance_evidence.py)。试算超时不抹去已确认的当前净值，查询异常不等于没有发布；停止轮询与权威复算通过分开记录。详见[绩效任务核验](TRADING_DAY_WORKFLOW.md#绩效任务核验)。
 
-- 发布存在性以同账户同日的当前版本为准，区分本次新写、已有、已证实不存在、读取未知；另列价格来源和复核结果。核对本次写入要比对 CLI 回执及版本，不能用旧行抵扣。页面与[告警](../src/relay/jobs/alerts.py)共用同一报告，不因单户阻断重跑所有账户。
+- [任务页](../cmd/relay-docs/web/static/job-status.js)和[告警](../src/relay/jobs/alerts.py)共用逐户结果。默认绩效截止日按账户匹配权威核验，不能借用其他账户的成功记录。常规任务仍未绑定分组账本指纹，分组执行必须另外核对采集范围。
 - 验收：用[12月14日两户差异](PERFORMANCE_BLOCK_REVIEW_20261211.md#12月14日盘后报告差异)做脱敏夹具，预期“任务完成、暂定发布一户且复核超时、另一户未发布”。另测全部阻断、读取失败、仅试算、等待行情和未启用。
 
 ### 哪些重叠应当收敛

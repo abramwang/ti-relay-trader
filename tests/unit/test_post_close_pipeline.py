@@ -117,7 +117,8 @@ class PostClosePipelineTest(unittest.TestCase):
             fake_python.chmod(fake_python.stat().st_mode | stat.S_IXUSR)
             fake_relayctl = temp / "relayctl"
             fake_relayctl.write_text(
-                '#!/bin/sh\nprintf "relayctl %s\\n" "$*" >> "$PIPELINE_CALLS"\nprintf "{}\\n"\n',
+                '#!/bin/sh\nprintf "relayctl %s\\n" "$*" >> "$PIPELINE_CALLS"\nprintf "{}\\n"\n'
+                'test "$PIPELINE_CAPTURE_STATE" != "publisher_failed"\n',
                 encoding="utf-8",
             )
             fake_relayctl.chmod(fake_relayctl.stat().st_mode | stat.S_IXUSR)
@@ -159,6 +160,16 @@ class PostClosePipelineTest(unittest.TestCase):
         self.assertIn("--account-id acct-1 --account-id acct-2", calls)
         self.assertIn("relayctl performance-rebuild", calls)
         self.assertIn("-accounts acct-1,acct-2", calls)
+        daily_call = next(line for line in calls.splitlines() if "relay.jobs.performance_daily" in line)
+        self.assertRegex(daily_call, r"--publication-report \S+/performance_publish\.json ")
+
+    def test_publisher_failure_runs_review_once_without_retrying_publication(self) -> None:
+        result, calls = self.run_pipeline("publisher_failed")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls.count("relayctl performance-rebuild"), 1)
+        self.assertIn("relay.jobs.performance_daily", calls)
+        self.assertIn("--publication-failed", calls)
+        self.assertNotIn("--publication-report", calls)
 
     def test_only_captured_configured_accounts_are_published(self) -> None:
         result, calls = self.run_pipeline("ready", accounts="acct-2,not-captured")

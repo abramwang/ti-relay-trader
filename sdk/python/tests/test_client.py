@@ -1469,6 +1469,12 @@ class RelayClientTest(unittest.TestCase):
                     self.client.publish_securities_close(**dict(args, capture_run_id=key))
             call.assert_not_called()
 
+    def test_missing_job_run_history_does_not_prove_no_prior_execution(self):
+        for body in ({}, {"runs": [None]}, {"runs": [], "count": 1}):
+            with self.subTest(body=body), patch.object(self.client, "_request", return_value=body):
+                with self.assertRaises(RelayError):
+                    self.client.list_job_runs(job_names=["performance_canonical"], trade_date="20261214")
+
     def test_daily_job_review_helpers(self):
         runs = self.client.list_job_runs(
             job_names=["pre_open_init", "post_close_settlement"],
@@ -1562,6 +1568,14 @@ class RelayClientTest(unittest.TestCase):
             with patch.object(self.client, "_request") as call, self.assertRaises(ValueError):
                 publish(**dict(args, **invalid))
             call.assert_not_called()
+
+    def test_invalid_ledger_response_is_not_an_empty_nav_list(self):
+        for body in ({}, {"navs": None}, {"navs": [None]}, {"navs": [], "count": 1}, {"navs": [], "count": False}):
+            with self.subTest(body=body), patch.object(self.client, "_request", return_value=body):
+                with self.assertRaises(RelayError):
+                    self.client.list_economic_nav(account_id="acct", trade_date="20261214")
+        with patch.object(self.client, "_request", return_value={"navs": [], "count": 0}):
+            self.assertEqual(self.client.list_economic_nav(account_id="acct", trade_date="20261214"), [])
 
     def test_grouped_performance_reads_verify_account_ledger_dates_and_counts(self):
         scope = {"environment": "production", "asset_class": "securities", "account_id": "a",

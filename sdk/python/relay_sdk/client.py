@@ -1316,8 +1316,16 @@ class RelayClient:
                 "limit": limit,
             },
         )
-        runs = data.get("runs", [])
-        return [item for item in runs if isinstance(item, Mapping)]
+        return self._checked_rows(data, "runs")
+
+    @staticmethod
+    def _checked_rows(data: Mapping[str, Any], key: str) -> list[Mapping[str, Any]]:
+        """A missing row or malformed batch cannot establish absence before a write."""
+        rows = data.get(key)
+        if (not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows)
+                or ("count" in data and (type(data["count"]) is not int or data["count"] != len(rows)))):
+            raise RelayError(f"invalid {key} list", code="INVALID_RESPONSE")
+        return rows
 
     def get_daily_review_report(self, *, trade_date: str | None = None) -> Mapping[str, Any]:
         """Return the account-level pre-open/post-close review report."""
@@ -1724,8 +1732,7 @@ class RelayClient:
         data = self._performance_request("economic-nav", account_id, {
             "trade_date": trade_date, "date_from": date_from, "date_to": date_to,
         }, expected_scope_sha256)
-        navs = data.get("navs", [])
-        return [item for item in navs if isinstance(item, Mapping)]
+        return self._checked_rows(data, "navs")
 
     def list_nav_reconciliations(
         self,

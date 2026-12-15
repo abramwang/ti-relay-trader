@@ -178,6 +178,13 @@ def build_daily_job_alert(
     if performance_attention_accounts:
         issue_types.append("performance_attention")
 
+    publication_issues = sorted(set(normalized_strings(report.get("performance_publication_issue_accounts"))))
+    canonical_unverified = sorted(set(normalized_strings(report.get("canonical_unverified_accounts"))))
+    if publication_issues:
+        issue_types.append("performance_publication_unverified")
+    if canonical_unverified:
+        issue_types.append("canonical_unverified")
+
     if not issue_types:
         return None, "job_completed_without_alertable_issues"
 
@@ -186,6 +193,8 @@ def build_daily_job_alert(
         | set(timeout_accounts)
         | set(performance_blocked_accounts)
         | set(performance_attention_accounts)
+        | set(publication_issues)
+        | set(canonical_unverified)
         | {item["account_id"] for item in account_errors if item.get("account_id")}
     )
     severity = (
@@ -249,6 +258,9 @@ def build_daily_job_alert(
             "refresh_timeout_accounts": timeout_accounts,
             "performance_blocked_accounts": performance_blocked_accounts,
             "performance_attention_accounts": performance_attention_accounts,
+            "performance_publication_issue_accounts": publication_issues,
+            "canonical_unverified_accounts": canonical_unverified,
+            "publication_summary": report.get("publication_summary", {}),
         },
         "links": {"jobs": f"{public_url}/jobs"} if public_url else {},
     }
