@@ -57,10 +57,8 @@ type Store interface {
 	UpsertReverseRepoAccrual(ctx context.Context, accrual ledger.ReverseRepoAccrual) error
 	ListReverseRepoAccruals(ctx context.Context, accountID, tradeDate string) ([]ledger.ReverseRepoAccrual, error)
 	ListPerformanceNAVs(ctx context.Context, accountID, dateFrom, dateTo string) ([]ledger.PerformanceNAV, error)
-	UpsertPerformanceNAV(ctx context.Context, nav ledger.PerformanceNAV) (ledger.PerformanceNAV, error)
-	UpdatePerformanceNAVStatus(ctx context.Context, nav ledger.PerformanceNAV) (ledger.PerformanceNAV, error)
 	ListNAVReconciliations(ctx context.Context, accountID, dateFrom, dateTo string) ([]ledger.NAVReconciliation, error)
-	UpsertNAVReconciliation(ctx context.Context, item ledger.NAVReconciliation) (ledger.NAVReconciliation, error)
+	CommitNAV(ctx context.Context, action ledger.NAVAction, base, next ledger.NAVPair) (ledger.NAVPair, error)
 	GetPerformanceInception(ctx context.Context, accountID string) (ledger.PerformanceInception, error)
 	UpsertPerformanceInception(ctx context.Context, item ledger.PerformanceInception) (ledger.PerformanceInception, error)
 	ListPositionCostStates(ctx context.Context, query ledger.PositionCostStateQuery) ([]ledger.PositionCostState, error)
@@ -129,6 +127,8 @@ type Service struct {
 type EconomicNAVOptions struct {
 	Persist bool   `json:"persist"`
 	Status  string `json:"status,omitempty"`
+	// Scheduled rebuilds must check the result they will actually publish.
+	PublishableOnly bool `json:"-"`
 }
 
 type EconomicNAVCashFlowSummary struct {
@@ -208,6 +208,7 @@ type EconomicNAVResult struct {
 	Status           string                          `json:"status"`
 	FormulaVersion   string                          `json:"formula_version"`
 	Persisted        bool                            `json:"persisted"`
+	Publication      string                          `json:"publication,omitempty"`
 	NAV              ledger.PerformanceNAV           `json:"nav"`
 	Reconciliation   ledger.NAVReconciliation        `json:"reconciliation,omitempty"`
 	DailyPerformance ledger.DailyPerformance         `json:"daily_performance"`
@@ -436,6 +437,7 @@ func (service *Service) CalculateEconomicNAV(ctx context.Context, accountID, tra
 	if accountID == "" {
 		return EconomicNAVResult{}, errors.New("account_id is required")
 	}
+	var base ledger.NAVPair
 	if options.Persist {
 		current, found, err := service.currentEconomicNAV(ctx, accountID, normalizedDate)
 		if err != nil {
@@ -443,6 +445,13 @@ func (service *Service) CalculateEconomicNAV(ctx context.Context, accountID, tra
 		}
 		if found && current.FormulaVersion == ProvisionalReconstructionFormula {
 			return EconomicNAVResult{}, errors.New("reviewed provisional reconstruction requires explicit revision; routine rebuild cannot replace it")
+		}
+		if found {
+			base.NAV = current
+			base.Reconciliation, _, err = service.currentNAVReconciliation(ctx, accountID, normalizedDate, current.PerformanceNAVPK, "")
+			if err != nil {
+				return EconomicNAVResult{}, err
+			}
 		}
 	}
 	status := strings.TrimSpace(options.Status)
@@ -904,20 +913,18 @@ func (service *Service) CalculateEconomicNAV(ctx context.Context, accountID, tra
 	result.NAV = nav
 	result.Reconciliation = reconciliation
 
-	if options.Persist {
+	if options.Persist && (!options.PublishableOnly || nav.Status == "provisional" || nav.Status == "finalized") {
 		nav.Source = "relay.economic_nav.rebuild"
-		savedNAV, err := service.store.UpsertPerformanceNAV(ctx, nav)
+		saved, err := service.store.CommitNAV(ctx, ledger.PublishNAV, base, ledger.NAVPair{NAV: nav, Reconciliation: reconciliation})
 		if err != nil {
 			return EconomicNAVResult{}, err
 		}
-		result.NAV = savedNAV
-		reconciliation.PerformanceNAVPK = savedNAV.PerformanceNAVPK
-		savedReconciliation, err := service.store.UpsertNAVReconciliation(ctx, reconciliation)
-		if err != nil {
-			return EconomicNAVResult{}, err
-		}
-		result.Reconciliation = savedReconciliation
+		result.NAV, result.Reconciliation = saved.NAV, saved.Reconciliation
 		result.Persisted = true
+		result.Publication = "created"
+		if saved.Reused {
+			result.Publication = "reused"
+		}
 	}
 	result.Status = result.NAV.Status
 	result.QualityFlags = result.NAV.QualityFlags
@@ -974,6 +981,13 @@ func (service *Service) ReconcileEconomicNAV(ctx context.Context, accountID, tra
 	}
 	flags = appendUnique(flags, nav.QualityFlags...)
 
+	base := ledger.NAVPair{NAV: nav}
+	if options.Persist {
+		base.Reconciliation, _, err = service.currentNAVReconciliation(ctx, accountID, normalizedDate, nav.PerformanceNAVPK, "")
+		if err != nil {
+			return EconomicNAVReconcileResult{}, err
+		}
+	}
 	observation, err := service.store.GetAssetPositionObservation(ctx, accountID, observedDate, "open")
 	if err != nil {
 		return EconomicNAVReconcileResult{}, err
@@ -1008,12 +1022,12 @@ func (service *Service) ReconcileEconomicNAV(ctx context.Context, accountID, tra
 		QualityFlags:      flags,
 	}
 	if options.Persist {
-		savedReconciliation, err := service.store.UpsertNAVReconciliation(ctx, reconciliation)
+		saved, err := service.store.CommitNAV(ctx, ledger.ObserveNAV, base, ledger.NAVPair{NAV: nav, Reconciliation: reconciliation})
 		if err != nil {
 			return EconomicNAVReconcileResult{}, err
 		}
-		result.Reconciliation = savedReconciliation
-		result.Status = savedReconciliation.Status
+		result.Reconciliation = saved.Reconciliation
+		result.Status = saved.Reconciliation.Status
 		result.Persisted = true
 	}
 	return result, nil
@@ -1102,11 +1116,8 @@ func (service *Service) ReviewNAVReconciliation(ctx context.Context, accountID, 
 	}
 	nextNAV.QualityFlags = flags
 
-	savedReconciliation, err := service.store.UpsertNAVReconciliation(ctx, nextReconciliation)
-	if err != nil {
-		return NAVReconciliationReviewResult{}, err
-	}
-	savedNAV, err := service.store.UpdatePerformanceNAVStatus(ctx, nextNAV)
+	base := ledger.NAVPair{NAV: nav, Reconciliation: reconciliation}
+	saved, err := service.store.CommitNAV(ctx, ledger.ReviewNAV, base, ledger.NAVPair{NAV: nextNAV, Reconciliation: nextReconciliation})
 	if err != nil {
 		return NAVReconciliationReviewResult{}, err
 	}
@@ -1114,11 +1125,11 @@ func (service *Service) ReviewNAVReconciliation(ctx context.Context, accountID, 
 		AccountID:      accountID,
 		TradeDate:      normalizedDate,
 		Action:         action,
-		Status:         savedReconciliation.Status,
+		Status:         saved.Reconciliation.Status,
 		Persisted:      true,
-		NAV:            savedNAV,
-		Reconciliation: savedReconciliation,
-		QualityFlags:   savedNAV.QualityFlags,
+		NAV:            saved.NAV,
+		Reconciliation: saved.Reconciliation,
+		QualityFlags:   saved.NAV.QualityFlags,
 	}, nil
 }
 

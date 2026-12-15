@@ -154,18 +154,30 @@ func startProfile(t *testing.T, cfg config.Config, health *worker.HealthState) <
 	return done
 }
 
-func profileTestInputs(t *testing.T) (*pgx.ConnConfig, string) {
+func isolatedPGConfig(t *testing.T) *pgx.ConnConfig {
 	t.Helper()
-	dsn, binary := os.Getenv("RELAY_POSITION_BASELINE_ISOLATED_DATABASE_URL"), os.Getenv("RELAY_BASELINE_LOCAL_REDIS_SERVER")
-	if dsn == "" || binary == "" {
-		t.Skip("requires isolated PG harness and an explicit local Redis binary")
+	dsn := os.Getenv("RELAY_POSITION_BASELINE_ISOLATED_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated PG harness")
 	}
 	pg, err := pgx.ParseConfig(dsn)
 	if err != nil || !strings.HasPrefix(pg.Host, "/tmp/relay-position-baseline-pg.") || pg.User != "relay_baseline_test" ||
-		len(pg.Fallbacks) != 0 || !filepath.IsAbs(binary) {
+		len(pg.Fallbacks) != 0 {
 		t.Fatal("isolated local test inputs required")
 	}
-	return pg, binary
+	return pg
+}
+
+func profileTestInputs(t *testing.T) (*pgx.ConnConfig, string) {
+	t.Helper()
+	binary := os.Getenv("RELAY_BASELINE_LOCAL_REDIS_SERVER")
+	if binary == "" {
+		t.Skip("requires an explicit local Redis binary")
+	}
+	if !filepath.IsAbs(binary) {
+		t.Fatal("isolated local Redis binary required")
+	}
+	return isolatedPGConfig(t), binary
 }
 
 func TestProfileWorkerIsolated(t *testing.T) {

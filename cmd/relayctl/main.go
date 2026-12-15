@@ -411,7 +411,10 @@ func runPerformanceRebuild(args []string) error {
 					continue
 				}
 			}
-			nav, navErr := service.CalculateEconomicNAV(ctx, accountID, dateText, relayperformance.EconomicNAVOptions{})
+			// Gate the calculated result in the service, not an earlier market read.
+			nav, navErr := service.CalculateEconomicNAV(ctx, accountID, dateText, relayperformance.EconomicNAVOptions{
+				Persist: *persist && performanceCostPublishable(cost.Status), PublishableOnly: true,
+			})
 			item.NAV = nav
 			if navErr != nil {
 				if preview != nil {
@@ -420,13 +423,6 @@ func runPerformanceRebuild(args []string) error {
 				item.Error = "economic nav: " + navErr.Error()
 				report.Items = append(report.Items, item)
 				continue
-			}
-			if *persist && performanceResultPublishable(cost.Status, nav.Status) {
-				nav, navErr = service.CalculateEconomicNAV(ctx, accountID, dateText, relayperformance.EconomicNAVOptions{Persist: true, Status: "provisional"})
-				item.NAV = nav
-				if navErr != nil {
-					item.Error = "persist economic nav: " + navErr.Error()
-				}
 			}
 			if preview != nil {
 				if performanceResultPublishable(cost.Status, nav.Status) {
@@ -441,10 +437,14 @@ func runPerformanceRebuild(args []string) error {
 	return writeJSON(report)
 }
 
+func performanceCostPublishable(status string) bool {
+	status = strings.TrimSpace(status)
+	return status == "calculated" || status == "estimated"
+}
+
 func performanceResultPublishable(costStatus, navStatus string) bool {
-	costStatus = strings.TrimSpace(costStatus)
 	navStatus = strings.TrimSpace(navStatus)
-	return (costStatus == "calculated" || costStatus == "estimated") &&
+	return performanceCostPublishable(costStatus) &&
 		(navStatus == "provisional" || navStatus == "finalized")
 }
 

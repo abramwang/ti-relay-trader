@@ -315,14 +315,8 @@ func (s *capturedResearchStore) CreateNavBaseline(context.Context, ledger.NavBas
 func (s *capturedResearchStore) UpsertReverseRepoAccrual(context.Context, ledger.ReverseRepoAccrual) error {
 	return errResearchWrite
 }
-func (s *capturedResearchStore) UpsertPerformanceNAV(context.Context, ledger.PerformanceNAV) (ledger.PerformanceNAV, error) {
-	return ledger.PerformanceNAV{}, errResearchWrite
-}
-func (s *capturedResearchStore) UpdatePerformanceNAVStatus(context.Context, ledger.PerformanceNAV) (ledger.PerformanceNAV, error) {
-	return ledger.PerformanceNAV{}, errResearchWrite
-}
-func (s *capturedResearchStore) UpsertNAVReconciliation(context.Context, ledger.NAVReconciliation) (ledger.NAVReconciliation, error) {
-	return ledger.NAVReconciliation{}, errResearchWrite
+func (s *capturedResearchStore) CommitNAV(context.Context, ledger.NAVAction, ledger.NAVPair, ledger.NAVPair) (ledger.NAVPair, error) {
+	return ledger.NAVPair{}, errResearchWrite
 }
 func (s *capturedResearchStore) UpsertPerformanceInception(context.Context, ledger.PerformanceInception) (ledger.PerformanceInception, error) {
 	return ledger.PerformanceInception{}, errResearchWrite

@@ -243,6 +243,14 @@ U3c 同一隔离演练中，`production_job_history_during_paper_outage` 在仿�
 
 `broker_close_from_archived_pages` 在流检查结束后向临时库写入合成归档，覆盖完整空持仓和缺末页同批、跨流、资金市值不符、旧快照及编号冲突。第二户持仓写入故障必须回滚前一户资金、持仓和任务报告。随后使用本地 HTTP 日线夹具验证收盘估值、资金纳秒时间、逆回购时点、同批选户基线及篡改保护，不连接真实柜台或 Meridian。
 
+[单户净值原子发布](../cmd/relay-docs/nav_publication_test.go)可单独用临时 PostgreSQL 运行，不依赖 Redis。验证并发首发、幂等复用、版本冲突、对账写失败、外层事务中的编码错误、T+1 与人工审核交错。确认输出为 PASS 而非 SKIP。
+
+```bash
+RELAY_TEST_PG_BIN=/absolute/path/to/postgresql/bin \
+RELAY_TEST_BASELINE_PATTERN='^TestNAVPublicationIsolated$' \
+  bash scripts/test-position-baseline-postgres.sh
+```
+
 普通回归：`go test ./cmd/relay-docs ./cmd/relay-worker ./internal/api ./internal/worker ./internal/redisstream ./internal/config`。完整隔离演练需指定本地服务程序，不接收共享 Redis URL：
 
 ```bash

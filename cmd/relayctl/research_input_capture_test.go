@@ -124,7 +124,7 @@ func TestFuyingResearchCaptureConcurrentAndFailure(t *testing.T) {
 	if _, err := store.UpsertPositionCostState(context.Background(), ledger.PositionCostState{}); !errors.Is(err, errResearchWrite) {
 		t.Fatal("write escaped guard")
 	}
-	if _, err := store.UpsertPerformanceNAV(context.Background(), ledger.PerformanceNAV{}); !errors.Is(err, errResearchWrite) {
+	if _, err := store.CommitNAV(context.Background(), ledger.PublishNAV, ledger.NAVPair{}, ledger.NAVPair{}); !errors.Is(err, errResearchWrite) {
 		t.Fatal("NAV escaped guard")
 	}
 }

@@ -86,7 +86,7 @@ derived_pnl    = settled_profit + day_unrealized_pnl - fee_total
 3. `/v1/performance/fee-rules`、`/v1/accounts/{account_id}/cash-ledger` 和 `/v1/accounts/{account_id}/performance/baselines` 提供费率、手工资金流水和日初经济净值基线的查询/新增接口。
 4. `/v1/accounts/{account_id}/performance/reverse-repo` 从成交账本预览 `204001.SH` 应计利息；`/reverse-repo/rebuild` 可在写入开关开启时重建并落库；`/reverse-repo/accruals` 查询已落库结果。
 5. `/trade#performance-settings` 新增绩效设置工作区，展示配置状态、费率规则、手工资金流水、日初经济净值和逆回购估算结果。该页面是运营/研究侧人工输入入口，不主动查询柜台。
-6. `/v1/accounts/{account_id}/performance/economic-nav/preview` 已提供只读 economic NAV 试算；`/economic-nav/rebuild` 在写入开关开启时写入新的 current NAV 版本和 same-day NAV 对账记录。
+6. `/v1/accounts/{account_id}/performance/economic-nav/preview` 提供只读 economic NAV 试算；`/economic-nav/rebuild` 在写入开关开启时原子发布净值和同日对账，内容相同时复用当前版本。
 
 下一步是在上述输入层和 NAV 容器基础上实现 ETF 申赎 T0、股票截面、ETF 截面的策略归因分量；T+1 observed open assets 更新、人工确认流程和页面告警展示已经形成第一版闭环。
 
@@ -668,7 +668,7 @@ provisional_close_economic_nav =
 当前实现第一版已经落地为：
 
 1. `GET /v1/accounts/{account_id}/performance/economic-nav/preview?trade_date=YYYYMMDD`：只读试算，不写库，生产环境可安全使用。
-2. `POST /v1/accounts/{account_id}/performance/economic-nav/rebuild`：受 `performance.settings_write_enabled` 保护，写入新的 current `performance_nav_versions`，并把同账户同交易日旧 current 版本退役。
+2. `POST /v1/accounts/{account_id}/performance/economic-nav/rebuild`：受 `performance.settings_write_enabled` 保护，[按单户单日发布](TRADING_DAY_WORKFLOW.md#净值原子发布)。相同内容复用；不自动替换已定稿或人工审核的版本。
 3. `performance_economic_nav.v2.1` 使用两条候选账表恒等式判断逆回购本金是否已进入可见资金：比较 `base_close_nav` 与 `base_close_nav + repo_principal` 对正式证券贡献的残差，差异不明确时标记 `reverse_repo_principal_treatment_ambiguous` 并阻断。明确时输出 `embedded/separate`、本金现金重叠、正式本金应收和两条残差，且只能保持 provisional。
 4. `daily_return` 使用 Modified Dietz 外部资金权重；09:30 前资金权重为 1，15:00 后权重为 0，盘中按剩余交易时间线性衰减。只有日期精度的盘中资金流固定使用 `0.5` 权重并携带估算质量标记。
 5. `pnl_components.cash_management` 同时展示预估净息、确认净息、预估应收、正式本金应收和 `income_expense`。预估值只作诊断，正式 `account_day_pnl` 排除估算现金管理贡献；实际净息通过确认的 `income_expense` 在到账日进入收益。策略尚未拆分的部分进入 `pnl_components.unattributed`，并标记 `strategy_attribution_pending`。

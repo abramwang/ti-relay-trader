@@ -183,10 +183,10 @@ relayctl account-handoff-check -config /private/account-routes.yaml \
 - 建议生产仅使用已核验的不可变发布物；一次生成清单，记录 API、worker、CLI、任务代码、SDK 与迁移兼容范围。开发自动构建显式启用。任务报告保留实际版本，禁止自动覆盖指定程序。
 - 验收：隔离目录内修改源码时间不改变生产模式的程序摘要；程序缺失或摘要不符时在写入前报告失败。两条任务入口使用同一发布版本，回滚可验证。
 
-**3. 净值和核对记录应一起发布。** [常规 CLI](../cmd/relayctl/main.go) 在持久模式先试算、再计算并写成本和净值；[CalculateEconomicNAV](../internal/performance/service.go) 依次写 NAV 及核对记录。默认仓库基于数据库连接池，不能保证后一步失败时前一步回滚。已有显式事务的专项修复与只读预演不属于这条风险路径。
+**3. 净值与对账按单户单日发布。** [常规 CLI](../cmd/relayctl/main.go) 独立处理成本，经济净值只计算一次。[绩效服务](../internal/performance/service.go) 在计算前读取当前版本和对应对账，取得行情后再调用 [CommitNAV](../internal/ledger/nav_publication.go)。常规入口开短事务；已有事务的调用方使用保存点，仍由外层决定最终提交。
 
-- 先让同账户、同日的净值版本切换和对应核对在同一事务完成；可复用 [ledger](../internal/ledger/performance.go) 传入事务的能力。明确成本是否独立提交及重跑规则，避免在持锁时请求行情。试算与提交比对输入版本，避免第二次计算静默换源。
-- 验收：注入核对写失败，旧 current 保持不变，无孤立新版本；并发发布、重复触发、输入变化和多账户部分失败有确定结果。收盘后资金变动和回购本金不得重复计算。
+- 同一账户和交易日用事务级 advisory lock 串行化首次发布及后续变更，加行锁复核当前版本和对账的身份、更新时间。内容相同的发布复用已有记录，否则拒绝基于旧版本或过期对账的修改。版本切换、同日对账一起提交；人工确认或阻断也同时更新两表。
+- [隔离验证](../cmd/relay-docs/nav_publication_test.go)覆盖第二步失败回滚、并发首发、重复触发、T+1 观测与人工审核冲突。此事务不冻结上游采集数据或行情。分组发布仍需复核选户、账本及开闭盘输入，单户成功不代表整批完成。
 
 **4. 区分任务完成、试算质量与每户发布。** [日常报告](../src/relay/jobs/common.py) 的 `run_daily_performance` 先从试算取公式版本，只有试算 ready/attention 且版本匹配才计为已发布。试算超时会同时失去公式版本和发布状态；反过来，查询已发布版本失败也不能证明“仅试算”。[权威任务](../src/relay/jobs/performance_canonical.py) 允许 `canonical_completed=true` 与 `completed_with_account_issues=true` 同时出现。[任务页](../cmd/relay-docs/web/static/job-status.js) 的 `dailyState` 主要看运行状态，`finalResult` 在有版本比较时提前返回，可能漏掉阻断户数。
 

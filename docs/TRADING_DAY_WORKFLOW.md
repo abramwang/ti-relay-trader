@@ -57,6 +57,12 @@ relayctl performance-scope-check -config "$ACCOUNT_ROUTES" -account "$ACCOUNT_ID
 
 预演需访问 Meridian，不向柜台查询。先看 `status`，再分别看 `cost_ledger` 和 `economic_nav` 的状态与质量标记。任一阻断则整体为 `blocked`，不能视为成功；`preview` 也不构成发布凭证。不要把暂定净值、估算成本或空仓解释为已完成权威复算。
 
+## 净值原子发布
+
+常规 `relayctl performance-rebuild` 持久模式按账户和交易日处理。成本账独立提交；只有成本为 `calculated/estimated` 且净值为 `provisional/finalized` 时才发布净值。净值和同日对账在一个事务内写入，后者失败也不会切换当前版本。各户之间不共用发布事务。
+
+经济净值回执中 `publication=created` 表示新建版本，`reused` 表示内容一致、复用当前版本。只读试算或跳过发布没有该字段。遇到版本冲突，先核对当前净值、T+1 对账及人工审核结果；提交结果不明时先查账，不要仅凭已写入的成本或任务退出码判定净值发布成功。分组预演不走此写入路径。
+
 ## 时间口径
 
 relay 的业务时间统一使用 `Asia/Shanghai`，即东八区 UTC+8。A 股没有夏令时，后续文档、配置、页面、API 业务字段、报表和 cron 调度都应使用这个时区，不使用容易歧义的三字母时区缩写。

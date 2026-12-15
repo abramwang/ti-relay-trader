@@ -1572,7 +1572,7 @@ func TestCalculateEconomicNAVUsesCashFlowsReverseRepoAndPersists(t *testing.T) {
 		t.Fatalf("CalculateEconomicNAV() error = %v", err)
 	}
 
-	if !result.Persisted {
+	if !result.Persisted || result.Publication != "created" {
 		t.Fatal("Persisted = false, want true")
 	}
 	assertClose(t, result.NAV.OpenEconomicNAV, 980000)
@@ -4077,25 +4077,20 @@ func (store *fakePerformanceStore) ListNAVReconciliations(_ context.Context, _, 
 	return store.reconciliations, nil
 }
 
-func (store *fakePerformanceStore) UpsertPerformanceNAV(_ context.Context, nav ledger.PerformanceNAV) (ledger.PerformanceNAV, error) {
-	if nav.PerformanceNAVPK == 0 {
-		nav.PerformanceNAVPK = int64(len(store.navUpserts) + 1)
+func (store *fakePerformanceStore) CommitNAV(_ context.Context, action ledger.NAVAction, _ ledger.NAVPair, pair ledger.NAVPair) (ledger.NAVPair, error) {
+	switch action {
+	case ledger.PublishNAV:
+		pair.NAV.PerformanceNAVPK = int64(len(store.navUpserts) + 1)
+		pair.Reconciliation.PerformanceNAVPK = pair.NAV.PerformanceNAVPK
+		store.navUpserts = append(store.navUpserts, pair.NAV)
+	case ledger.ReviewNAV:
+		store.navStatusUpdates = append(store.navStatusUpdates, pair.NAV)
+	case ledger.ObserveNAV:
+	default:
+		return ledger.NAVPair{}, ledger.ErrInvalidLedgerInput
 	}
-	if nav.Version == 0 {
-		nav.Version = len(store.navUpserts) + 1
-	}
-	store.navUpserts = append(store.navUpserts, nav)
-	return nav, nil
-}
-
-func (store *fakePerformanceStore) UpdatePerformanceNAVStatus(_ context.Context, nav ledger.PerformanceNAV) (ledger.PerformanceNAV, error) {
-	store.navStatusUpdates = append(store.navStatusUpdates, nav)
-	return nav, nil
-}
-
-func (store *fakePerformanceStore) UpsertNAVReconciliation(_ context.Context, item ledger.NAVReconciliation) (ledger.NAVReconciliation, error) {
-	store.reconciliationUpserts = append(store.reconciliationUpserts, item)
-	return item, nil
+	store.reconciliationUpserts = append(store.reconciliationUpserts, pair.Reconciliation)
+	return pair, nil
 }
 
 func (store *fakePerformanceStore) GetPerformanceInception(_ context.Context, _ string) (ledger.PerformanceInception, error) {

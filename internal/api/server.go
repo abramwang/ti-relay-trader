@@ -5639,6 +5639,8 @@ func (s *Server) requirePerformanceWrite(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) writePerformanceError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, ledger.ErrNAVConflict):
+		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeConflict, "economic NAV or reconciliation changed or protected; review the current version", nil)
 	case errors.Is(err, errPerformanceServiceUnavailable):
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "performance service is unavailable", nil)
 	case errors.Is(err, sql.ErrNoRows):
