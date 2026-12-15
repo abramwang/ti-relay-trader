@@ -40,6 +40,14 @@ go run ./cmd/relayctl account-routes-check -config config/account-routes.example
 - Stream 前缀由环境、券商、网关生成，显式填写必须一致。实盘前缀用 `prod`，仿真用 `test`。解析到路由不代表有交易权限；停用户仍保留身份。绩效必须显式选择，当前仅允许启用的非模拟实盘证券账户。
 - 输出只列账户路由及配置开关，不列连接地址和凭据。`offline_only=true` 不代表运行中账户状态。私有清单不入库，不能用它替换现行 `RELAY_CONFIG_PATH`。收发、凭据、账本和故障隔离通过 U2 验收后，才接入混合账户服务。
 
+尚无分组清单时，可先离线比对两份旧证券配置，不必复制凭据。必须同时指定两个文件，不能混用 `-config`：
+
+```bash
+go run ./cmd/relayctl account-routes-check -production-config /path/to/live.yaml -test-config /path/to/paper.yaml
+```
+
+要求文件明确声明 `production/prod` 与 `test/test`。复用分组清单校验，包含停用账户重号、物理前缀、Redis 端点与数据库隔离。仅输出分组数量和旧开关，不打印账户、地址或凭据，不生成可启动清单。`legacy_embedded_sync` 和 `legacy_receipt_manifest` 不证明已有进程或收件位点；`legacy_trading_enabled` 仅统计原配置，不能继承为交易授权。成功时仍为 `cutover_authorized=false`。实际来源、资金账号映射与收件交接另行核对。
+
 ### 按账户组收件
 
 U2a 复用 `relay-worker`。旧服务仍使用 `-config` 或 `RELAY_CONFIG_PATH`。新入口显式指定 `-account-routes FILE -profile NAME -health-addr 127.0.0.1:PORT`，不得同时指定 `-config`。每个证券组独立进程、回环端口、Redis 和数据库连接池；不读取旧服务默认账户，不创建命令发布器，不自动刷新查询。停用账户仍可收迟到回报。期货组不能交给证券 worker。

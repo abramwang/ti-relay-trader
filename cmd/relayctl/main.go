@@ -723,7 +723,7 @@ func loadConfig(path string) (*config.Config, error) {
 
 func usage() {
 	_, _ = fmt.Fprintln(os.Stderr, `relayctl commands:
-  account-routes-check  Validate account routing offline (-config FILE; no connections or changes)
+  account-routes-check  Validate routing offline (-config FILE or -production-config FILE -test-config FILE; no connections or changes)
   performance-scope-check  Compare API account scope to the catalog ledger read-only (-config FILE -account ID -expect-scope SHA256)
   account-handoff-check Compare existing securities receipts read-only (-config FILE -profile NAME -legacy-config FILE [-verify-history])
   account-lifecycle-record  Record evidence-backed operating dates (dry-run default; no permission or NAV change)

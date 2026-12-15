@@ -136,14 +136,44 @@ func runAccountHandoffCheck(args []string, out io.Writer) error {
 
 func runAccountRoutesCheck(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("account-routes-check", flag.ContinueOnError)
-	path := flags.String("config", "", "account routing YAML (required)")
-	if err := flags.Parse(args); err != nil {
-		return err
+	flags.SetOutput(io.Discard)
+	usage := errors.New("usage: relayctl account-routes-check -config FILE | -production-config FILE -test-config FILE")
+	paths := make(map[string]string)
+	for _, name := range []string{"config", "production-config", "test-config"} {
+		flags.Func(name, "", func(path string) error {
+			if strings.TrimSpace(path) == "" || paths[name] != "" {
+				return usage
+			}
+			paths[name] = path
+			return nil
+		})
 	}
-	if *path == "" || flags.NArg() != 0 {
-		return errors.New("usage: relayctl account-routes-check -config FILE")
+	if flags.Parse(args) != nil || flags.NArg() != 0 {
+		return usage
 	}
-	routes, err := loadRouteCatalog(*path)
+	if len(paths) == 2 && paths["production-config"] != "" && paths["test-config"] != "" {
+		live, err := os.Open(paths["production-config"])
+		if err != nil {
+			return errors.New("cannot open production configuration")
+		}
+		defer live.Close()
+		paper, err := os.Open(paths["test-config"])
+		if err != nil {
+			return errors.New("cannot open test configuration")
+		}
+		defer paper.Close()
+		summary, err := config.CheckLegacySecuritiesPair(live, paper)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(map[string]any{
+			"offline_only": true, "cutover_authorized": false, "legacy_securities": summary,
+		})
+	}
+	if len(paths) != 1 || paths["config"] == "" {
+		return usage
+	}
+	routes, err := loadRouteCatalog(paths["config"])
 	if err != nil {
 		return err
 	}

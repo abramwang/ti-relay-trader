@@ -68,11 +68,13 @@ func (env Environment) ProtocolEnv() (string, error) {
 var routeToken = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$`)
 var profileAdminEnv = regexp.MustCompile(`^RELAY_[A-Z0-9_]+_CREDENTIAL_ADMIN_TOKEN$`)
 
+type routeDocument struct {
+	Profiles map[string]RouteProfile `yaml:"redis_profiles"`
+	Accounts []AccountBinding        `yaml:"accounts"`
+}
+
 func DecodeAccountRoutes(r io.Reader) (*AccountRoutes, error) {
-	var doc struct {
-		Profiles map[string]RouteProfile `yaml:"redis_profiles"`
-		Accounts []AccountBinding        `yaml:"accounts"`
-	}
+	var doc routeDocument
 	decoder := yaml.NewDecoder(r)
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&doc); err != nil {
@@ -82,6 +84,10 @@ func DecodeAccountRoutes(r io.Reader) (*AccountRoutes, error) {
 	if decoder.Decode(new(any)) != io.EOF || len(doc.Profiles) == 0 || len(doc.Accounts) == 0 {
 		return nil, errors.New("one routing document with redis_profiles and accounts is required")
 	}
+	return doc.validate()
+}
+
+func (doc routeDocument) validate() (*AccountRoutes, error) {
 	if err := validateRouteProfiles(doc.Profiles); err != nil {
 		return nil, err
 	}
@@ -143,6 +149,65 @@ func DecodeAccountRoutes(r io.Reader) (*AccountRoutes, error) {
 		out.accounts[a.AccountID] = a
 	}
 	return out, nil
+}
+
+type LegacySecuritiesSummary struct {
+	Configured            int  `json:"configured"`
+	Enabled               int  `json:"enabled"`
+	LegacyTradingEnabled  int  `json:"legacy_trading_enabled"`
+	Gateways              int  `json:"gateways"`
+	LegacyEmbeddedSync    bool `json:"legacy_embedded_sync"`
+	LegacyReceiptManifest bool `json:"legacy_receipt_manifest"`
+}
+
+// CheckLegacySecuritiesPair compares the existing portal and paper ledgers
+// before any source ID, worker address or native mapping is assigned. Never
+// return a runnable catalog or copy credentials into the report.
+func CheckLegacySecuritiesPair(live, paper io.Reader) (map[Environment]LegacySecuritiesSummary, error) {
+	doc := routeDocument{Profiles: make(map[string]RouteProfile)}
+	result := make(map[Environment]LegacySecuritiesSummary)
+	for _, input := range []struct {
+		env    Environment
+		reader io.Reader
+	}{{EnvironmentProduction, live}, {EnvironmentTest, paper}} {
+		var cfg Config
+		decoder := yaml.NewDecoder(input.reader)
+		decoder.KnownFields(true)
+		protocol, _ := input.env.ProtocolEnv()
+		if decoder.Decode(&cfg) != nil || decoder.Decode(new(any)) != io.EOF ||
+			cfg.Service.Environment != input.env || cfg.Redis.Env != protocol || len(cfg.Accounts) == 0 {
+			return nil, fmt.Errorf("one explicit %s service, matching Redis env and securities accounts required", input.env)
+		}
+		cfg.ApplyDefaults()
+		if cfg.Validate() != nil {
+			return nil, fmt.Errorf("invalid %s service configuration", input.env)
+		}
+		name := string(input.env)
+		doc.Profiles[name] = RouteProfile{
+			Environment: input.env, AssetClass: AssetSecurities, URL: cfg.Redis.URL, Database: cfg.Database,
+		}
+		gateways := make(map[string]bool)
+		summary := LegacySecuritiesSummary{Configured: len(cfg.Accounts), LegacyEmbeddedSync: cfg.EmbeddedLedgerSyncEnabled(),
+			LegacyReceiptManifest: cfg.Worker.LedgerReceiptManifest != ""}
+		for _, a := range cfg.Accounts {
+			gateways[a.StreamPrefix] = true
+			if a.Enabled {
+				summary.Enabled++
+			}
+			if a.TradingEnabled {
+				summary.LegacyTradingEnabled++
+			}
+			doc.Accounts = append(doc.Accounts, AccountBinding{
+				AccountRouteConfig: a, Environment: input.env, AssetClass: AssetSecurities, RedisProfile: name,
+			})
+		}
+		summary.Gateways = len(gateways)
+		result[input.env] = summary
+	}
+	if _, err := doc.validate(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func validateRouteProfiles(profiles map[string]RouteProfile) error {

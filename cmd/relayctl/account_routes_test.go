@@ -58,6 +58,86 @@ func TestAccountRoutesCheckNoFallbackOrPartialOutput(t *testing.T) {
 	}
 }
 
+func TestAccountRoutesCheckLegacyPair(t *testing.T) {
+	const live = `service: {environment: production}
+redis: {env: prod, url: "redis://user:redacted@live.invalid:8000/0"}
+database: {dsn: "postgres://user:redacted@db.invalid/live", expected_name: live}
+worker: {embedded_ledger_sync: false}
+accounts:
+  - {account_id: live-01, broker_id: huaxin, gateway_id: g, stream_prefix: "relay:prod:v1:huaxin:g", enabled: true, trading_enabled: true}
+  - {account_id: live-02, broker_id: huaxin, gateway_id: g, stream_prefix: "relay:prod:v1:huaxin:g", enabled: false}
+`
+	const paper = `service: {environment: test}
+redis: {env: test, url: "redis://paper.invalid:8000/1"}
+database: {dsn: "postgres://db.invalid/ledger_test", expected_name: ledger_test}
+accounts:
+  - {account_id: paper-01, broker_id: huaxin, gateway_id: g, stream_prefix: "relay:test:v1:huaxin:g", enabled: true, simulated: false}
+`
+	dir := t.TempDir()
+	write := func(name, data string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	p, q := write("production.yaml", live), write("test.yaml", paper)
+	args := []string{"-production-config", p, "-test-config", q}
+	var out bytes.Buffer
+	if err := runAccountRoutesCheck(args, &out); err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Offline    bool                      `json:"offline_only"`
+		Authorized *bool                     `json:"cutover_authorized"`
+		Scopes     map[string]map[string]any `json:"legacy_securities"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if !report.Offline || report.Authorized == nil || *report.Authorized ||
+		report.Scopes["production"]["configured"] != float64(2) || report.Scopes["production"]["gateways"] != float64(1) ||
+		report.Scopes["production"]["legacy_trading_enabled"] != float64(1) ||
+		report.Scopes["test"]["configured"] != float64(1) || report.Scopes["test"]["legacy_trading_enabled"] != float64(0) {
+		t.Fatal("incorrect legacy summary")
+	}
+	checkPrivate := func(s string) {
+		t.Helper()
+		for _, private := range []string{"redacted", ".invalid", "live-01", "paper-01", "ledger_test", "relay:test:", dir} {
+			if strings.Contains(s, private) {
+				t.Fatal("private inputs leaked")
+			}
+		}
+	}
+	checkPrivate(out.String())
+	no := func(flags ...string) {
+		t.Helper()
+		out.Reset()
+		err := runAccountRoutesCheck(flags, &out)
+		if err == nil || out.Len() != 0 {
+			t.Fatal("accepted ambiguous flags or invalid legacy pair")
+		}
+		checkPrivate(err.Error())
+	}
+	no("-production-config", p)
+	no("-test-config", q)
+	no("-production-config", q, "-test-config", p)
+	no(append(args, "-config", q)...)
+	no(append(args, "-test-config", q)...)
+	for _, invalid := range []string{
+		strings.ReplaceAll(paper, "paper-01", "live-02"),
+		strings.ReplaceAll(paper, "paper.invalid", "LIVE.INVALID."),
+		strings.ReplaceAll(paper, "ledger_test", "live"),
+		strings.ReplaceAll(paper, "env: test", "env: prod"),
+		strings.ReplaceAll(paper, "service: {environment: test}", ""),
+		paper + "---\nredacted: private\n",
+	} {
+		write("test.yaml", invalid)
+		no(args...)
+	}
+}
+
 func TestAccountHandoffCheckRequiresExplicitSecuritiesInputs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "invalid.yaml")
 	if err := os.WriteFile(path, []byte("service: [redacted"), 0600); err != nil {
