@@ -1078,6 +1078,7 @@ def refresh_timeout_error(report: Mapping[str, Any], timeout_seconds: float) -> 
 
 def refreshed_query_terminal_status(client: Any, account_report: Mapping[str, Any]) -> dict[str, Any]:
     commands: dict[str, dict[str, Any]] = {}
+    account_id = account_report.get("account_id")
     refreshes = account_report.get("refresh")
     if not isinstance(refreshes, list) or not refreshes:
         return {"ok": False, "terminal_failure": True, "commands": commands}
@@ -1101,6 +1102,10 @@ def refreshed_query_terminal_status(client: Any, account_report: Mapping[str, An
             continue
         message_id = str(result.get("message_id") or "").strip()
         expected_action = str(result.get("action") or "").strip()
+        if (not isinstance(account_id, str) or not account_id or account_id.strip() != account_id
+                or result.get("account_id", account_id) != account_id):
+            commands[step or "unknown"] = {"state": "invalid", "error": "refresh receipt account mismatch"}
+            continue
         if not message_id:
             commands[step or "unknown"] = {
                 "state": "invalid",
@@ -1109,16 +1114,16 @@ def refreshed_query_terminal_status(client: Any, account_report: Mapping[str, An
             }
             continue
         try:
-            value = client.get_command_status(message_id)
+            value = client.get_command_status(message_id, account_id=account_id)
             status = result_to_jsonable(value)
             if not isinstance(status, Mapping):
                 raise RuntimeError("query status response is invalid")
             command = compact_query_status_for_report(status)
-        except Exception as exc:  # noqa: BLE001 - transient status lookup remains pending until timeout.
+        except Exception as exc:  # noqa: BLE001 - only transient failures should keep polling.
             commands[step] = {
                 "origin_message_id": message_id,
                 "action": expected_action,
-                "state": "pending",
+                "state": "invalid" if getattr(exc, "code", None) == "ACCOUNT_SCOPE_MISMATCH" else "pending",
                 "error": str(exc),
             }
             continue

@@ -252,7 +252,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                         "contradictory": False,
                         "reply_count": 1,
                         "terminal_count": 1,
-                        "replies": [{"status": "completed", "result_type": "asset_page", "is_last": True}],
+                        "replies": [{"account_id": "acct-1", "status": "completed", "result_type": "asset_page", "is_last": True}],
                     },
                 }
             )
@@ -266,7 +266,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                         "account_id": "acct-1",
                         "action": "order.batch.submit",
                         "state": "pending",
-                        "replies": [{"status": "partial", "is_last": False}],
+                        "replies": [{"account_id": "acct-1", "status": "partial", "is_last": False}],
                     },
                 }
             )
@@ -283,6 +283,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                         "terminal": True,
                         "replies": [
                             {
+                                "account_id": "acct-1",
                                 "status": "failed",
                                 "code": "COMMAND_OUTCOME_UNKNOWN",
                                 "message": "OC restarted",
@@ -303,7 +304,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                         "state": "accepted",
                         "terminal": True,
                         "success": True,
-                        "replies": [{"status": "accepted", "result_type": "order_action_receipt"}],
+                        "replies": [{"account_id": "acct-1", "status": "accepted", "result_type": "order_action_receipt"}],
                     },
                 }
             )
@@ -1294,10 +1295,48 @@ class RelayClientTest(unittest.TestCase):
 
     def test_command_status_returns_terminal_model(self):
         status = self.client.get_command_status("msg-asset-1")
+        self.assertEqual(RelayHandler.requests[-1][2], {"account_id": ["acct-1"]})
         self.assertEqual(status.state, "completed")
         self.assertTrue(status.success)
         self.assertEqual(status.expected_result_type, "asset_page")
         self.assertEqual(status.replies[0].result_type, "asset_page")
+
+    def test_command_status_explicit_account_and_legacy_default(self):
+        self.client.account_id = ""
+        self.client.get_command_status("msg-asset-1")
+        self.assertEqual(RelayHandler.requests[-1][2], {})
+        self.client.account_id = "acct-2"
+        self.client.get_command_status("msg-asset-1", account_id="acct-1")
+        self.assertEqual(RelayHandler.requests[-1][2], {"account_id": ["acct-1"]})
+        for invalid in ("", " acct-1", "acct-1 "):
+            with self.assertRaises(ValueError):
+                self.client.get_command_status("msg-asset-1", account_id=invalid)
+        with self.assertRaises(RelayError) as error:
+            self.client.get_command_status("msg-asset-1")
+        self.assertEqual(error.exception.code, "ACCOUNT_SCOPE_MISMATCH")
+        self.assertEqual(len(RelayHandler.requests), 3)
+        self.assertEqual(RelayHandler.requests[-1][2], {"account_id": ["acct-2"]})
+
+    def test_command_status_empty_pending_but_never_cross_account_or_command(self):
+        pending = dict(origin_message_id="msg", state="pending", terminal=False, success=False,
+                       reply_count=0, terminal_count=0, replies=[])
+        with patch.object(self.client, "_request", return_value=pending):
+            status = self.client.get_command_status("msg")
+        self.assertEqual((status.state, status.account_id, status.success), ("pending", "", False))
+        owned = dict(pending, account_id="acct-1")
+        for data in (
+            dict(pending, terminal=True), dict(pending, contradictory=True), dict(pending, state="completed", success=True),
+            dict(pending, replies=[{"account_id": "acct-1"}]), dict(pending, reply_count=1),
+            dict(owned, origin_message_id="other"), dict(owned, replies=[None]),
+            dict(owned, replies=[{"account_id": "acct-1"}, {"account_id": "acct-2"}]),
+            dict(owned, replies=[{}]), dict(owned, cancel_attempts={"account_id": "acct-1"}),
+            dict(owned, cancel_attempts=[{"account_id": "acct-2"}]),
+        ):
+            with self.subTest(data=data), patch.object(self.client, "_request", return_value=data) as request:
+                with self.assertRaises(RelayError) as error:
+                    self.client.get_command_status("msg")
+                self.assertEqual(error.exception.code, "ACCOUNT_SCOPE_MISMATCH")
+                request.assert_called_once()
 
     def test_history_queries_use_history_endpoints(self):
         open_position = self.client.get_positions(history=True, trade_date="20260612", snapshot_type="open")[0]
@@ -1877,11 +1916,25 @@ class RelayClientTest(unittest.TestCase):
         self.assertEqual(outcomes.children[1].code, "ORDER_SUBMIT_REJECTED")
 
     def test_batch_outcome_unknown_is_explicit(self):
-        outcomes = self.client.get_batch_order_outcomes("msg-batch-unknown")
+        self.client.account_id = "acct-2"
+        outcomes = self.client.get_batch_order_outcomes("msg-batch-unknown", account_id="acct-1")
+        self.assertEqual(RelayHandler.requests[-1][2], {"account_id": ["acct-1"]})
         self.assertTrue(outcomes.complete)
         self.assertEqual(len(outcomes.children), 1)
         self.assertEqual(outcomes.children[0].outcome, "outcome_unknown")
         self.assertEqual(outcomes.children[0].code, "COMMAND_OUTCOME_UNKNOWN")
+
+    def test_batch_outcomes_reject_crossed_receipts_and_history(self):
+        receipt = BatchCommandReceipt(account_id="acct-2", replayed=True)
+        with self.assertRaises(RelayError):
+            self.client.get_batch_order_outcomes(receipt, account_id="acct-1")
+        for order in (Order(account_id="acct-2", origin_message_id="msg"),
+                      Order(account_id="acct-1", origin_message_id="other")):
+            with patch.object(self.client, "iter_orders", return_value=[order]):
+                with self.assertRaises(RelayError) as error:
+                    self.client.get_batch_order_outcomes("msg")
+                self.assertEqual(error.exception.code, "ACCOUNT_SCOPE_MISMATCH")
+        self.assertEqual(RelayHandler.requests, [])
 
     def test_replayed_batch_has_per_child_replay_acceptance(self):
         receipt = self.client.submit_orders(

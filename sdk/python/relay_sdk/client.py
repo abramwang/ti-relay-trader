@@ -619,13 +619,43 @@ class RelayClient:
 
         return self._refresh("fees", account_id)
 
-    def get_command_status(self, origin_message_id: str) -> CommandStatus:
-        """Return archived OC reply state for a published query or trade command."""
+    def get_command_status(self, origin_message_id: str, *, account_id: str | None = None) -> CommandStatus:
+        """Read one command's archived replies. Profile servers require an account.
+
+        Use the explicit account or the client's default. Only clients with
+        neither retain the legacy unscoped lookup; never retry without scope.
+        """
 
         message_id = str(origin_message_id).strip()
         if not message_id:
             raise ValueError("origin_message_id is required")
-        data = self._request("GET", f"/v1/command-status/{parse.quote(message_id, safe='')}")
+        scope = self.account_id if account_id is None else account_id
+        if not isinstance(scope, str) or scope.strip() != scope or (account_id is not None and not scope):
+            raise ValueError("invalid account_id")
+        data = self._request(
+            "GET", f"/v1/command-status/{parse.quote(message_id, safe='')}",
+            query={"account_id": scope} if scope else None,
+        )
+        mismatch = RelayError("unverified command status scope", code="ACCOUNT_SCOPE_MISMATCH")
+        if data.get("origin_message_id") != message_id:
+            raise mismatch
+        if scope:
+            for field in ("replies", "cancel_attempts"):
+                rows = data.get(field, [])
+                if not isinstance(rows, list) or any(
+                    not isinstance(row, Mapping) or row.get("account_id") != scope for row in rows
+                ):
+                    raise mismatch
+            # The ledger has no owner to echo before the first observation.
+            empty_pending = (
+                "account_id" not in data and data.get("state") == "pending"
+                and data.get("terminal") is False and data.get("success") is False
+                and data.get("contradictory", False) is False
+                and data.get("reply_count") == 0 and data.get("terminal_count") == 0
+                and data.get("replies") == [] and not data.get("cancel_attempts")
+            )
+            if data.get("account_id") != scope and not empty_pending:
+                raise mismatch
         return CommandStatus.from_dict(data)
 
     def list_orders(
@@ -2463,7 +2493,11 @@ class RelayClient:
 
         receipt = batch if isinstance(batch, BatchCommandReceipt) else None
         message_id = receipt.message_id if receipt else str(batch).strip()
+        if account_id is not None and (not isinstance(account_id, str) or not account_id or account_id.strip() != account_id):
+            raise ValueError("invalid account_id")
         account_id = self._resolve_account(account_id or (receipt.account_id if receipt else None))
+        if receipt and (receipt.account_id != account_id or any(o.account_id != account_id for o in receipt.orders)):
+            raise RelayError("unverified batch receipt scope", code="ACCOUNT_SCOPE_MISMATCH")
 
         if receipt is not None and receipt.replayed and not message_id:
             children = tuple(
@@ -2487,7 +2521,9 @@ class RelayClient:
                 max_pages=max_pages,
             )
         )
-        command_status = self.get_command_status(message_id)
+        if any(order.account_id != account_id or order.origin_message_id != message_id for order in orders):
+            raise RelayError("unverified batch order scope", code="ACCOUNT_SCOPE_MISMATCH")
+        command_status = self.get_command_status(message_id, account_id=account_id)
         children = tuple(
             sorted(
                 (

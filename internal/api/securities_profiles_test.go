@@ -255,19 +255,31 @@ func TestSecuritiesAccountSDKCompatibility(t *testing.T) {
 		t.Skip("python3 required for SDK compatibility test")
 	}
 	live, paper, _ := discoveryProfiles(t)
+	live.Dependencies.Settlements = &fakeSettlementStore{commandStatus: ledger.CommandStatus{
+		OriginMessageID: "waiting", State: "pending", Replies: []ledger.CommandReplyStatus{},
+	}}
+	paper.Dependencies.Settlements = &fakeSettlementStore{commandStatus: ledger.CommandStatus{
+		OriginMessageID: "observed", AccountID: "paper-001", State: "completed", Success: true, Terminal: true,
+		Action: "account.asset.query", ReplyCount: 1, TerminalCount: 1,
+		Replies: []ledger.CommandReplyStatus{{AccountID: "paper-001", Status: "completed", IsLast: true, ResultType: "asset_page"}},
+	}}
 	h, err := NewSecuritiesHandler([]SecuritiesProfile{paper, live}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 	responses := make(map[string]json.RawMessage)
-	for _, suffix := range []string{"", "?environment=production", "?environment=test&asset_class=securities", "?environment=all"} {
-		req := httptest.NewRequest("GET", "/v1/accounts"+suffix, nil)
+	for _, path := range []string{
+		"/v1/accounts", "/v1/accounts?environment=production", "/v1/accounts?asset_class=securities&environment=test",
+		"/v1/accounts?environment=all", "/v1/command-status/waiting?account_id=live-001",
+		"/v1/command-status/observed?account_id=paper-001",
+	} {
+		req := httptest.NewRequest("GET", path, nil)
 		out := httptest.NewRecorder()
 		h.ServeHTTP(out, req)
 		if out.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d", req.URL, out.Code)
 		}
-		responses[req.URL.Query().Encode()] = out.Body.Bytes()
+		responses[path] = out.Body.Bytes()
 	}
 	input, err := json.Marshal(responses)
 	if err != nil {

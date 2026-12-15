@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Pass an explicit or client-default account to `get_command_status` and
+  batch reconciliation. Reject mismatched commands, replies and cancellation
+  attempts without falling back to an unscoped lookup. An empty ledger pending
+  result remains pending, not proof of execution or account ownership.
+
 - Add `plan_securities_performance` to verify a grouped securities day's snapshot
   cohort, performance subset, ledger fingerprints and existing versions without publishing.
 

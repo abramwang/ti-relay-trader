@@ -298,6 +298,8 @@ client.refresh_fills()
 
 刷新类方法只负责发布查询命令，返回 `CommandReceipt`。真正的账本更新发生在 OC 将 `reply` 写回 Redis 后，由 relay 同步层合并入库。可将回执的 `message_id` 传给 `get_command_status()`，确认命令只有一个 `completed` final reply；`failed`、缺 final 或矛盾终态均不能视为成功。`refresh_fees()` 发布 `fee.list.query`，`list_order_fees()` 读取订单级费用；OC 当前只支持柜台当前交易日。盘前和盘后任务会同时检查资产/持仓账本时间戳与查询终态，任一条件不满足都会阻断对应账户快照。
 
+开发版分组查询使用显式 `account_id` 或客户端默认账户，拒绝错命令、跨户回复和跨户撤单记录，不降级重查。尚无回包的空 `pending` 不证明执行或归属。日任务与开发版 SDK 必须配套更新，不能只替换任务文件。
+
 ### 任务报告和结算快照落库
 
 ```python
@@ -376,7 +378,7 @@ client = RelayClient(
 | `refresh_positions(account_id=None)` | `POST /v1/accounts/{account_id}/positions/refresh` | 触发持仓前置查询 |
 | `refresh_orders(account_id=None)` | `POST /v1/accounts/{account_id}/orders/refresh` | 触发订单前置查询 |
 | `refresh_fills(account_id=None)` | `POST /v1/accounts/{account_id}/fills/refresh` | 触发成交前置查询 |
-| `get_command_status(origin_message_id)` | `GET /v1/command-status/{origin_message_id}` | 查询任意查询或交易命令的归档回报状态 |
+| `get_command_status(origin_message_id, *, account_id=None)` | `GET /v1/command-status/{origin_message_id}` | 开发版按账户核对归档状态，公开 0.1.43 不支持该关键字 |
 | `get_schema()` | `GET /v1/schema` | 返回 `SchemaCatalog` 版本、能力、路由和 Redis action |
 | `require_capabilities(...)` | `GET /v1/schema` | 对 schema 版本和必需能力做失败关闭校验 |
 | `get_account_readiness(account_id=None, force=False)` | `GET /v1/accounts/{account_id}/readiness` | 返回类型化 OC 心跳、柜台会话和订单准入状态 |

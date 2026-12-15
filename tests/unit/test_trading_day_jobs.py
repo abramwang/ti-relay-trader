@@ -24,11 +24,12 @@ from relay.jobs.common import (  # noqa: E402
     run_post_close_settlement,
     run_pre_open_init,
     refreshed_query_terminal_status,
+    retryable_query_failure_steps,
     select_accounts,
     settlement_snapshot_client,
     summarize_snapshot,
 )
-from relay_sdk import RelayClient  # noqa: E402
+from relay_sdk import RelayClient, RelayError  # noqa: E402
 
 
 class FakeReceipt:
@@ -137,7 +138,9 @@ class FakeClient:
     def refresh_positions(self, account_id: str):
         return self._refresh(account_id, "account.positions.query")
 
-    def get_command_status(self, origin_message_id: str):
+    def get_command_status(self, origin_message_id: str, *, account_id: str):
+        if not origin_message_id.startswith(f"msg-{account_id}-"):
+            raise AssertionError("command lookup lost its account")
         status = self.query_statuses.get(origin_message_id)
         if status is not None:
             return dict(status)
@@ -996,6 +999,27 @@ class TradingDayJobTest(unittest.TestCase):
         self.assertEqual(client.settlement_calls[0]["snapshot_type"], "close")
         self.assertEqual(client.settlement_calls[0]["input_snapshot_type"], "broker_close")
 
+    def test_terminal_lookup_requires_matching_account_and_does_not_retry_scope_failure(self) -> None:
+        client = Mock()
+        result = {"account_id": "other", "message_id": "msg", "action": "account.asset.query"}
+        report = {"account_id": "acct-1", "refresh": [{"step": "asset", "result": result}]}
+        for invalid in (report, {"refresh": report["refresh"]}):
+            status = refreshed_query_terminal_status(client, invalid)
+            self.assertTrue(status["terminal_failure"])
+            self.assertEqual(retryable_query_failure_steps(status), [])
+        client.get_command_status.assert_not_called()
+
+        result["account_id"] = "acct-1"
+        client.get_command_status.side_effect = RelayError("unverified", code="ACCOUNT_SCOPE_MISMATCH")
+        status = refreshed_query_terminal_status(client, report)
+        client.get_command_status.assert_called_once_with("msg", account_id="acct-1")
+        self.assertTrue(status["terminal_failure"])
+        self.assertEqual(retryable_query_failure_steps(status), [])
+        client.get_command_status.side_effect = TimeoutError()
+        status = refreshed_query_terminal_status(client, report)
+        self.assertFalse(status["terminal_failure"])
+        self.assertEqual(status["commands"]["asset"]["state"], "pending")
+
     def test_query_terminal_without_archived_reply_remains_pending(self) -> None:
         client = FakeClient()
         message_id = "msg-acct-1-account.asset.query"
@@ -1009,6 +1033,7 @@ class TradingDayJobTest(unittest.TestCase):
             "replies": [],
         }
         report = {
+            "account_id": "acct-1",
             "refresh": [{
                 "step": "asset",
                 "ok": True,
@@ -1059,6 +1084,7 @@ class TradingDayJobTest(unittest.TestCase):
             "replies": replies,
         }
         report = {
+            "account_id": "acct-1",
             "refresh": [{
                 "step": "orders",
                 "ok": True,

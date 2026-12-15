@@ -38,8 +38,9 @@ class Directory:
 
     def open(self, request, *, timeout):
         url = urlsplit(request.full_url)
-        assert request.get_method() == "GET" and url.path == "/v1/accounts"
-        key = urlencode(sorted(parse_qsl(url.query, keep_blank_values=True)))
+        assert request.get_method() == "GET"
+        query = urlencode(sorted(parse_qsl(url.query, keep_blank_values=True)))
+        key = url.path + ("?" + query if query else "")
         self.requests.append(key)
         return io.BytesIO(json.dumps(self.bodies[key]).encode())
 
@@ -52,7 +53,8 @@ def check(version, bodies):
     transport = Directory(bodies)
     client = RelayClient("http://relay.invalid", opener=transport)
     live, = client.list_accounts()
-    assert transport.requests == [""]
+    directory = "/v1/accounts"
+    assert transport.requests == [directory]
     assert (live.account_id, live.broker_id, live.gateway_id) == ("live-001", "huaxin", "live-001")
     assert live.enabled and not live.simulated and not live.trading_enabled
     assert live.raw["alias"] == "alias-live-001"
@@ -60,7 +62,7 @@ def check(version, bodies):
     # Pre-profile servers have no scope echo and may ignore unknown query parameters.
     legacy_fields = ("account_id", "broker_id", "gateway_id", "enabled", "simulated", "trading_enabled", "alias")
     legacy = {"ok": True, "data": {"accounts": [{k: live.raw[k] for k in legacy_fields}]}}
-    transport.bodies = {"": legacy}
+    transport.bodies = {directory: legacy}
     old, = client.list_accounts()
     assert old.account_id == live.account_id and old.raw["alias"] == live.raw["alias"]
     if version != "source":
@@ -72,10 +74,17 @@ def check(version, bodies):
     assert (paper.account_id, paper.environment, paper.asset_class) == ("paper-001", "test", "securities")
     assert client.list_accounts(environment="all") == [live, paper]
 
-    key = "asset_class=securities&environment=test"
-    for wrong in (legacy, bodies[""], bodies["environment=all"]):
+    client.account_id = live.account_id
+    pending = client.get_command_status("waiting")
+    assert pending.state == "pending" and not pending.terminal and not pending.account_id
+    observed = client.get_command_status("observed", account_id=paper.account_id)
+    assert observed.success and observed.terminal and observed.account_id == paper.account_id
+    assert observed.replies[0].account_id == paper.account_id
+
+    key = directory + "?asset_class=securities&environment=test"
+    for wrong in (legacy, bodies[directory], bodies[directory + "?environment=all"]):
         transport.requests.clear()
-        transport.bodies = {key: wrong, "": bodies[""]}
+        transport.bodies = {key: wrong, directory: bodies[directory]}
         try:
             client.list_accounts(environment="test", asset_class="securities")
         except RelayError as error:

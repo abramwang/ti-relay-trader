@@ -413,6 +413,13 @@ print(status.state, status.success, status.expected_result_type)
 `/v1/command-status/{message_id}` is the single status route for query and
 trade commands. The older `/v1/query-status` name is not retained.
 
+In the development SDK, use `client.get_command_status(message_id, account_id=account_id)`
+for multi-account jobs. The client default is used when the keyword is omitted.
+Profile servers require one account. A response for another command or account
+raises `ACCOUNT_SCOPE_MISMATCH`; do not retry unscoped or resubmit. Before the
+first reply, an empty pending result may have no owner. This does not establish
+that a command was or was not executed. Version 0.1.43 lacks this keyword.
+
 ## Batch Child Outcomes
 
 `submit_orders()` returns a `BatchCommandReceipt`. Every `children` item keeps
