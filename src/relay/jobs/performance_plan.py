@@ -43,7 +43,7 @@ def preview_accounts(client: RelayClient, selection: dict) -> list[dict]:
             row.update(status="preview_error", reason="snapshot_or_binding_changed")
             continue
         cost, nav = result["cost_ledger"], result["economic_nav"]
-        flags = [source.get("quality_flags", []) for source in (cost, nav)]
+        flags = [part.get("quality_flags", []) for part in (cost, nav)]
         formula = nav.get("formula_version")
         if (not isinstance(formula, str) or not formula or nav["nav"].get("formula_version") != formula
                 or not all(isinstance(items, list) and all(isinstance(f, str) for f in items) for items in flags)):
@@ -60,9 +60,8 @@ def preview_accounts(client: RelayClient, selection: dict) -> list[dict]:
     return rows
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--preview", action="store_true", help="also calculate candidates with historical prices, without writing")
+def selection_parser(description: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     parser.add_argument("--base-url", required=True, help="grouped loopback API, with explicit port")
     parser.add_argument("--trade-date", required=True)
     parser.add_argument("--snapshot-account-id", required=True, action="append", help="repeat for the full capture group")
@@ -71,22 +70,38 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--open-run-id", required=True)
     parser.add_argument("--capture-run-id", required=True)
     parser.add_argument("--close-run-id", required=True)
-    args = parser.parse_args(argv)
-    url = re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})/?", args.base_url)
-    if not url or int(url[1]) > 65535:
-        parser.error("use an explicit loopback HTTP port")
+    return parser
+
+
+def account_digests(parser: argparse.ArgumentParser, pairs: list[str]) -> dict[str, str]:
     scopes = {}
-    for arg in args.scope:
+    for arg in pairs:
         account, _, digest = arg.partition("=")
         if account in scopes or not account or not re.fullmatch("[0-9a-f]{64}", digest):
             parser.error("expected distinct ACCOUNT=SHA256 pairs")
         scopes[account] = digest
+    return scopes
+
+
+def selection_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple[RelayClient, dict]:
+    url = re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})/?", args.base_url)
+    if not url or int(url[1]) > 65535:
+        parser.error("use an explicit loopback HTTP port")
+    scopes = account_digests(parser, args.scope)
     client = RelayClient(args.base_url, timeout=65, opener=request.build_opener(request.ProxyHandler({}), _LocalOnly()))
+    return client, dict(
+        snapshot_account_ids=args.snapshot_account_id, expected_scopes=scopes, trade_date=args.trade_date,
+        open_run_id=args.open_run_id, capture_run_id=args.capture_run_id, close_run_id=args.close_run_id,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = selection_parser(__doc__)
+    parser.add_argument("--preview", action="store_true", help="also calculate candidates with historical prices, without writing")
+    args = parser.parse_args(argv)
+    client, options = selection_options(parser, args)
     try:
-        result = client.plan_securities_performance(
-            snapshot_account_ids=args.snapshot_account_id, expected_scopes=scopes, trade_date=args.trade_date,
-            open_run_id=args.open_run_id, capture_run_id=args.capture_run_id, close_run_id=args.close_run_id,
-        )
+        result = client.plan_securities_performance(**options)
     except (ValueError, RelayError, OSError, HTTPException) as exc:
         code = exc.code if isinstance(exc, RelayError) else "PLAN_UNAVAILABLE"
         print(json.dumps({"error": code, "read_only": True}), file=sys.stderr)

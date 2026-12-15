@@ -229,9 +229,16 @@ func verifyProfilePreview(t *testing.T, cfg config.Config, db *sql.DB, scope str
 	checkRows(1)
 	exec("DELETE FROM performance_position_cost_states WHERE account_id='900001' AND trade_date='20261012' AND close_total_cost=11")
 	checkRows(0)
-	for _, outcome := range []string{"created", "reused"} {
+	digest := strings.Split(target, "&expected_preview_sha256=")[1]
+	verifyProfilePublishCLI(t, cfg, db, upstream.URL, scope, digest, "created")
+	beforeExisting := calls.Load()
+	verifyProfilePublishCLI(t, cfg, db, upstream.URL, scope, digest, "existing")
+	if beforeExisting != calls.Load() {
+		t.Fatal("already verified publication was recalculated")
+	}
+	for range 2 {
 		body := write("POST", target, "", "", 200)
-		for _, field := range []string{`"publication":"` + outcome + `"`, `"cost_rows":1`, `"status":"provisional"`, `"version":1`, `"persisted":true`} {
+		for _, field := range []string{`"publication":"reused"`, `"cost_rows":1`, `"status":"provisional"`, `"version":1`, `"persisted":true`} {
 			if !strings.Contains(body, field) {
 				t.Fatal("unexpected publication", body)
 			}
@@ -339,8 +346,12 @@ func performanceCLI(t *testing.T, h http.Handler, module, scope string, code int
 	server := httptest.NewServer(h)
 	defer server.Close()
 	args := []string{"-m", "relay.jobs." + module, "--base-url", server.URL,
-		"--snapshot-account-id", "900004", "--snapshot-account-id", "900001", "--scope", "900001=" + scope,
-		"--trade-date", "20261009", "--open-run-id", "empty", "--capture-run-id", "capture-1", "--close-run-id", "close-1"}
+		"--snapshot-account-id", "900004", "--snapshot-account-id", "900001", "--scope", "900001=" + scope}
+	if module == "performance_publish" {
+		args = append(args, "--trade-date", "20261012", "--open-run-id", "open-valid", "--capture-run-id", "capture-2", "--close-run-id", "close-2")
+	} else {
+		args = append(args, "--trade-date", "20261009", "--open-run-id", "empty", "--capture-run-id", "capture-1", "--close-run-id", "close-1")
+	}
 	cmd := exec.CommandContext(t.Context(), "python3", append(args, extra...)...)
 	cmd.Dir = "../.."
 	cmd.Env = []string{"PYTHONPATH=src:sdk/python", "PYTHONDONTWRITEBYTECODE=1"}
@@ -349,4 +360,26 @@ func performanceCLI(t *testing.T, h http.Handler, module, scope string, code int
 		t.Fatalf("unexpected command outcome: %v %s", err, body)
 	}
 	return body
+}
+
+func verifyProfilePublishCLI(t *testing.T, cfg config.Config, db *sql.DB, upstream, scope, digest, outcome string) {
+	t.Helper()
+	h := snapshotProfileHandler(t, cfg, db, upstream)
+	body := performanceCLI(t, h, "performance_publish", scope, 0,
+		"--approve-preview", "900001="+digest, "--execute", "--record-report")
+	var result struct {
+		Recorded string `json:"report_recording"`
+		Report   struct {
+			OK   bool
+			Rows []struct {
+				Write       string `json:"write_status"`
+				Publication string `json:"publication_status"`
+			} `json:"performance_publications"`
+		}
+	}
+	if json.Unmarshal(body, &result) != nil || !result.Report.OK || result.Recorded != "verified" ||
+		len(result.Report.Rows) != 1 || result.Report.Rows[0].Write != outcome || result.Report.Rows[0].Publication != "published" ||
+		strings.Contains(string(body), "900004") {
+		t.Fatalf("scoped publication %s: %s", outcome, body)
+	}
 }

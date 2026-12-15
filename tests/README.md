@@ -276,6 +276,8 @@ RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated(Handoff|Publication|Bind
 
 [绩效预演](../cmd/relay-docs/profile_preview_test.go)沿用上述临时库、归档页和本地行情替身。覆盖缺起点阻断、完整空仓、同一交易日共用日线、错行情日、错误指纹及组、开盘数量或收盘现金变化。检查成本、净值、对账没有新增记录，不调用业务库或真实行情服务。
 
+同一演练调用 `performance_plan --preview` 与 `performance_publish`，验证逐户阻断、首发、原版只读重验和报告回读。另跑 `PYTHONPATH=sdk/python:src python3 -m unittest tests.unit.test_performance_plan tests.unit.test_performance_publish`，覆盖跨户隔离、摘要变化、写入未知停止、回执与账本版本不一致、报告失败不重发。
+
 [分组绩效](../cmd/relay-docs/profile_performance_test.go)在上述双库演练中向两个临时库写入同逻辑号不同净值，并给同网关另一户写入不同记录。仿真 Redis 停止后核对四种绩效读数及空结果，编译并运行 `relayctl performance-scope-check`。覆盖错误来源、原生资金号变化、错误指纹、位点正常推进、归档摘要不符和缺失位点；不运行复算或调用真实账户。
 
 ## 证券发送前登记
