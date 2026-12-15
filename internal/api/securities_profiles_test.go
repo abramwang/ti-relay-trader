@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -157,7 +159,8 @@ func TestScopedCommandStatusAttribution(t *testing.T) {
 	}
 }
 
-func TestSecuritiesAccountDiscovery(t *testing.T) {
+func discoveryProfiles(t *testing.T) (SecuritiesProfile, SecuritiesProfile, map[string]*fakeAccountAliasStore) {
+	t.Helper()
 	f, err := os.Open("../../config/account-routes.example.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -183,6 +186,11 @@ func TestSecuritiesAccountDiscovery(t *testing.T) {
 			live = p
 		}
 	}
+	return live, paper, aliases
+}
+
+func TestSecuritiesAccountDiscovery(t *testing.T) {
+	live, paper, aliases := discoveryProfiles(t)
 	logger := slog.New(slog.DiscardHandler)
 	handler := func(p ...SecuritiesProfile) http.Handler {
 		h, err := NewSecuritiesHandler(p, logger)
@@ -236,5 +244,42 @@ func TestSecuritiesAccountDiscovery(t *testing.T) {
 		if out.Code != 400 {
 			t.Errorf("accepted %s: %d", filter, out.Code)
 		}
+	}
+}
+
+// Exercise the same HTTP envelopes in independent interpreters so the installed
+// SDK or PYTHONPATH cannot accidentally stand in for a released client.
+func TestSecuritiesAccountSDKCompatibility(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required for SDK compatibility test")
+	}
+	live, paper, _ := discoveryProfiles(t)
+	h, err := NewSecuritiesHandler([]SecuritiesProfile{paper, live}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	responses := make(map[string]json.RawMessage)
+	for _, suffix := range []string{"", "?environment=production", "?environment=test&asset_class=securities", "?environment=all"} {
+		req := httptest.NewRequest("GET", "/v1/accounts"+suffix, nil)
+		out := httptest.NewRecorder()
+		h.ServeHTTP(out, req)
+		if out.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d", req.URL, out.Code)
+		}
+		responses[req.URL.Query().Encode()] = out.Body.Bytes()
+	}
+	input, err := json.Marshal(responses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sdk := range []string{"0.1.43", "source"} {
+		t.Run(sdk, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), python, "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", sdk)
+			cmd.Stdin = bytes.NewReader(input)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("SDK account discovery: %v\n%s", err, output)
+			}
+		})
 	}
 }
