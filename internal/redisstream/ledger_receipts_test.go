@@ -179,9 +179,8 @@ func TestCurrentAccountBaselineReceiptExistingLedgerPipeline(t *testing.T) {
 		t.Fatal(r, err)
 	}
 	var saved, cursor string
-	// Legacy archive normalizes outer whitespace; only the new receipt claims
-	// byte identity. Both are committed with the same ledger checkpoint.
-	if err = db.QueryRowContext(ctx, `SELECT body_text FROM raw_stream_messages WHERE stream_key=$1 AND stream_id='1-0'`, h.Stream()).Scan(&saved); err != nil || saved != strings.TrimSpace(string(body)) {
+	// Both the current archive and the receipt must retain outer whitespace.
+	if err = db.QueryRowContext(ctx, `SELECT body_text FROM raw_stream_messages WHERE stream_key=$1 AND stream_id='1-0'`, h.Stream()).Scan(&saved); err != nil || saved != string(body) {
 		t.Fatal(saved, err)
 	}
 	retained, err := store.Receipt(ctx, h, r.AttemptID)

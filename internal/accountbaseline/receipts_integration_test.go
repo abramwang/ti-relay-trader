@@ -148,7 +148,8 @@ func TestCurrentAccountBaselineReceiptLinkedAssembly(t *testing.T) {
 			t.Fatal(p)
 		}
 		for _, page := range p.Pages {
-			if page.BodySource != "durable_receipt" || page.BodySHA256 == page.ArchiveBodySHA256 || page.Receipt.ArchiveMatch != "legacy_trimmed" || len(page.Receipt.Observations) != 2 || page.Receipt.Observations[0].Outcome != "read_failed" || page.Receipt.Observations[1].Outcome != "applied" {
+			if page.BodySource != "durable_receipt" || page.BodySHA256 != page.ArchiveBodySHA256 || page.Receipt.ArchiveMatch != "exact" ||
+				len(page.Receipt.Observations) != 2 || page.Receipt.Observations[0].Outcome != "read_failed" || page.Receipt.Observations[1].Outcome != "applied" {
 				t.Fatal(page)
 			}
 		}
@@ -169,6 +170,17 @@ func TestCurrentAccountBaselineReceiptLinkedAssembly(t *testing.T) {
 	page, err := f.store.Page(f.ctx, f.scope, m.BaselineID, "positions", "", 500)
 	if err != nil || page.Count != 500 {
 		t.Fatal(page, err)
+	}
+	// Simulate a pre-byte-preservation archive without changing the receipt.
+	if _, err = f.db.ExecContext(f.ctx, `UPDATE raw_stream_messages SET body_text=$2 WHERE origin_message_id=$1 AND stream_role='reply'`,
+		f.ids["asset"], strings.TrimSpace(string(f.inputs[0].Body))); err != nil {
+		t.Fatal(err)
+	}
+	legacy, _ := f.assemble(t, "legacy")
+	asset := reports(t, legacy)["asset"]
+	if !asset.ProjectionValid || len(asset.Pages) != 1 || asset.Pages[0].Receipt.ArchiveMatch != "legacy_trimmed" ||
+		asset.Pages[0].BodySHA256 == asset.Pages[0].ArchiveBodySHA256 || asset.Pages[0].BodySHA256 != digest(f.inputs[0].Body) {
+		t.Fatal("legacy archive lost original receipt identity", asset)
 	}
 	if _, err = f.db.ExecContext(f.ctx, `UPDATE raw_stream_messages SET body_text=replace(body_text,'1000.01','999.01') WHERE origin_message_id=$1 AND stream_role='reply'`, f.ids["asset"]); err != nil {
 		t.Fatal(err)

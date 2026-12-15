@@ -105,7 +105,8 @@ func TestCurrentAccountBaselineCommandOutputReceipts(t *testing.T) {
 	obs := outputObservations(t, c)
 	for _, item := range src.TradeCommands.Outputs {
 		o := obs["command-output:"+item.Archive.ArchiveID]
-		if !o.ReceiptLinked || o.Evidence.BodySource != "durable_receipt" || o.Evidence.Receipt.ArchiveMatch != "legacy_trimmed" || o.Evidence.BodySHA256 == o.Evidence.ArchiveBodySHA256 {
+		if !o.ReceiptLinked || o.Evidence.BodySource != "durable_receipt" || o.Evidence.Receipt.ArchiveMatch != "exact" ||
+			o.Evidence.BodySHA256 != o.Evidence.ArchiveBodySHA256 || o.Evidence.BodySHA256 != digest([]byte(item.Archive.Body)) {
 			t.Fatal(o)
 		}
 		if len(o.CommandRecordIDs) != 1 || o.CommandRecordIDs[0] != "command-registration:"+r.ID {
