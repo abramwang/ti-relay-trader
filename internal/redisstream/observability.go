@@ -218,6 +218,10 @@ func NewRuntimeObservability(cfg config.Config, store ObservabilityStore, calend
 	if err != nil {
 		return nil, fmt.Errorf("parse observability redis url: %w", err)
 	}
+	if cfg.AccountProfile() != "" {
+		options.MaxRetries = -1
+		options.ContextTimeoutEnabled = true
+	}
 	return &RuntimeObservability{
 		cfg:      cfg,
 		store:    store,
@@ -606,6 +610,24 @@ func (service *RuntimeObservability) gatewayStatus(
 	command heartbeatProbeCommand,
 	issue ledger.GatewayIssue,
 ) GatewayRuntimeStatus {
+	var payload heartbeatPayload
+	var producedAt time.Time
+	if !command.tradingPaused && command.latest != nil {
+		messages, err := command.latest.Result()
+		if err == nil && len(messages) > 0 {
+			envelope, decodeErr := DecodeEntry(command.stream, messages[0].ID, messages[0].Values)
+			if decodeErr == nil {
+				_ = json.Unmarshal(envelope.Payload, &payload)
+				producedAt = envelope.ProducedAt
+			}
+		}
+	}
+	return service.evaluateGateway(now, monitoringActive, command, issue, payload, producedAt)
+}
+
+func (service *RuntimeObservability) evaluateGateway(now time.Time, monitoringActive bool, command heartbeatProbeCommand,
+	issue ledger.GatewayIssue, payload heartbeatPayload, producedAt time.Time,
+) GatewayRuntimeStatus {
 	status := GatewayRuntimeStatus{
 		AccountID: command.account.AccountID,
 		Alias:     command.account.Alias,
@@ -619,37 +641,27 @@ func (service *RuntimeObservability) gatewayStatus(
 		status.OrderEntrySource = "relay_account_config"
 		return status
 	}
-	if command.latest != nil {
-		messages, err := command.latest.Result()
-		if err == nil && len(messages) > 0 {
-			envelope, decodeErr := DecodeEntry(command.stream, messages[0].ID, messages[0].Values)
-			if decodeErr == nil {
-				var payload heartbeatPayload
-				_ = json.Unmarshal(envelope.Payload, &payload)
-				status.ComponentID = payload.ComponentID
-				status.ComponentRole = payload.ComponentRole
-				status.CounterSessionID = strings.TrimSpace(payload.CounterSessionID)
-				status.State = payload.State
-				status.StateText = payload.StateText
-				status.RedisReady = payload.RedisReady
-				status.BrokerReady = payload.BrokerReady
-				status.OrderSnapshotReady = payload.OrderSnapshotReady
-				status.AcceptingTradeCommands = payload.AcceptingTradeCommands
-				status.AcceptingCancelCommands = payload.AcceptingCancelCommands
-				status.CredentialStatus = strings.TrimSpace(payload.CredentialStatus)
-				status.CredentialVersion = payload.CredentialVersion
-				status.CredentialKeyID = strings.TrimSpace(payload.CredentialKeyID)
-				status.CredentialSource = strings.TrimSpace(payload.CredentialSource)
-				status.ManagedAccountID = strings.TrimSpace(payload.ManagedAccountID)
-				status.PendingTrades = payload.PendingTradeCount
-				status.PendingQueries = payload.PendingQueryCount
-				if !envelope.ProducedAt.IsZero() {
-					lastHeartbeatAt := envelope.ProducedAt
-					status.LastHeartbeatAt = &lastHeartbeatAt
-					status.HeartbeatAgeSecs = maxInt64(0, int64(now.Sub(lastHeartbeatAt).Seconds()))
-				}
-			}
-		}
+	status.ComponentID = payload.ComponentID
+	status.ComponentRole = payload.ComponentRole
+	status.CounterSessionID = strings.TrimSpace(payload.CounterSessionID)
+	status.State = payload.State
+	status.StateText = payload.StateText
+	status.RedisReady = payload.RedisReady
+	status.BrokerReady = payload.BrokerReady
+	status.OrderSnapshotReady = payload.OrderSnapshotReady
+	status.AcceptingTradeCommands = payload.AcceptingTradeCommands
+	status.AcceptingCancelCommands = payload.AcceptingCancelCommands
+	status.CredentialStatus = strings.TrimSpace(payload.CredentialStatus)
+	status.CredentialVersion = payload.CredentialVersion
+	status.CredentialKeyID = strings.TrimSpace(payload.CredentialKeyID)
+	status.CredentialSource = strings.TrimSpace(payload.CredentialSource)
+	status.ManagedAccountID = strings.TrimSpace(payload.ManagedAccountID)
+	status.PendingTrades = payload.PendingTradeCount
+	status.PendingQueries = payload.PendingQueryCount
+	if !producedAt.IsZero() {
+		lastHeartbeatAt := producedAt
+		status.LastHeartbeatAt = &lastHeartbeatAt
+		status.HeartbeatAgeSecs = maxInt64(0, int64(now.Sub(lastHeartbeatAt).Seconds()))
 	}
 	if !issue.ReceivedAt.IsZero() {
 		status.LastIssueCode = issue.Code

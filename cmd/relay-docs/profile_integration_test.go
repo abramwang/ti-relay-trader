@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -286,6 +287,8 @@ accounts:
 			}
 			check("POST", "/v1/accounts/900001/asset/refresh", "", "", 503)
 			check("GET", "/v1/admin/credentials?account_id=900001", "", liveToken, 503)
+			check("GET", "/v1/operations/status?account_id=900001", "", "", 503)
+			check("GET", "/v1/accounts/900001/readiness", "", "", 503)
 		}
 		if n, err := other.XLen(t.Context(), "relay:prod:v1:huaxin:shared:cmd.query").Result(); err != nil || n != 0 {
 			t.Fatal("misdirected query", n, err)
@@ -338,8 +341,23 @@ accounts:
 		return cp.LastStreamID
 	}
 	liveKey, paperKey := live.Accounts[0].StreamPrefix+":reply", paper.Accounts[0].StreamPrefix+":reply"
+	streams := httptest.NewServer(handler)
+	t.Cleanup(streams.Close)
+	liveEvent := profileSSE(t, streams, "900001", "")
+	paperEvent := profileSSE(t, streams, "900002", "")
 	emit(liveRedis, liveKey, "prod", "900001", "1-0")
 	emit(paperRedis, paperKey, "test", "900002", "1-0")
+	cursor := liveEvent(events.TypeAssetChanged, liveKey, "1-0")
+	paperEvent(events.TypeAssetChanged, paperKey, "1-0")
+	profileSSE(t, streams, "900002", cursor)(events.TypeGap, "", "")
+	// Only the isolated paper listener is disconnected, not its worker.
+	var terminated bool
+	if err := paperDB.QueryRowContext(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+		WHERE datname=current_database() AND state='idle' AND query=$1`, "LISTEN "+events.PostgresChannel).Scan(&terminated); err != nil || !terminated {
+		t.Fatal("failed to interrupt isolated paper listener", err)
+	}
+	paperEvent(events.TypeGap, "", "")
+	paperEvent(events.TypeGap, "", "")
 	waitProfile(t, "independent checkpoints", func() bool { return checkpoint(liveDB, liveKey) == "1-0" && checkpoint(paperDB, paperKey) == "1-0" })
 	var raw string
 	if err := liveDB.QueryRowContext(ctx, "SELECT body_text FROM raw_stream_messages WHERE stream_key=$1 AND stream_id='1-0'", liveKey).Scan(&raw); err != nil || !strings.Contains(raw, `"account":{"account_id":"070001A"`) || !strings.HasPrefix(raw, " ") || !strings.HasSuffix(raw, "\n") {
@@ -372,9 +390,13 @@ accounts:
 		t.Fatal(err)
 	}
 	waitProfile(t, "paper Redis outage", func() bool { return worker.ProfileHealthCheckURL(paper.Worker.HealthURL, "test", "paper")(ctx) != nil })
+	call("GET", "/v1/operations/status?account_id=900002", "", "", 503)
+	call("GET", "/v1/accounts/900002/readiness", "", "", 503)
 	call("POST", "/v1/accounts/900002/asset/refresh", "", "", 503)
 	call("POST", "/v1/accounts/900001/asset/refresh", "", "", 202)
 	emit(liveRedis, liveKey, "prod", "900001", "2-0")
+	liveEvent(events.TypeAssetChanged, liveKey, "2-0")
+	profileSSE(t, streams, "900001", cursor)(events.TypeAssetChanged, liveKey, "2-0")
 	waitProfile(t, "continued live delivery", func() bool { return checkpoint(liveDB, liveKey) == "2-0" })
 	if worker.ProfileHealthCheckURL(live.Worker.HealthURL, "production", "live")(ctx) != nil || checkpoint(paperDB, paperKey) != "1-0" || checkpoint(liveDB, paperKey) != "" || checkpoint(paperDB, liveKey) != "" {
 		t.Fatal("failed isolation across outage")
@@ -398,6 +420,9 @@ accounts:
 		}
 	}
 
+	t.Run("shared heartbeat and lifecycle", func(t *testing.T) {
+		verifyProfileMonitoring(t, call, liveDB, liveRedis, live.Accounts[0].StreamPrefix)
+	})
 	// An injected checkpoint error must roll back the raw receipt as well.
 	if _, err := liveDB.ExecContext(ctx, "ALTER TABLE stream_checkpoints ADD CONSTRAINT fail_third CHECK (last_stream_id <> '3-0')"); err != nil {
 		t.Fatal(err)
@@ -431,6 +456,7 @@ accounts:
 	}
 	// Queue a late reply for the disabled account on the same gateway. Both
 	// rows will be processed by one XREAD after the worker resumes.
+	disabledEvent := profileSSE(t, streams, "900003", "")
 	emit(liveRedis, liveKey, "prod", "900003", "4-0")
 	listener, err := pgx.Connect(ctx, liveDSN)
 	if err != nil {
@@ -455,6 +481,8 @@ accounts:
 	if countReplies() != 4 || checkpoint(liveDB, liveKey) != "4-0" {
 		t.Fatal("resume did not commit the missing receipt")
 	}
+	liveEvent(events.TypeAssetChanged, liveKey, "3-0")
+	disabledEvent(events.TypeAssetChanged, liveKey, "4-0")
 	for i, id := range []string{"900001", "900003"} {
 		noticeCtx, stop := context.WithTimeout(ctx, 3*time.Second)
 		notice, err := listener.WaitForNotification(noticeCtx)
@@ -498,6 +526,87 @@ accounts:
 	}
 	if err := worker.RunWithOptions(limited, live, logger, worker.RunOptions{}); !errors.Is(err, ledger.ErrLedgerCaptureBinding) || checkpoint(liveDB, liveKey) != "" {
 		t.Fatalf("missing checkpoint with archived receipts treated as first boot: %v", err)
+	}
+}
+
+func profileSSE(t *testing.T, server *httptest.Server, account, cursor string) func(string, string, string) string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/v1/events/stream?account_id="+account, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cursor != "" {
+		req.Header.Set("Last-Event-ID", cursor)
+	}
+	client := &http.Client{Timeout: 40 * time.Second}
+	var resp *http.Response
+	waitProfile(t, "account event bridge", func() bool {
+		resp, err = client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode == 200 {
+			return true
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 503 {
+			t.Fatal("event stream status", resp.StatusCode)
+		}
+		return false
+	})
+	t.Cleanup(func() { resp.Body.Close() })
+	scan := bufio.NewScanner(resp.Body)
+	next := func(kind, key, id string) string {
+		t.Helper()
+		for scan.Scan() {
+			data, ok := strings.CutPrefix(scan.Text(), "data: ")
+			if !ok {
+				continue
+			}
+			var e events.Event
+			if json.Unmarshal([]byte(data), &e) != nil || e.Type != kind || !slices.Equal(e.AccountIDs, []string{account}) || e.Stream != key || e.LastStreamID != id {
+				t.Fatalf("unexpected event for %s: %s", account, data)
+			}
+			return e.ID
+		}
+		t.Fatalf("missing %s on %s: %v", kind, account, scan.Err())
+		return ""
+	}
+	next(events.TypeConnected, "", "")
+	return next
+}
+
+func verifyProfileMonitoring(t *testing.T, call profileCall, db *sql.DB, client *redis.Client, prefix string) {
+	ctx := t.Context()
+	for _, id := range []string{"900001", "900003"} {
+		body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"heartbeat","message_id":"status-%s","produced_at":"%s","routing":{"env":"prod","broker_id":"huaxin","gateway_id":"shared","account_id":"%s"},"payload":{"state":"UP","counter_session_id":"session-%s","redis_ready":true,"broker_ready":true,"order_snapshot_ready":true,"accepting_trade_commands":true,"accepting_cancel_commands":true}}`, id, time.Now().UTC().Format(time.RFC3339Nano), id, id)
+		if err := client.XAdd(ctx, &redis.XAddArgs{Stream: prefix + ":hb", Values: map[string]any{"body": body}}).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"/v1/operations/status?account_id=900001", "/v1/accounts/900001/readiness"} {
+		status := call("GET", path, "", "", 200)
+		if !strings.Contains(status, "session-900001") || !strings.Contains(status, `"order_entry_ready":false`) || strings.Contains(status, "900003") || strings.Contains(status, "checkpoint") {
+			t.Fatal("wrong shared heartbeat or permission", status)
+		}
+	}
+	if status := call("GET", "/v1/operations/status?account_id=900003", "", "", 200); !strings.Contains(status, "ACCOUNT_DISABLED") || strings.Contains(status, "session-") {
+		t.Fatal(status)
+	}
+	record := ledger.AccountLifecycleEvent{Environment: "production", AccountID: "900001", EventID: "pause", EffectiveDate: "2026-01-01", Action: "trading_paused", Reason: "fixture", EvidenceRef: "local", RecordedBy: "test"}
+	if err := ledger.NewRepository(db).RecordAccountLifecycleEvent(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	if s := call("GET", "/v1/accounts/900001/performance/lifecycle", "", "", 200); !strings.Contains(s, "trading_paused") {
+		t.Fatal(s)
+	}
+	for _, id := range []string{"900002", "900003"} {
+		if s := call("GET", "/v1/accounts/"+id+"/performance/lifecycle", "", "", 200); !strings.Contains(s, `"events":[]`) {
+			t.Fatal(s)
+		}
+	}
+	if s := call("GET", "/v1/operations/status?account_id=900001", "", "", 200); !strings.Contains(s, "trading_paused") || strings.Contains(s, "session-") {
+		t.Fatal(s)
 	}
 }
 

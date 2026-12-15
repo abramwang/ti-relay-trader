@@ -235,6 +235,8 @@ LD_LIBRARY_PATH=/home/ti-relay-trader/.runtime/redis-isolated-tools/extracted/us
 
 U3a 选户回归：`PYTHONPATH=sdk/python:src python3 -m unittest discover -s tests/unit -p '*job*.py'` 和 `PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests`。检查旧响应、范围回显、重复编号、跨环境误选、绩效开关与空选择阻断。以下双库演练另核对旧客户端默认列表、显式仿真或全量列表、两库独立别名和物理资金号不外露。
 
+U3b 复用下方 `TestProfileWorkerIsolated`。通过回环 HTTP 验证各组真实 PG 通知到单户 SSE、共享网关迟到回报、同户续读与跨户 gap；仅中断临时仿真库监听，随后停止临时仿真 Redis，验证另一组继续推送。核对单户启停、暂停免查、就绪与运维选用相同心跳以及错实例拒绝。所有账户和心跳均为测试构造。
+
 普通回归：`go test ./cmd/relay-docs ./cmd/relay-worker ./internal/api ./internal/worker ./internal/redisstream ./internal/config`。完整隔离演练需指定本地服务程序，不接收共享 Redis URL：
 
 ```bash

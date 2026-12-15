@@ -48,6 +48,8 @@ type Dependencies struct {
 	CredentialToken string
 	Market          *market.MeridianClient
 	Events          *events.Hub
+	AccountEvents   func(string) *events.Hub
+	AccountGateway  func(context.Context, string) (redisstream.GatewayRuntimeStatus, error)
 	DatabasePing    HealthCheckFunc
 	RedisPing       HealthCheckFunc
 	WorkerPing      HealthCheckFunc
@@ -238,6 +240,8 @@ type Server struct {
 	credentialToken string
 	market          *market.MeridianClient
 	events          *events.Hub
+	accountEvents   func(string) *events.Hub
+	accountGateway  func(context.Context, string) (redisstream.GatewayRuntimeStatus, error)
 	health          statusHealthChecks
 }
 
@@ -283,6 +287,8 @@ func newServer(cfg config.Config, logger *slog.Logger, deps Dependencies) *Serve
 		credentialToken: strings.TrimSpace(deps.CredentialToken),
 		market:          marketClient,
 		events:          deps.Events,
+		accountEvents:   deps.AccountEvents,
+		accountGateway:  deps.AccountGateway,
 		health: statusHealthChecks{
 			Database:    deps.DatabasePing,
 			Redis:       deps.RedisPing,
@@ -449,17 +455,29 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteMethodNotAllowed(w, r, http.MethodGet)
 		return
 	}
+	hub := s.events
+	accountID := strings.TrimSpace(r.URL.Query().Get("account_id"))
+	if s.cfg.AccountProfile() != "" {
+		if s.accountEvents == nil || s.health.EventBridge == nil || s.health.EventBridge(r.Context()) != nil {
+			httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "account event bridge unavailable", nil)
+			return
+		}
+		hub = s.accountEvents(accountID)
+		if hub == nil {
+			httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "account event stream unavailable", nil)
+			return
+		}
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		httpx.WriteError(w, r, http.StatusInternalServerError, httpx.CodeInternal, "streaming is not supported", nil)
 		return
 	}
-	accountID := strings.TrimSpace(r.URL.Query().Get("account_id"))
 	lastEventID := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	if lastEventID == "" {
 		lastEventID = strings.TrimSpace(r.URL.Query().Get("last_event_id"))
 	}
-	ch, resume, unsubscribe := s.events.SubscribeFrom(r.Context(), events.Subscription{
+	ch, resume, unsubscribe := hub.SubscribeFrom(r.Context(), events.Subscription{
 		AccountID: accountID,
 		Buffer:    64,
 	}, lastEventID)
@@ -483,7 +501,7 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 			"oldest_cursor":           resume.OldestCursor,
 			"resume_status":           resume.Status,
 			"replayed_events":         len(resume.Events),
-			"replay_capacity":         s.events.ReplayCapacity(),
+			"replay_capacity":         hub.ReplayCapacity(),
 			"reconciliation_required": resume.ReconciliationRequired,
 		},
 	}); err != nil {
@@ -1956,6 +1974,13 @@ func (s *Server) handleAccountReadiness(w http.ResponseWriter, r *http.Request, 
 		httpx.WriteError(w, r, http.StatusNotFound, httpx.CodeNotFound, "account route not found", nil)
 		return
 	}
+	if s.cfg.AccountProfile() != "" {
+		gateway, ok := s.profileGateway(w, r, account)
+		if ok {
+			s.writeAccountReadiness(w, r, account, gateway.OrderEntryObservedAt, []redisstream.GatewayRuntimeStatus{gateway})
+		}
+		return
+	}
 	if s.ops == nil {
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "runtime observability is unavailable", nil)
 		return
@@ -1967,6 +1992,10 @@ func (s *Server) handleAccountReadiness(w http.ResponseWriter, r *http.Request, 
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "account readiness query failed", nil)
 		return
 	}
+	s.writeAccountReadiness(w, r, account, snapshot.GeneratedAt, snapshot.Gateways)
+}
+
+func (s *Server) writeAccountReadiness(w http.ResponseWriter, r *http.Request, account config.AccountRouteConfig, at time.Time, gateways []redisstream.GatewayRuntimeStatus) {
 	view := AccountReadinessView{
 		AccountID:             account.AccountID,
 		BrokerID:              account.BrokerID,
@@ -1975,10 +2004,10 @@ func (s *Server) handleAccountReadiness(w http.ResponseWriter, r *http.Request, 
 		OrderEntryReady:       false,
 		BrokerSessionState:    "blocked",
 		OrderEntryBlockReason: "ACCOUNT_DISABLED",
-		ObservedAt:            snapshot.GeneratedAt,
+		ObservedAt:            at,
 	}
-	for _, gateway := range snapshot.Gateways {
-		if gateway.AccountID != accountID {
+	for _, gateway := range gateways {
+		if gateway.AccountID != account.AccountID {
 			continue
 		}
 		view.CounterMode = gateway.CounterMode

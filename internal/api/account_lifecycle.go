@@ -31,5 +31,11 @@ func (s *Server) handleAccountLifecycle(w http.ResponseWriter, r *http.Request, 
 	if items == nil {
 		items = []ledger.AccountLifecycleEvent{}
 	}
+	for _, item := range items {
+		if item.AccountID != accountID || item.Environment != string(s.cfg.Service.Environment) {
+			httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "account operating history unavailable", nil)
+			return
+		}
+	}
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{"account_id": accountID, "environment": s.cfg.Service.Environment, "timezone": "Asia/Shanghai", "events": items, "history_complete": false, "changes_permissions": false, "changes_performance": false})
 }

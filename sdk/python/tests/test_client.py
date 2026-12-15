@@ -1181,6 +1181,29 @@ class RelayClientTest(unittest.TestCase):
             with self.assertRaises(RelayError):
                 self.client.list_accounts()
 
+    def test_account_monitoring_is_scoped(self):
+        scope = {"account_id": "acct-1", "environment": "test"}
+        gateway = {"account_id": "acct-1", "status": "missing"}
+        status = dict(scope, asset_class="securities", gateways=[gateway])
+        history = dict(scope, events=[dict(scope, action="trading_paused")], history_complete=False)
+        with patch.object(self.client, "_request", return_value=status) as call:
+            self.assertEqual(self.client.get_account_operations()["gateways"], [gateway])
+            call.assert_called_once_with("GET", "/v1/operations/status", query={"account_id": "acct-1"})
+        with patch.object(self.client, "_request", return_value=history) as call:
+            self.assertFalse(self.client.get_account_lifecycle()["history_complete"])
+            call.assert_called_once_with("GET", "/v1/accounts/acct-1/performance/lifecycle")
+        for method, data in [
+            (self.client.get_account_operations, {"gateways": [gateway]}),
+            (self.client.get_account_operations, dict(status, gateways=[gateway, gateway])),
+            (self.client.get_account_operations, dict(status, gateways=[{"account_id": "other"}])),
+            (self.client.get_account_lifecycle, dict(history, events=[dict(scope, environment="production")])),
+            (self.client.get_account_lifecycle, dict(history, events=[dict(scope, account_id="other")])),
+            (self.client.verify_ready, {"readiness": {"account_id": "other", "order_entry_ready": True}}),
+        ]:
+            with patch.object(self.client, "_request", return_value=data), self.assertRaises(RelayError) as err:
+                method()
+            self.assertEqual(err.exception.code, "ACCOUNT_SCOPE_MISMATCH")
+
     def test_schema_capability_discovery(self):
         catalog = self.client.require_capabilities(
             "ledger.cursor_pagination.v1",

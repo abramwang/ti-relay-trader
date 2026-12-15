@@ -17,12 +17,16 @@ import (
 type fakeLifecycleStore struct {
 	AccountAliasStore
 	env, account string
+	mismatch     bool
 	err          error
 }
 
 func (f *fakeLifecycleStore) ListAccountLifecycleEvents(_ context.Context, env, account string) ([]ledger.AccountLifecycleEvent, error) {
 	f.env, f.account = env, account
-	return []ledger.AccountLifecycleEvent{{Action: "account_disabled", EffectiveDate: "2026-11-18"}}, f.err
+	if f.mismatch {
+		account = "other"
+	}
+	return []ledger.AccountLifecycleEvent{{Environment: env, AccountID: account, Action: "account_disabled", EffectiveDate: "2026-11-18"}}, f.err
 }
 
 func TestAccountLifecycleIndependentOfNAVAndDisabledAccount(t *testing.T) {
@@ -46,6 +50,11 @@ func TestAccountLifecycleIndependentOfNAVAndDisabledAccount(t *testing.T) {
 	if request(http.MethodGet, "/v1/accounts/unknown/performance/lifecycle").Code != 404 {
 		t.Fatal("unknown account accepted")
 	}
+	f.mismatch = true
+	if w = request(http.MethodGet, "/v1/accounts/a/performance/lifecycle"); w.Code != 503 || strings.Contains(w.Body.String(), "other") {
+		t.Fatal("foreign history returned")
+	}
+	f.mismatch = false
 	f.err = errors.New("missing migration")
 	w = request(http.MethodGet, "/v1/accounts/a/performance/lifecycle")
 	if w.Code != 503 || strings.Contains(w.Body.String(), `"events":[]`) {

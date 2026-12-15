@@ -618,7 +618,13 @@ func buildAPIDependencies(cfg relayconfig.Config, logger *slog.Logger) (api.Depe
 		DatabasePing:    db.PingContext,
 	}
 	if runtimeOperations != nil {
-		deps.Operations = runtimeOperations
+		if cfg.AccountProfile() != "" {
+			deps.AccountGateway = func(ctx context.Context, id string) (redisstream.GatewayRuntimeStatus, error) {
+				return runtimeOperations.ProfileGateway(ctx, id, profileGuard)
+			}
+		} else {
+			deps.Operations = runtimeOperations
+		}
 	}
 	if credentialAdmin != nil {
 		deps.CredentialAdmin = credentialAdmin

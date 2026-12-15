@@ -169,6 +169,12 @@ An `ORDER_NOT_FOUND` attempt never means the original order was cancelled.
 
 ## Recoverable Event Stream
 
+On the opt-in grouped securities API, specify one logical account per stream
+and keep its cursor separate. Use `get_account_operations(account_id)` for
+that gateway and its notification bridge; the SDK rejects legacy site-wide
+snapshots. `get_account_lifecycle(account_id)` reads recorded decisions, including
+disabled accounts. Neither a live stream nor an empty history grants permission.
+
 `stream_events()` exposes each SSE `event_id` and supports a single resumed
 connection through `last_event_id`. Long-running consumers should use
 `stream_events_resilient()` and provide a reconciliation callback:

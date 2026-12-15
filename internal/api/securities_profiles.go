@@ -16,6 +16,7 @@ import (
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/httpx"
 	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/redisstream"
 )
 
 // One handler per profile owns its dependencies. Never mutate the active server
@@ -87,14 +88,16 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 		})
 	}
 	// Expose only operations with explicit account identity. In particular,
-	// no implicit job, aggregate, SSE, performance or futures fallback.
-	for _, path := range []string{"asset", "positions", "positions/history", "fees", "readiness"} {
+	// no implicit job, aggregate, performance or futures fallback.
+	for _, path := range []string{"asset", "positions", "positions/history", "fees", "readiness", "performance/lifecycle"} {
 		bind("GET /v1/accounts/{account}/"+path, (*Server).handleAccountPath)
 	}
 	for _, path := range []string{"asset", "positions", "orders", "fills", "fees"} {
 		bind("POST /v1/accounts/{account}/"+path+"/refresh", (*Server).handleAccountPath)
 	}
 	bind("GET /v1/orders", (*Server).handleOrders)
+	bind("GET /v1/operations/status", (*Server).handleProfileOperations)
+	bind("GET /v1/events/stream", (*Server).handleEventsStream)
 	bind("GET /v1/fills", (*Server).handleFills)
 	bind("GET /v1/transfers", (*Server).handleComponentTransfers)
 	bind("GET /v1/history/orders", (*Server).handleHistoryOrders)
@@ -110,6 +113,34 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	bind("POST /v1/admin/credentials/disable", (*Server).handleCredentialDisable)
 	mux.HandleFunc("/", httpx.WriteNotFound)
 	return httpx.RequestLogger(logger)(mux), nil
+}
+
+func (s *Server) profileGateway(w http.ResponseWriter, r *http.Request, account config.AccountRouteConfig) (redisstream.GatewayRuntimeStatus, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.accountGateway != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		g, err := s.accountGateway(ctx, account.AccountID)
+		if err == nil && g.AccountID == account.AccountID && g.BrokerID == account.BrokerID && g.GatewayID == account.GatewayID {
+			return g, true
+		}
+	}
+	httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "account gateway unavailable", nil)
+	return redisstream.GatewayRuntimeStatus{}, false
+}
+
+func (s *Server) handleProfileOperations(w http.ResponseWriter, r *http.Request) {
+	account, _ := s.cfg.AccountRoute(r.URL.Query().Get("account_id"))
+	gateway, ok := s.profileGateway(w, r, account)
+	if !ok {
+		return
+	}
+	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
+		"account_id": account.AccountID, "environment": s.cfg.Service.Environment, "asset_class": config.AssetSecurities,
+		"enabled": account.Enabled, "trading_enabled": account.TradingEnabled, "actions_write_enabled": false,
+		"generated_at": gateway.OrderEntryObservedAt, "gateways": []redisstream.GatewayRuntimeStatus{gateway},
+		"event_bridge_ready": s.health.EventBridge != nil && s.health.EventBridge(r.Context()) == nil,
+	})
 }
 
 // These are discovery filters only. Account-scoped endpoints still reject

@@ -219,6 +219,32 @@ class RelayClient:
             )
         return page
 
+    def get_account_operations(self, account_id: str | None = None) -> Mapping[str, Any]:
+        """Read one securities gateway. Reject the legacy all-account snapshot."""
+
+        account_id = self._resolve_account(account_id)
+        data = self._request("GET", "/v1/operations/status", query={"account_id": account_id})
+        gateways = data.get("gateways")
+        if (data.get("account_id") != account_id or data.get("asset_class") != "securities"
+                or data.get("environment") not in ("production", "test")
+                or not isinstance(gateways, list) or len(gateways) != 1
+                or not isinstance(gateways[0], Mapping) or gateways[0].get("account_id") != account_id):
+            raise RelayError("unverified operations scope", code="ACCOUNT_SCOPE_MISMATCH")
+        return data
+
+    def get_account_lifecycle(self, account_id: str | None = None) -> Mapping[str, Any]:
+        """Return recorded account decisions, not a trading permission or a complete timeline."""
+
+        account_id = self._resolve_account(account_id)
+        data = self._request("GET", f"/v1/accounts/{parse.quote(account_id, safe='')}/performance/lifecycle")
+        env, events = data.get("environment"), data.get("events")
+        if (data.get("account_id") != account_id or env not in ("production", "test")
+                or not isinstance(events, list)
+                or any(not isinstance(e, Mapping) or e.get("account_id") != account_id
+                       or e.get("environment") != env for e in events)):
+            raise RelayError("unverified lifecycle scope", code="ACCOUNT_SCOPE_MISMATCH")
+        return data
+
     def get_account_readiness(
         self,
         account_id: str | None = None,
@@ -233,7 +259,10 @@ class RelayClient:
             f"/v1/accounts/{parse.quote(account_id)}/readiness",
             query={"force": force},
         )
-        return AccountReadiness.from_dict(data.get("readiness", data))
+        row = data.get("readiness", data)
+        if not isinstance(row, Mapping) or row.get("account_id") != account_id:
+            raise RelayError("unverified readiness scope", code="ACCOUNT_SCOPE_MISMATCH")
+        return AccountReadiness.from_dict(row)
 
     def verify_ready(
         self,

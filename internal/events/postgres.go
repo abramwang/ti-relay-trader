@@ -52,11 +52,12 @@ func (notifier *PostgresNotifier) Notify(ctx context.Context, event Event) error
 }
 
 type PostgresListener struct {
-	dsn    string
-	hub    *Hub
-	logger *slog.Logger
-	cancel context.CancelFunc
-	done   chan struct{}
+	dsn     string
+	hub     *Hub
+	profile *profileEvents
+	logger  *slog.Logger
+	cancel  context.CancelFunc
+	done    chan struct{}
 
 	mu            sync.RWMutex
 	ready         bool
@@ -65,13 +66,18 @@ type PostgresListener struct {
 }
 
 func StartPostgresListener(parent context.Context, dsn string, hub *Hub, logger *slog.Logger) *PostgresListener {
+	return startListener(parent, dsn, hub, nil, logger)
+}
+
+func startListener(parent context.Context, dsn string, hub *Hub, profile *profileEvents, logger *slog.Logger) *PostgresListener {
 	ctx, cancel := context.WithCancel(parent)
 	listener := &PostgresListener{
-		dsn:    strings.TrimSpace(dsn),
-		hub:    hub,
-		logger: logger,
-		cancel: cancel,
-		done:   make(chan struct{}),
+		dsn:     strings.TrimSpace(dsn),
+		hub:     hub,
+		profile: profile,
+		logger:  logger,
+		cancel:  cancel,
+		done:    make(chan struct{}),
 	}
 	if listener.logger == nil {
 		listener.logger = slog.Default()
@@ -112,7 +118,11 @@ func (listener *PostgresListener) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		if err := listener.listen(ctx); err != nil && ctx.Err() == nil {
 			listener.setState(false, err)
-			listener.logger.Warn("relay_postgres_event_listener_reconnecting", "error", err)
+			if listener.profile != nil {
+				listener.logger.Warn("relay_profile_event_listener_reconnecting")
+			} else {
+				listener.logger.Warn("relay_postgres_event_listener_reconnecting", "error", err)
+			}
 		}
 		if !waitForRetry(ctx, time.Second) {
 			break
@@ -127,13 +137,24 @@ func (listener *PostgresListener) listen(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close(context.Background())
+	if listener.profile != nil {
+		var actual string
+		if err := conn.QueryRow(ctx, "SELECT current_database()").Scan(&actual); err != nil || actual != listener.profile.database {
+			return errors.New("profile event database identity not verified")
+		}
+	}
 	if _, err := conn.Exec(ctx, "LISTEN "+PostgresChannel); err != nil {
 		return err
 	}
 	reconnected := listener.markConnected()
 	listener.setState(true, nil)
 	listener.logger.Info("relay_postgres_event_listener_ready", "channel", PostgresChannel)
-	if reconnected {
+	if listener.profile != nil {
+		defer listener.profile.gap("event_bridge_disconnected")
+		if reconnected {
+			listener.profile.gap("event_bridge_reconnected")
+		}
+	} else if reconnected {
 		listener.hub.Publish(Event{
 			Type:   TypeGap,
 			Time:   timeutil.Now(),
@@ -148,6 +169,12 @@ func (listener *PostgresListener) listen(ctx context.Context) error {
 		notification, err := conn.WaitForNotification(ctx)
 		if err != nil {
 			return err
+		}
+		if listener.profile != nil {
+			if !listener.profile.receive(notification.Payload) {
+				listener.logger.Warn("relay_profile_event_invalid")
+			}
+			continue
 		}
 		event, err := decodePostgresEvent(notification.Payload)
 		if err != nil {

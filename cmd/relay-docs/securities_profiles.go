@@ -16,6 +16,7 @@ import (
 
 	"ti-relay-trader/internal/api"
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/events"
 )
 
 func openAPIDatabase(cfg config.Config) (*sql.DB, error) {
@@ -48,12 +49,16 @@ func buildSecuritiesProfiles(routes *config.AccountRoutes, logger *slog.Logger) 
 		return nil, nil, err
 	}
 	for _, cfg := range configs {
-		deps, _, cleanup, err := buildAPIDependencies(cfg, logger.With("account_profile", cfg.AccountProfile()))
+		profileLogger := logger.With("account_profile", cfg.AccountProfile())
+		deps, _, cleanup, err := buildAPIDependencies(cfg, profileLogger)
 		if err != nil {
 			closeAll()
 			return nil, nil, errors.New("failed to configure securities profile " + cfg.AccountProfile())
 		}
-		closers = append(closers, cleanup)
+		listener := events.StartProfilePostgresListener(context.Background(), cfg, profileLogger)
+		deps.AccountEvents = listener.AccountHub
+		deps.EventBridgePing = listener.Health
+		closers = append(closers, listener.Close, cleanup)
 		profiles = append(profiles, api.SecuritiesProfile{Config: cfg, Dependencies: deps})
 	}
 	handler, err := api.NewSecuritiesHandler(profiles, logger)
