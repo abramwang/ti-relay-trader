@@ -557,8 +557,9 @@ class TradingDayJobTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "publish.json"
             path.write_text(json.dumps({"persist": True, "date_from": day, "date_to": day, "items": items}))
-            options = JobOptions(job_name="performance_daily", publication_report=str(path))
+            options = JobOptions(job_name="performance_daily", publication_report=str(path), publisher_sha256="a" * 64)
             report = run_daily_performance(options, client=client, trading_day=trading_day())
+            self.assertEqual(report["relayctl_sha256"], "a" * 64)
         self.assertTrue(report["ok"])
         self.assertEqual(report["performance_published_accounts"], ["written"])
         self.assertEqual(report["performance_review_error_accounts"], ["written"])
@@ -576,6 +577,15 @@ class TradingDayJobTest(unittest.TestCase):
         self.assertFalse(failed["ok"])
         self.assertEqual(failed["performance_published_accounts"], ["written"])
         self.assertEqual(failed["publication_summary"]["write_unknown"], 3)
+        blocked = run_daily_performance(
+            JobOptions(job_name="performance_daily", publication_blocked=True), client=client, trading_day=trading_day(),
+        )
+        self.assertFalse(blocked["ok"])
+        self.assertTrue(blocked["publisher_not_started"])
+        self.assertEqual(blocked["performance_published_accounts"], ["written"])
+        self.assertEqual(blocked["publication_summary"]["write_unknown"], 0)
+        self.assertEqual(blocked["publication_summary"]["not_started"], 3)
+        self.assertEqual({row["write_status"] for row in blocked["performance_publications"]}, {"not_started"})
 
     def test_daily_performance_marks_empty_clean_start_not_applicable(self) -> None:
         client = FakeClient()

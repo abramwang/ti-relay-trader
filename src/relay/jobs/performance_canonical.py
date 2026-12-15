@@ -38,6 +38,7 @@ from .performance_evidence import (
     record_publications,
     same_day,
 )
+from .relayctl_release import ReleaseError, run_rebuild
 
 try:
     from relay_sdk import RelayClient
@@ -67,7 +68,6 @@ def run_canonical_performance(
     client: Any | None = None,
     trading_day: TradingDayInfo | None = None,
     watermark_loader: Callable[[str, float], Mapping[str, Any]] | None = None,
-    relayctl_builder: Callable[[], Path] | None = None,
     command_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     quality_runner: Callable[..., dict[str, Any]] = run_daily_performance,
     current_time: datetime | None = None,
@@ -233,18 +233,21 @@ def run_canonical_performance(
     report["poll_finished"] = True
     if candidate_accounts:
         try:
-            relayctl = (relayctl_builder or build_relayctl)()
-            rebuild_report = run_relayctl_rebuild(
-                relayctl,
-                target_trade_date,
-                candidate_accounts,
-                command_runner=command_runner,
+            output, report["relayctl_sha256"] = run_rebuild(
+                target_trade_date, candidate_accounts, command_runner=command_runner,
             )
+            rebuild_report = json.loads(output)
             receipts = rebuild_receipts(rebuild_report, target_trade_date, candidate_accounts)
             report["rebuild"] = {
                 "date_from": rebuild_report["date_from"], "date_to": rebuild_report["date_to"],
                 "persist": True, "items": list(receipts.values()),
             }
+        except ReleaseError as exc:
+            report["ok"] = False
+            report["publisher_not_started"] = True
+            report["canonical_unverified_accounts"] = candidate_accounts
+            report["errors"].append(f"canonical performance publisher not started: {exc}")
+            return finish_report(report)
         except Exception as exc:  # noqa: BLE001 - retain a structured cron failure.
             report["errors"].append(f"canonical performance rebuild: {exc}")
             receipts = {account: {"error": "rebuild outcome unknown"} for account in candidate_accounts}
@@ -265,6 +268,8 @@ def run_canonical_performance(
     except Exception as exc:  # read back any completed writes even if the review failed
         quality_report = {"ok": False, "errors": [str(exc)]}
     quality_report["trigger"] = "meridian_canonical_ready"
+    if "relayctl_sha256" in report:
+        quality_report["relayctl_sha256"] = report["relayctl_sha256"]
     for label in ("ready", "attention", "blocked", "not_applicable"):
         key = f"performance_{label}_accounts"
         quality_report.setdefault(key, [])
@@ -462,77 +467,6 @@ def reuse_terminal_report(report: dict[str, Any], run: Mapping[str, Any], accoun
     report["canonical_completed"] = True
     report["skipped"] = True
     report["skip_reason"] = "canonical performance already verified for this account selection"
-
-
-def build_relayctl() -> Path:
-    root = Path(__file__).resolve().parents[3]
-    configured = os.getenv("RELAYCTL_BIN", "").strip()
-    target = Path(configured) if configured else root / ".runtime" / "bin" / "relayctl"
-    source_roots = (root / "cmd" / "relayctl", root / "internal")
-    source_files = [root / "go.mod", root / "go.sum"]
-    for source_root in source_roots:
-        source_files.extend(path for path in source_root.rglob("*.go") if path.is_file())
-    newest_source = max((path.stat().st_mtime for path in source_files if path.exists()), default=0.0)
-    if target.is_file() and target.stat().st_mtime >= newest_source:
-        return target
-    target.parent.mkdir(parents=True, exist_ok=True)
-    candidate = target.with_name(f"{target.name}.build.{os.getpid()}")
-    try:
-        completed = subprocess.run(
-            ["go", "build", "-o", str(candidate), "./cmd/relayctl"],
-            cwd=root,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if completed.returncode != 0:
-            raise RuntimeError(completed.stderr.strip() or "go build relayctl failed")
-        candidate.replace(target)
-    finally:
-        candidate.unlink(missing_ok=True)
-    return target
-
-
-def run_relayctl_rebuild(
-    relayctl: Path,
-    target_trade_date: str,
-    account_ids: list[str],
-    *,
-    command_runner: Callable[..., subprocess.CompletedProcess[str]],
-) -> Mapping[str, Any]:
-    root = Path(__file__).resolve().parents[3]
-    config_path = os.getenv("RELAY_CONFIG_PATH", "").strip() or str(root / "config" / "relay.prod.yaml")
-    command = [
-        str(relayctl),
-        "performance-rebuild",
-        "-config",
-        config_path,
-        "-accounts",
-        ",".join(account_ids),
-        "-date-from",
-        target_trade_date,
-        "-date-to",
-        target_trade_date,
-        "-persist",
-        "-timeout",
-        "10m",
-    ]
-    completed = command_runner(
-        command,
-        cwd=root,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if completed.returncode != 0:
-        raise RuntimeError(completed.stderr.strip() or f"relayctl exited {completed.returncode}")
-    try:
-        payload = json.loads(completed.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"relayctl returned invalid JSON: {exc}") from exc
-    if not isinstance(payload, Mapping):
-        raise RuntimeError("relayctl rebuild report is not an object")
-    return payload
 
 
 def performance_quality_summary(report: Mapping[str, Any]) -> dict[str, Any]:

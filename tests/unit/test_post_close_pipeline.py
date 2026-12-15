@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -27,6 +28,9 @@ class PostClosePipelineTest(unittest.TestCase):
                     import os
                     from pathlib import Path
                     import sys
+
+                    if "relay.jobs.relayctl_release" in sys.argv:
+                        os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 
                     if len(sys.argv) > 1 and sys.argv[1] == "-":
                         sys.argv = sys.argv[1:]
@@ -122,8 +126,12 @@ class PostClosePipelineTest(unittest.TestCase):
                 encoding="utf-8",
             )
             fake_relayctl.chmod(fake_relayctl.stat().st_mode | stat.S_IXUSR)
-            # Never let the integration harness build or run the real financial publisher.
-            os.utime(fake_relayctl, (4102444800, 4102444800))
+            # Newer workspace sources must not replace a pinned release.
+            os.utime(fake_relayctl, (1, 1))
+            digest = hashlib.sha256(fake_relayctl.read_bytes()).hexdigest()
+            previous = temp / "reports" / "performance_publish.json"
+            previous.parent.mkdir()
+            previous.write_text("prior")
             env = {
                 **os.environ,
                 "RELAY_PYTHON_BIN": str(fake_python),
@@ -131,6 +139,7 @@ class PostClosePipelineTest(unittest.TestCase):
                 "RELAY_PERFORMANCE_LOCK": str(temp / "performance.lock"),
                 "RELAY_PERFORMANCE_ACCOUNT_IDS": accounts,
                 "RELAYCTL_BIN": str(fake_relayctl),
+                "RELAYCTL_SHA256": "0" * 64 if capture_state == "wrong_release" else digest,
                 "PIPELINE_CALLS": str(calls),
                 "PIPELINE_CAPTURE_STATE": capture_state,
                 "PIPELINE_SETTLEMENT_STATE": settlement_state,
@@ -143,6 +152,12 @@ class PostClosePipelineTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
+            self.assertEqual(hashlib.sha256(fake_relayctl.read_bytes()).hexdigest(), digest)
+            if capture_state in ("wrong_release", "publisher_failed"):
+                self.assertEqual(previous.read_text(), "prior")
+            elif result.returncode == 0 and capture_state != "skipped":
+                self.assertEqual(previous.read_text(), "{}\n")
+            self.assertEqual(list(previous.parent.glob(".publisher-*")), [])
             return result, calls.read_text(encoding="utf-8") if calls.exists() else ""
 
     def test_runs_performance_after_successful_settlement(self) -> None:
@@ -162,6 +177,16 @@ class PostClosePipelineTest(unittest.TestCase):
         self.assertIn("-accounts acct-1,acct-2", calls)
         daily_call = next(line for line in calls.splitlines() if "relay.jobs.performance_daily" in line)
         self.assertRegex(daily_call, r"--publication-report \S+/performance_publish\.json ")
+        self.assertRegex(daily_call, r"--publisher-sha256 [0-9a-f]{64} ")
+
+    def test_unapproved_release_keeps_snapshots_without_running_the_publisher(self) -> None:
+        result, calls = self.run_pipeline("wrong_release")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("relayctl SHA256 mismatch", result.stderr)
+        self.assertIn("relay.jobs.post_close_settlement", calls)
+        self.assertIn("--publication-blocked", calls)
+        self.assertNotIn("--publication-failed", calls)
+        self.assertNotIn("relayctl performance-rebuild", calls)
 
     def test_publisher_failure_runs_review_once_without_retrying_publication(self) -> None:
         result, calls = self.run_pipeline("publisher_failed")

@@ -399,9 +399,24 @@ DLQ 读取始终可用。审核动作使用以下接口，并写入不可变 `st
 
 低延迟交易主链路、Redis Stream 实时消费和 9092 在线 API 不建议由 cron 触发，应使用常驻服务进程。
 
+## 固定盘后发布程序
+
+新脚本须与 cron 同批启用。生产计划直接读取工作区时，合并脚本也会改变下次运行；未经授权不覆盖该目录。不要用当前路径的实时哈希自动批准文件。先从已复核的发布清单选择与 API 计算口径及数据库版本兼容的 Linux 程序，放入受保护的版本目录。用绝对路径指向普通可执行文件，不用软链接、不原地改写、不与开发构建共用目标。
+
+以下只读预检不启动发布程序、不访问账本，也不修改定时任务。由发布操作提供两个环境变量，前者为路径，后者为 64 位小写十六进制摘要：
+
+```bash
+go version -m "$RELAYCTL_BIN"
+python3 src/relay/jobs/relayctl_release.py --check
+```
+
+授权后选任务空闲时段，保存旧任务代码、程序、摘要和 crontab。核实原账户清单、时间、解释器、配置及锁位置，保留原选户范围。在目标部署路径运行 `scripts/trading-jobs-cron.sh check-release` 只读比对现有计划；确认只有发布路径和摘要变化，才用 `pin-release` 写入。两者都要求现有计划匹配，差异时停止核对，不改用全量 `install` 绕过。仅盘后和三行权威轮询命令设置同一对路径与摘要。写入前重读计划，仍需避免同时编辑 crontab。
+
+检查安装结果，避免与系统级计划重复执行。失败时恢复成套的任务代码、旧程序及原计划，复查实际版本；已尝试写入先查回执与账本，不删除标记或重跑。旧版可能自行编译，回滚到旧版不等于固定版本仍然生效。
+
 ## Cron 示例
 
-基础 Python jobs 已实现。正式启用前先在部署机手动执行一次，确认 `PYTHONPATH`、9092 地址、账户范围、日志目录和输出目录都正确：
+以下为系统级时刻示例，含用户列；不要直接安装。实际用户级计划由脚本生成，不含用户列。正式启用前核对 `PYTHONPATH`、9092 地址、账户范围、日志目录和输出目录：
 
 ```cron
 SHELL=/bin/bash
@@ -416,6 +431,8 @@ RELAY_BASE_URL=http://relay-trader.quantstage.com
 1 9 * * 1-5 root cd $RELAY_HOME && flock -n /tmp/relay-pre-open-init.lock python3 -m relay.jobs.pre_open_init --persist --trigger cron --output /var/log/relay/reports/pre_open_init.json >> /var/log/relay/pre_open_init.log 2>&1
 
 # A 股生产环境盘后流水线，15:01 先独立捕获券商数据，再结算和计算绩效。
+RELAYCTL_BIN=/approved/release/relayctl
+RELAYCTL_SHA256=<approved-release-sha256>
 RELAY_PERFORMANCE_ACCOUNT_IDS=307000051387,307000051388,314000046830,314000045768
 1 15 * * 1-5 root cd $RELAY_HOME && flock -n /tmp/relay-post-close-pipeline.lock $RELAY_HOME/scripts/run-post-close-pipeline.sh >> /var/log/relay/post_close_pipeline.log 2>&1
 
@@ -436,9 +453,9 @@ RELAY_PERFORMANCE_ACCOUNT_IDS=307000051387,307000051388,314000046830,31400004576
 3. cron 环境变量少，必须显式设置 `RELAY_CONFIG_PATH`。
 4. 当前 Python jobs 通过 `PYTHONPATH=$RELAY_HOME/src:$RELAY_HOME/sdk/python` 复用仓库内源码和 SDK。
 5. cron 时区必须和 `service.timezone` 保持一致，当前固定为 `Asia/Shanghai`。
-6. 首次部署前先手动执行任务命令，确认配置、权限和日志目录无误。
+6. 首次部署前在隔离环境验证任务，生产只做获准的操作。
 
-生产交易日 cron 通过仓库脚本统一安装和检查，避免手工修改后重新出现独立 17:45 绩效任务：
+首次安装或单独授权替换完整计划时才使用下列命令；仅更新发布程序使用上面的版本核对流程：
 
 ```bash
 scripts/trading-jobs-cron.sh install

@@ -7,7 +7,6 @@ REPORT_DIR="${RELAY_JOB_REPORT_DIR:-/var/log/relay/reports}"
 STATE_DIR="${RELAY_JOB_STATE_DIR:-/var/log/relay/state}"
 PERFORMANCE_ACCOUNT_IDS="${RELAY_PERFORMANCE_ACCOUNT_IDS:-}"
 RELAY_CONFIG_PATH="${RELAY_CONFIG_PATH:-$ROOT_DIR/config/relay.prod.yaml}"
-RELAYCTL_BIN="${RELAYCTL_BIN:-$ROOT_DIR/.runtime/bin/relayctl}"
 export PYTHONPATH="$ROOT_DIR/src:$ROOT_DIR/sdk/python${PYTHONPATH:+:$PYTHONPATH}"
 
 if [[ -z "$PERFORMANCE_ACCOUNT_IDS" ]]; then
@@ -59,7 +58,7 @@ done
 # Never consume yesterday's report after a failed or interrupted invocation.
 attempt="$(mktemp "$REPORT_DIR/.canonical-$target_date.XXXXXX")"
 trap 'rm -f "$attempt"' EXIT
-export RELAY_CONFIG_PATH RELAYCTL_BIN
+export RELAY_CONFIG_PATH
 set +e
 "$PYTHON_BIN" -m relay.jobs.performance_canonical \
   "${account_args[@]}" \

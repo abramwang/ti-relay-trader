@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -116,6 +120,34 @@ class FakeClient:
 
 
 class CanonicalPerformanceJobTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        program = Path(temp.name) / "relayctl"
+        program.write_bytes(b"#!/bin/sh\nexit 1\n")
+        program.chmod(0o700)
+        self.digest = hashlib.sha256(program.read_bytes()).hexdigest()
+        env = patch.dict(os.environ, RELAYCTL_BIN=str(program), RELAYCTL_SHA256=self.digest)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_invalid_pin_stops_canonical_poll_before_any_rebuild(self):
+        client = FakeClient()
+        calls = []
+        with patch.dict(os.environ, RELAYCTL_SHA256="0" * 64):
+            report = run_canonical_performance(
+                JobOptions(job_name="performance_canonical", account_ids=("acct-ready",), persist=True),
+                client=client, trading_day=trading_day(), watermark_loader=lambda *_: watermark(),
+                command_runner=lambda *a, **kw: calls.append(a),
+            )
+        self.assertEqual(calls, [])
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["poll_finished"])
+        self.assertTrue(report["publisher_not_started"])
+        self.assertIn("SHA256 mismatch", report["errors"][0])
+        self.assertFalse(report["canonical_completed"])
+        self.assertEqual(client.recorded_jobs, [])
+
     def test_ineligible_account_cannot_trigger_canonical_rebuild(self) -> None:
         for env in ("test", "production"):
             client = FakeClient()
@@ -127,7 +159,7 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
                 JobOptions(job_name="performance_canonical", target_date="20260826", account_ids=("acct-ready",)),
                 client=client, trading_day=trading_day(),
                 watermark_loader=lambda _base, _timeout: watermark(),
-                relayctl_builder=lambda: self.fail("unexpected rebuild"),
+                command_runner=lambda *a, **kw: self.fail("unexpected rebuild"),
             )
             self.assertFalse(report["ok"])
             self.assertIn("outside eligible selection", report["errors"][0])
@@ -151,7 +183,6 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
             client=client,
             trading_day=trading_day(),
             watermark_loader=lambda _base, _timeout: watermark(target=20260825),
-            relayctl_builder=lambda: Path("/tmp/relayctl"),
             command_runner=lambda *args, **kwargs: command_calls.append((args, kwargs)),  # type: ignore[arg-type,return-value]
         )
 
@@ -280,7 +311,6 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
             client=client,
             trading_day=trading_day(),
             watermark_loader=lambda _base, _timeout: watermark(),
-            relayctl_builder=lambda: Path("/tmp/relayctl"),
             command_runner=run_command,
             quality_runner=quality_runner,
         )
@@ -288,6 +318,8 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
         self.assertTrue(report["ok"])
         self.assertTrue(report["canonical_completed"])
         self.assertEqual(report["canonical_verified_accounts"], ["acct-ready"])
+        self.assertEqual(report["relayctl_sha256"], self.digest)
+        self.assertEqual(client.recorded_jobs[0]["report"]["relayctl_sha256"], self.digest)
         self.assertEqual(report["publication_summary"]["created"], 1)
         self.assertEqual(report["performance_blocked_accounts"], [])
         self.assertEqual(report["comparison_summary"]["compared_accounts"], 1)
@@ -362,7 +394,7 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
             client.job_runs = [run]
             report = run_canonical_performance(
                 JobOptions(job_name="performance_canonical"), client=client, trading_day=trading_day(),
-                watermark_loader=lambda *_: watermark(), relayctl_builder=lambda: self.fail("unexpected write"),
+                watermark_loader=lambda *_: watermark(), command_runner=lambda *a, **kw: self.fail("unexpected write"),
             )
             self.assertFalse(report["ok"])
             self.assertNotIn("rebuild_account_ids", report)
@@ -383,7 +415,7 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
                 report = run_canonical_performance(
                     JobOptions(job_name="performance_canonical", account_ids=("acct-ready",)),
                     client=client, trading_day=trading_day(), watermark_loader=lambda *_: watermark(),
-                    relayctl_builder=lambda: self.fail("unapproved revision"),
+                    command_runner=lambda *a, **kw: self.fail("unapproved revision"),
                     quality_runner=lambda *a, **k: {"ok": True, "performance_ready_accounts": ["acct-ready"]},
                 )
                 self.assertEqual(report["rebuild_account_ids"], [])
@@ -407,7 +439,7 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
                     JobOptions(job_name="performance_canonical", trigger="meridian_watermark_poll",
                                account_ids=("acct-ready",)),
                     client=client, trading_day=trading_day(),
-                    watermark_loader=lambda *_: watermark(), relayctl_builder=lambda: self.fail("unexpected write"),
+                    watermark_loader=lambda *_: watermark(), command_runner=lambda *a, **kw: self.fail("unexpected write"),
                 )
                 self.assertFalse(report["ok"])
                 self.assertFalse(report["canonical_completed"])
@@ -437,7 +469,7 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
                 report = run_canonical_performance(
                     JobOptions(job_name="performance_canonical", account_ids=(account,)),
                     client=client, trading_day=trading_day(), watermark_loader=lambda *_: watermark(),
-                    relayctl_builder=lambda: Path("/tmp/relayctl"), command_runner=run_command,
+                    command_runner=run_command,
                     quality_runner=lambda *a, **k: {"ok": True, "performance_ready_accounts": [account]},
                 )
                 self.assertFalse(report["ok"])
@@ -469,7 +501,7 @@ class CanonicalPerformanceJobTest(unittest.TestCase):
             client=client,
             trading_day=trading_day(),
             watermark_loader=lambda _base, _timeout: watermark(),
-            relayctl_builder=lambda: self.fail("prior completion must not invoke CLI"),
+            command_runner=lambda *a, **kw: self.fail("prior completion must not invoke CLI"),
         )
 
         self.assertTrue(report["canonical_completed"])

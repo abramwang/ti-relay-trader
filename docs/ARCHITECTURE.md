@@ -177,10 +177,10 @@ relayctl account-handoff-check -config /private/account-routes.yaml \
 
 - 隔离 HTTP 测试通过；仍需逐项审阅登记文档是否适合目标受众、核验外层代理和实际发布。清单不是用户鉴权，未据此判定旧站发生泄露。
 
-**2. 运行时不应自行决定发布版本。** [盘后 Shell](../scripts/run-post-close-pipeline.sh) 的 `build_relayctl` 与 [Python 权威任务](../src/relay/jobs/performance_canonical.py) 的同名函数都对比修改时间、编译并替换 `relayctl`。两者扫描范围还不同。即使配置了 `RELAYCTL_BIN`，路径也不等于版本锁定。工作区改变后，盘后计算与 API 预览可能使用不同版本。
+**2. 运行时不应自行决定发布版本。** [盘后 Shell](../scripts/run-post-close-pipeline.sh) 与 [Python 权威任务](../src/relay/jobs/performance_canonical.py) 共用[单日发布程序校验](../src/relay/jobs/relayctl_release.py)。定时任务不编译或替换程序，执行前验证发布路径和 SHA256，通过 Linux 的已打开文件描述符启动同一份程序。要求发布目录不可被任务改写，禁止原地编辑运行文件。
 
-- 建议生产仅使用已核验的不可变发布物；一次生成清单，记录 API、worker、CLI、任务代码、SDK 与迁移兼容范围。开发自动构建显式启用。任务报告保留实际版本，禁止自动覆盖指定程序。
-- 验收：隔离目录内修改源码时间不改变生产模式的程序摘要；程序缺失或摘要不符时在写入前报告失败。两条任务入口使用同一发布版本，回滚可验证。
+- 已在隔离目录验证程序过旧时间戳、缺失、错摘要、链接、校验后改名、切回旧版本和发布失败不重试。部署要求见[固定盘后发布程序](OPERATIONS.md#固定盘后发布程序)。
+- 未部署。核验 CLI 不等于 API、worker、Python 任务、SDK 和迁移版本相容；发布仍需分别记录和核对。旧线上入口有自动构建行为，不能仅修改二进制路径。
 
 **3. 净值与对账按单户单日发布。** [常规 CLI](../cmd/relayctl/main.go) 独立处理成本，经济净值只计算一次。[绩效服务](../internal/performance/service.go) 在计算前读取当前版本和对应对账，取得行情后再调用 [CommitNAV](../internal/ledger/nav_publication.go)。常规入口开短事务；已有事务的调用方使用保存点，仍由外层决定最终提交。
 

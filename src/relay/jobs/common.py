@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -101,6 +102,8 @@ class JobOptions:
     check_job_scope: bool = False
     publication_report: str = ""
     publication_failed: bool = False
+    publication_blocked: bool = False
+    publisher_sha256: str = ""
 
 
 def parse_args(job_name: str, description: str) -> JobOptions:
@@ -181,6 +184,8 @@ def parse_args(job_name: str, description: str) -> JobOptions:
         publication = parser.add_mutually_exclusive_group()
         publication.add_argument("--publication-report", default="", help="single-day relayctl receipt for ledger comparison")
         publication.add_argument("--publication-failed", action="store_true", help="review ledger after publisher failure")
+        publication.add_argument("--publication-blocked", action="store_true", help="publisher release check failed before launch")
+        parser.add_argument("--publisher-sha256", default="", help="verified relayctl digest for this publication")
     parser.add_argument("--trigger", default="manual", help="job trigger label persisted with --persist, for example cron or manual")
     parser.add_argument(
         "--watermark-retry-until",
@@ -224,6 +229,8 @@ def parse_args(job_name: str, description: str) -> JobOptions:
         check_job_scope=args.check_job_scope,
         publication_report=getattr(args, "publication_report", ""),
         publication_failed=getattr(args, "publication_failed", False),
+        publication_blocked=getattr(args, "publication_blocked", False),
+        publisher_sha256=getattr(args, "publisher_sha256", ""),
     )
 
 
@@ -314,7 +321,11 @@ def run_daily_performance(options: JobOptions, *, client: Any | None = None, tra
     target_trade_date = report["trading_day"]["target_trade_date"]
     selected = report["selected_account_ids"]
     receipts = {}
-    if options.publication_failed:
+    if options.publication_blocked:
+        report["publisher_not_started"] = True
+        report["ok"] = False
+        report["errors"].append("performance publisher not started; check approved relayctl release")
+    elif options.publication_failed:
         receipts = {account: {"error": "publisher failed"} for account in selected}
         report["ok"] = False
         report["errors"].append("publication failed; write outcome unknown")
@@ -322,6 +333,10 @@ def run_daily_performance(options: JobOptions, *, client: Any | None = None, tra
         try:
             payload = json.loads(Path(options.publication_report).read_text(encoding="utf-8"))
             receipts = rebuild_receipts(payload, target_trade_date, selected)
+            if options.publisher_sha256:
+                if not re.fullmatch("[0-9a-f]{64}", options.publisher_sha256):
+                    raise ValueError("invalid publisher digest")
+                report["relayctl_sha256"] = options.publisher_sha256
         except (OSError, ValueError):
             receipts = {account: {"error": "invalid receipt"} for account in selected}
             report["ok"] = False

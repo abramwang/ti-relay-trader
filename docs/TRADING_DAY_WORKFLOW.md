@@ -130,6 +130,7 @@ relay 每个交易日需要两个稳定流程：
 
 以下为常规任务的新报告口径，尚未切换分组执行或部署。旧报告不回填新证据。
 
+- [固定盘后发布程序](OPERATIONS.md#固定盘后发布程序)后，两条任务不按源码时间重建。执行前校验失败保留采集和结算，任务失败并报告 `publisher_not_started=true`；盘后逐户 `write_status=not_started`，不把旧发布回执用于本次核对。权威任务在需要写入且未通过校验时停止轮询并要求核对。发布程序成功返回时带回校验过的 `relayctl_sha256`，不据此认定账户已发布。
 - 盘后只发布配置名单中本轮 `broker_close` 和 `close` 均成功的账户。流水线持同一绩效锁调用本机 `relayctl performance-rebuild`，随后把同日回执传给 `performance_daily --publication-report`。发布程序异常退出时转入 `--publication-failed`，查看账本、标记写入未知并保留任务失败，不重试。成本账与净值仍是不同的提交边界。
 - `ok` 是任务执行结果。`performance_summary` 保留兼容的试算分类，`blocked` 包含复核异常；`publication_summary.business_blocked/review_errors` 分列业务阻断和复核异常，二者不重复计数。已证实没有资金或交易活动的干净起点才算 `not_applicable`。
 - `performance_publications[]` 按所选账户列出当前账本状态 `published/blocked/missing/unknown`。试算超时仍核对账本；只有试算可用且账本明确为空才算 `preview_only`。读取失败、日期错、重复行不是空结果。当前存在不代表本轮写入。

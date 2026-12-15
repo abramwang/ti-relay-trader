@@ -122,6 +122,8 @@ def record_publications(report: dict[str, Any], accounts: list[str], current: Ma
         else:
             state = "blocked" if nav["status"] == "blocked" else "published"
         outcome = "unknown" if error and receipt is not None else write_outcome(nav, receipt)
+        if report.get("publisher_not_started"):
+            outcome = "not_started"
         formula = review.get("preview_formula_version")
         mismatch = bool(nav and formula and formula != nav["formula_version"])
         row = {
@@ -139,7 +141,7 @@ def record_publications(report: dict[str, Any], accounts: list[str], current: Ma
     ready = set(report["performance_ready_accounts"] + report["performance_attention_accounts"])
     preview_only = [r["account_id"] for r in rows if r["publication_status"] == "missing" and r["account_id"] in ready]
     issues = [r["account_id"] for r in rows if r["publication_status"] in ("unknown", "blocked")
-              or r["write_status"] in ("unknown", "unverified") or r["formula_mismatch"]
+              or r["write_status"] in ("unknown", "unverified", "not_started") or r["formula_mismatch"]
               or (r["write_status"] == "not_written" and r["account_id"] in ready)
               or r["account_id"] in preview_only]
     report["performance_publications"] = rows
@@ -150,7 +152,8 @@ def record_publications(report: dict[str, Any], accounts: list[str], current: Ma
     review_errors = set(report.get("performance_review_error_accounts", []))
     report["publication_summary"] = {
         **{key: sum(r["publication_status"] == key for r in rows) for key in ("published", "missing", "unknown", "blocked")},
-        **{key: sum(r["write_status"] == key for r in rows) for key in ("created", "reused", "existing", "unverified")},
+        **{key: sum(r["write_status"] == key for r in rows)
+           for key in ("created", "reused", "existing", "unverified", "not_started")},
         "write_unknown": sum(r["write_status"] == "unknown" for r in rows),
         "review_errors": len(review_errors),
         "business_blocked": len(set(report["performance_blocked_accounts"]) - review_errors),
