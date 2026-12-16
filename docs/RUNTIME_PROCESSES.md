@@ -202,19 +202,26 @@ scripts/relay-test-receipts.sh status "$release" hx-paper-receipts 127.0.0.1:191
 - 两次回执、事件位点相同，累计错误数分别为 3、0。登记未发布为 0，未见未解决的已归档命令。仿真账本交易开关为关，未绑定生产发布者，采样时未见发布锁。
 - 35 条非终态中，9 月的 32 条 `working` 有旧处置记录，11 月 19 日的 3 条 `created` 精确匹配被拒批单；均未查到对应订单事件。9 月 16 日另有 3 条待核对撤单（`accepted` 2、`rejected` 1）未匹配原命令。未核验柜台当前状态，未据旧记录销账。
 
-13:45 用独立候选 `.runtime/hx-activity-20261216-8sm4sdoY/relayctl.next` 再次只读核对（SHA256 `b1a85360d85012512b190a6a43861a4e2a6bacd06cd9592c45c3a1901d21461f`）。未替换收件目录或门户内的工具。下方命令仍为早间版本；使用候选核对时只替换可执行文件路径。
+13:45 用独立候选 `.runtime/hx-activity-20261216-8sm4sdoY/relayctl.next` 再次只读核对，当时未替换收件目录或门户内的工具。
 
 - 新报告将 `command_matched` 和 `target_match` 分列。按账户、交易日及网关委托号找目标；没有该行是 `missing`，已知柜台编号矛盾为 `conflict`，编号不全为 `incomplete`。仅当有效 `order_id` 与非空 `order_stream_id` 都完全相同时为 `matched`，展示账本状态和终态标记。字符串编号保留前导零。
 - 两条 `accepted` 的目标均匹配且账本为 `cancelled`；另外一条报告 `ORDER_NOT_FOUND`，未找到同日目标。三条都不在 35 条历史非终态中。均未匹配原撤单命令，不从目标终态推断撤单因果，也不把拒撤当作目标已撤；三条均保留待核对。回执、事件位点与[当日查询收尾](#华鑫仿真委托与成交核对)一致。
 
 ```bash
-.runtime/terminal-access-20261216-J4BTyPdK/relayctl.review-candidate test-receipts-review \
+"$release/relayctl" test-receipts-review \
   -config "$ROUTES" -profile "$PROFILE" -account "$ACCOUNT"
 ```
 
 - 只接受华鑫仿真单户、禁交易、仅收件清单。核对 TEST 数据库、收件绑定、回执与事件位点及末条归档摘要。事件流无位点且无归档时省略 `event_cursor`。校验失败或超时非零退出，不作零笔处理。
 - 在同一只读事务中按交易日和状态统计非终态委托。原批单拒绝、订单事件和历史处置分别标记，均不据此销账。另列需要核对、超时或结果未知的撤单，按是否匹配原命令分组。发布锁仅反映采样时刻。
 - 仅输出汇总和位点，不连接 Redis、不查柜台、不改账本。`execution_authorized=false`；账本开关、历史拒绝或无未决统计都不证明当前会话可以报撤。09:06 的[交接预检](#u4b-华鑫仿真交接预检)仅为历史参照，不代表本次实测。
+
+### 华鑫仿真运维工具发布
+
+2026-12-16 北京时间 13:57 经授权，仅原子替换[独立收件目录](#u4b-华鑫仿真独立收件)中的 `$release/relayctl`。`f3b4f97` 重建、候选与安装版 SHA256 均为 `b1a85360d85012512b190a6a43861a4e2a6bacd06cd9592c45c3a1901d21461f`。需要回退时核对 `.runtime/hx-ops-20261216-NC2Scq5I/relayctl.before`（`2baa156d2ec1a3edb25fc09b7da9d56d8daba771861e0e9a62154add97be38ea`），仅还原这个文件，保持权限 0700，不回滚账本或位点。
+
+- 安装前用重建版、安装后用目标路径运行上述只读核对，除采样时刻外报告一致。35 条历史非终态、3 条待核对撤单、原批单拒绝和回执位点 `1797399245473-0` 均未变。交易、查询流仍为 35、143 条，两组 pending/lag 均零。
+- 收件器就绪，生产 API 仍为原 `degraded`、生产 worker 就绪，三者 PID 未变。门户专用工具、配置、计划任务和交易权限未变。未重发查询，未报撤。网页仍为仅验证。
 
 ## U4b 仿真门户推送
 
@@ -272,10 +279,10 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 - 两条命令、两条回执及两个准入点之间的 39 条心跳，Redis 和 TEST 账本原文逐条相符，心跳为同会话。查询流 141 → 143，回执流 2392 → 2394；命令组 pending/lag 均零，交易流 35、事件流 2315 及末条 ID 不变。
 - 本机及公网终端接口 12 月 16 日委托、成交、划转均为零。9 月 6/15/16 日及 11 月 19 日的历史非终态分别为 1/20/11/3，与原账本一致；3 条待核对撤单及原批单拒绝仍保留。未重启服务，未报撤、销账或修改权限。未现场验证非空明细。
 
-**后续源码，未替换现场版本：** 对已绑定会话的成对查询，如果在准备发布时只有心跳领先账本，旧位点原文仍匹配且新心跳就绪，释放本次快照后最多重做一次完整预检。要求来源、查询流历史、消费组、回执位点及指定新心跳的 ID 和原文摘要一致。再次漂移、会话变化、事务冲突或发布未知均停止，不重试 EXEC。该路径只在隔离环境验过。
+**[13:57 仅本机运维工具已更新](#华鑫仿真运维工具发布)：** 对已绑定会话的成对查询，如果在准备发布时只有心跳领先账本，旧位点原文仍匹配且新心跳就绪，释放本次快照后最多重做一次完整预检。要求来源、查询流历史、消费组、回执位点及指定新心跳的 ID 和原文摘要一致。再次漂移、会话变化、事务冲突或发布未知均停止，不重试 EXEC。该路径只在隔离环境验过。
 
 ```bash
-"$candidate/relayctl" test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$ACCOUNT" -batch "$BATCH" -kind activity
+"$release/relayctl" test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$ACCOUNT" -batch "$BATCH" -kind activity
 ```
 
 1. 先用 `test-receipts-review` 核对旧责任、位点、权限和拒单，保留命令流边界。用新批次做上面的预检，不发命令。`ready` 只说明当前可查委托。
