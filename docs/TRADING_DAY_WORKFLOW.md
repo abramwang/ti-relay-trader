@@ -179,7 +179,7 @@ A 股普通二级市场委托为当日有效。尾盘集合竞价期间无法主
 
 ### 盘后采集覆盖核对
 
-12 月 16 日新增，**源码及隔离验证，待授权发布生产 API**。`GET /v1/reconciliations/review-report` 和 `/jobs` 的“账户级人工复核”共用 `accounts[].close_coverage`。仅检查现行华鑫实盘普通路由；仿真、期货和分组任务不接管。GET 不触发柜台查询。核对结果随账本变化重算，导出 JSON 时保留报告日期和批次。
+12 月 16 日[已发布生产 API](RUNTIME_PROCESSES.md#12月16日盘后采集覆盖核对发布)。`GET /v1/reconciliations/review-report` 和 `/jobs` 的“账户级人工复核”共用 `accounts[].close_coverage`。仅检查现行华鑫实盘普通路由；仿真、期货和分组任务不接管。GET 不触发柜台查询。核对结果随账本变化重算，导出 JSON 时保留报告日期和批次。
 
 1. 按账户与交易日绑定已发布的 `broker_close`、对应任务、原全户查询及回包，在单户 PG 只读一致性事务中核对。`capture_run_id` 是原始采集批次，不取最近一次手工刷新。资金来源不明时不输出覆盖计数，以 `issues[].source=close_coverage` 单列原因。
 2. `cash.observed_at` 取与资金回包匹配的柜台时钟，不用快照写入时间；`fill_reply.observed_at` 取成交查询末页生成时间；`fees.observed_at` 是原费用页和明细中最新的 `fee_as_of`，不代表每笔费用均已齐备。成交或费用页无法核验，则对应对象为 `null`，不影响其他可核验项。
