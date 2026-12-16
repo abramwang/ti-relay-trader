@@ -299,6 +299,8 @@ U4b `TestProfileWorkerIsolatedTestReceipts` 使用临时华鑫仿真账本验证
 
 该子用例还编译真实 `relayctl`，从门户处理器调用专用入口，对照已绑定账户和路由。覆盖工具摘要错误、路由被替换、GET 零发送、POST 资金后持仓、重复原批次 GET/POST 不重发，以及空末页合并和交易流未动。`TestTerminalQueryAccess` 单测覆盖来源、代理凭证、额外参数、并发与意图头拒绝。
 
+同一子用例对[委托与成交核对](../docs/RUNTIME_PROCESSES.md#华鑫仿真委托与成交核对)独立验证预检零发送、委托多页与空末页、非终态统计、成交明细替换汇总、历史委托保留、失败及会话变化不续发。临时库回滚事务另验跨日错配成交不能关联。`go test ./internal/redisstream -run 'TestActivity|TestReceipt'` 覆盖明细缺失、跨页重复、同成交号不同委托、成分划转分列与环境边界。
+
 同一用例对成对刷新额外验证：快照建立后强制推进账户版本或占用版本锁时，发布前拒绝且查询流长度不变；资金回包后再 ACK，未 ACK 时不发持仓。覆盖并发重复批次、持仓空末页、失败回包、两步间会话变化和只完成第一步后再查。`go test ./internal/redisstream -run TestRefresh` 另测归档不可核实、等待到期和只读预检冲突，不连接业务 Redis。
 
 U3a 选户回归：`PYTHONPATH=sdk/python:src python3 -m unittest discover -s tests/unit -p '*job*.py'` 和 `PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests`。检查旧响应、范围回显、重复编号、跨环境误选、绩效开关与空选择阻断。以下双库演练另核对旧客户端默认列表、显式仿真或全量列表、两库独立别名和物理资金号不外露。

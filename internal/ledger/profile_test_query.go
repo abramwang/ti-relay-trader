@@ -124,7 +124,12 @@ func (q *TestReceiptQuery) Find(ctx context.Context, request, key string) (id, b
 // Commit only an actual XADD receipt, never a provisional row or an upsert.
 // A lost response leaves Redis ahead of the archive and stops the next probe.
 func (q *TestReceiptQuery) Record(ctx context.Context, id, action string, ref SourceRef, body string) error {
-	if !q.writable || !q.reserved || (action != "account.asset.query" && action != "account.positions.query") ||
+	switch action {
+	case "account.asset.query", "account.positions.query", "order.list.query", "fill.list.query":
+	default:
+		return ErrInvalidLedgerInput
+	}
+	if !q.writable || !q.reserved ||
 		ref.OriginMessageID == "" || ref.RequestID == "" || ref.IdempotencyKey == "" {
 		return ErrInvalidLedgerInput
 	}

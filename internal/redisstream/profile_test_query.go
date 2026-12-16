@@ -32,6 +32,8 @@ type TestQueryReport struct {
 	HeartbeatID string `json:"heartbeat_entry_id,omitempty"`
 	Pages       int    `json:"reply_pages"`
 	Rows        *int   `json:"completed_rows,omitempty"`
+	Nonterminal *int   `json:"nonterminal_order_rows,omitempty"`
+	Transfers   *int   `json:"component_transfer_rows,omitempty"`
 	Published   bool   `json:"published_this_call"`
 	session     string // verified live intake, never reconstructed from an archived command
 }
@@ -39,9 +41,18 @@ type TestQueryReport struct {
 var testBatch = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
 
 func testQueryCommand(account, batch, kind string, at time.Time) CommandEnvelope {
-	action := ActionAccountAsset
-	if kind == "positions" {
+	var action string
+	switch kind {
+	case "asset":
+		action = ActionAccountAsset
+	case "positions":
 		action = ActionAccountPositions
+	case "orders":
+		action = ActionOrderList
+	case "fills":
+		action = ActionFillList
+	default:
+		return CommandEnvelope{}
 	}
 	request := "hx-" + batch + "-" + kind
 	key := kind + ":query:" + account + ":" + request
@@ -57,8 +68,12 @@ func (r *TestQueryReport) block(reason string) TestQueryReport {
 }
 
 // ProbeTestQuery defaults to inspecting an existing request or validating the
-// next one. A batch has exactly one asset key and one subsequent positions key.
+// next one. Only asset and positions have a standalone dispatch path.
 func ProbeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error) TestQueryReport {
+	if kind != "asset" && kind != "positions" {
+		r := TestQueryReport{Account: account, Profile: cfg.AccountProfile()}
+		return r.block("invalid_test_query_scope")
+	}
 	return probeTestQuery(ctx, cfg, account, batch, kind, execute, verify, "")
 }
 
@@ -95,10 +110,13 @@ func ReviewTestObligations(ctx context.Context, cfg config.Config, account strin
 func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error, expectedSession string) TestQueryReport {
 	r := TestQueryReport{Account: account, Profile: cfg.AccountProfile()}
 	a, ok := testReceiptAccount(cfg, account)
-	if !ok || verify == nil || !testBatch.MatchString(batch) || (kind != "asset" && kind != "positions") {
+	if !ok || verify == nil || !testBatch.MatchString(batch) {
 		return r.block("invalid_test_query_scope")
 	}
 	cmd := testQueryCommand(account, batch, kind, time.Now())
+	if cmd.Action == "" || (execute && kind == "fills" && expectedSession == "") {
+		return r.block("invalid_test_query_scope")
+	}
 	r.Action, r.RequestID = cmd.Action, cmd.RequestID
 	pg, err := pgx.ParseConfig(cfg.Database.DSN)
 	opt, redisErr := redis.ParseURL(cfg.Redis.URL)
@@ -118,9 +136,10 @@ func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind
 		return r
 	}
 	var prior TestQueryReport
-	if kind == "positions" {
-		if !inspectTestQuery(ctx, q, cfg, streams, batch, "asset", &prior) || prior.State != "completed" {
-			return r.block("batch_asset_not_completed")
+	priorKind := map[string]string{"positions": "asset", "fills": "orders"}[kind]
+	if priorKind != "" {
+		if !inspectTestQuery(ctx, q, cfg, streams, batch, priorKind, &prior) || prior.State != "completed" {
+			return r.block("batch_" + priorKind + "_not_completed")
 		}
 	}
 	if busy, err := q.UnresolvedCommands(ctx, a.StreamPrefix); err != nil || busy {
@@ -152,12 +171,12 @@ func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind
 	if n, err := conn.XInfoGroups(ctx, streams.CmdQuery).Result(); err != nil || len(n) != 1 {
 		return r.block("ambiguous_query_group")
 	}
-	if kind == "positions" {
+	if priorKind != "" {
 		stamp, _, _ := strings.Cut(prior.CommandID, "-")
 		ms, err := strconv.ParseInt(stamp, 10, 64)
 		age := time.Since(time.UnixMilli(ms))
 		if err != nil || age < -time.Second || age > 5*time.Minute || history.Tail != prior.CommandID {
-			return r.block("batch_asset_superseded_or_stale")
+			return r.block("batch_" + priorKind + "_superseded_or_stale")
 		}
 	}
 	if execute {

@@ -40,9 +40,54 @@ accounts:
 			t.Fatal(r)
 		}
 	}
-	for _, input := range [][3]string{{"sibling", "one", "asset"}, {"demo", "", "asset"}, {"demo", "one", "order.submit"}} {
+	for _, input := range [][3]string{{"sibling", "one", "asset"}, {"demo", "", "asset"}, {"demo", "one", "order.submit"},
+		{"demo", "one", "orders"}, {"demo", "one", "fills"}} {
 		if r := ProbeTestQuery(t.Context(), only, input[0], input[1], input[2], true, verify); r.Problem != "invalid_test_query_scope" || r.Published {
 			t.Fatal(r)
+		}
+	}
+	for _, cfg := range []config.Config{prod, ordinary} {
+		if r := QueryTestActivity(t.Context(), cfg, "demo", "one", true, verify); r.Orders.Problem != "invalid_test_query_scope" || r.Orders.Published || r.Fills != nil {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestActivityProofRequiresDistinctBrokerRowsAndExplicitPages(t *testing.T) {
+	const empty = `{"protocol":"relay.stream.v1","message_type":"reply","message_id":"p","routing":{"account_id":"demo"},"action":"fill.list.query","result_type":"fill_page","status":"completed","chunk":{"is_last":true},"payload":{"items":[]}}`
+	const fill = `{"account_id":"demo","gateway_order_id":"foo","fill_id":"m","symbol":"600000","exchange":"SH","trade_side":"B","price":5,"qty":100,"trade_date":"20260916"}`
+	const transfer = `{"gateway_order_id":"foo","fill_id":"t","symbol":"300347","exchange":"SZ","price":0,"qty":100,"trade_side":"R","business_type":"E","record_type":"etf_component_transfer","transfer_type":"etf_redemption_component_transfer","is_transfer":true,"component_symbol":"300347","component_exchange":"SZ","component_qty":100}`
+	parse := func(a *testActivityRows, raw string) (int, bool) {
+		t.Helper()
+		e, err := DecodeEntry("relay:test:v1:huaxin:group:reply", "1-0", map[string]any{"body": raw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.addPage(e, []byte(raw))
+	}
+	var rows testActivityRows
+	if n, ok := parse(&rows, strings.Replace(empty, `"items":[]`, `"items":[],"component_transfers":[`+transfer+`]`, 1)); !ok || n != 0 || rows.transfers != 1 {
+		t.Fatal("component transfers mixed with fills", n, ok, rows)
+	}
+	one := strings.Replace(empty, "[]", "["+fill+"]", 1)
+	for _, raw := range []string{one, strings.Replace(one, "foo", "bar", 1)} {
+		if n, ok := parse(&rows, raw); !ok || n != 1 {
+			t.Fatal("fill identity must include the order", n, ok)
+		}
+	}
+	if _, ok := parse(&rows, strings.Replace(one, "20260916", "2026-09-16", 1)); ok {
+		t.Fatal("repeated detail counted twice")
+	}
+	for _, bad := range []string{
+		strings.Replace(empty, "[]", "null", 1), strings.Replace(empty, "items", "absent", 1),
+		strings.Replace(empty, "[]", "[{}]", 1), strings.Replace(empty, "true", "false", 1),
+		strings.Replace(empty, "is_last", "absent", 1), strings.Replace(empty, "fill_page", "order_page", 1),
+		strings.Replace(empty, `"status"`, `"code":"QUERY_FAILED","status"`, 1),
+		strings.Replace(one, fill, strings.Replace(fill, "demo", "another", 1), 1),
+		strings.Replace(one, "fill_id", "absent", 1),
+	} {
+		if _, ok := parse(&testActivityRows{}, bad); ok {
+			t.Errorf("accepted %s", bad)
 		}
 	}
 }

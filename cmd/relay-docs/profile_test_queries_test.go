@@ -244,7 +244,8 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 		}
 		m := got[0].Messages[0]
 		var cmd redisstream.CommandEnvelope
-		if json.Unmarshal([]byte(m.Values["body"].(string)), &cmd) != nil || cmd.RequestID != "hx-"+batch+"-"+kind || cmd.Action != "account."+kind+".query" {
+		action := map[string]string{"asset": "account.asset.query", "positions": "account.positions.query", "orders": "order.list.query", "fills": "fill.list.query"}[kind]
+		if json.Unmarshal([]byte(m.Values["body"].(string)), &cmd) != nil || cmd.RequestID != "hx-"+batch+"-"+kind || cmd.Action != action {
 			t.Fatal("wrong paired query", cmd)
 		}
 		return redisstream.TestQueryReport{CommandID: m.ID, MessageID: cmd.MessageID, RequestID: cmd.RequestID, Action: cmd.Action}
@@ -344,6 +345,76 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	get("positions?enrich=false", `"symbol":"600003"`)
 	if client.XLen(ctx, s.CmdQuery).Val() != 11 || client.XLen(ctx, s.CmdTrade).Val() != 1 {
 		t.Fatal("unexpected portal publication")
+	}
+	activity := func(batch string, execute bool) redisstream.TestActivityReport {
+		return redisstream.QueryTestActivity(ctx, cfg, "demo", batch, execute, verify)
+	}
+	pulse(time.Now())
+	if r := activity("book", false); r.State != "ready" || r.Orders.Action != redisstream.ActionOrderList ||
+		r.Orders.Published || r.Fills != nil || client.XLen(ctx, s.CmdQuery).Val() != 11 {
+		t.Fatal("activity preview", r)
+	}
+	book := make(chan redisstream.TestActivityReport, 1)
+	go func() { book <- activity("book", true) }()
+	orders := readQuery("book", "orders")
+	reply(orders, "book-o1", "partial", "order_page", `{"items":[{"gateway_order_id":"fixture-working","symbol":"600001","exchange":"SH","trade_side":"B","business_type":"S","limit_price":9.54,"order_qty":200,"leaves_qty":200,"gateway_status":"working"}]}`)
+	if r := activity("book", false); r.State != "pending" || r.Orders.Rows != nil || r.Fills != nil {
+		t.Fatal("partial orders released fills", r)
+	}
+	reply(orders, "book-o2", "partial", "order_page", `{"items":[{"gateway_order_id":"fixture-filled","symbol":"600002","exchange":"SH","trade_side":"B","business_type":"S","limit_price":9.54,"order_qty":100,"cum_filled_qty":100,"gateway_status":"filled","trade_date":"20260916","created_at":"2026-09-16T10:00:00+08:00"}]}`)
+	reply(orders, "book-o3", "completed", "order_page", `{"items":[]}`)
+	ack(orders)
+	fills := readQuery("book", "fills")
+	reply(fills, "book-f1", "completed", "fill_page", `{"items":[{"fill_id":"fixture-match","gateway_order_id":"fixture-filled","symbol":"600002","exchange":"SH","trade_side":"B","price":9.54,"qty":100,"matched_at":"2026-09-16T10:00:02+08:00"}]}`)
+	ack(fills)
+	for i, report := range []redisstream.TestActivityReport{<-book, activity("book", false), activity("book", true)} {
+		o, f := report.Orders, report.Fills
+		if report.State != "completed" || o.Pages != 3 || o.Rows == nil || *o.Rows != 2 || o.Nonterminal == nil || *o.Nonterminal != 1 ||
+			f == nil || f.Rows == nil || *f.Rows != 1 || f.Transfers == nil || *f.Transfers != 0 ||
+			o.CommandID != orders.CommandID || f.CommandID != fills.CommandID || o.Published != (i == 0) || f.Published != (i == 0) {
+			t.Fatal("activity pair", i, report, f)
+		}
+	}
+	var projected bool
+	if err := db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM orders WHERE account_id='demo' AND gateway_order_id='fixture-working' AND NOT is_terminal)
+		AND EXISTS(SELECT 1 FROM fills WHERE account_id='demo' AND fill_id='fixture-match')
+		AND NOT EXISTS(SELECT 1 FROM fills WHERE account_id='demo' AND gateway_order_id='fixture-filled' AND fill_id LIKE 'relay-summary:%')
+		AND EXISTS(SELECT 1 FROM orders WHERE account_id='demo' AND gateway_order_id='open' AND NOT is_terminal)`).Scan(&projected); err != nil || !projected {
+		t.Fatal("activity projection or prior evidence missing", err)
+	}
+	go func() { book <- activity("other-session", true) }()
+	orders = readQuery("other-session", "orders")
+	ocSession = "new-book-session"
+	pulse(time.Now())
+	reply(orders, "other-o1", "completed", "order_page", `{"items":[]}`)
+	ack(orders)
+	if r := <-book; r.State != "blocked" || r.Fills == nil || r.Fills.Problem != "batch_gateway_session_changed" {
+		t.Fatal("session mismatch", r, r.Fills)
+	}
+	if r := activity("other-session", true); r.State != "incomplete" || r.Fills == nil || r.Fills.Published {
+		t.Fatal("resumed an interrupted activity pair", r)
+	}
+	go func() { book <- activity("bad-book", true) }()
+	orders = readQuery("bad-book", "orders")
+	reply(orders, "bad-o1", "failed", "error_result", `{"code":"QUERY_FAILED"}`)
+	ack(orders)
+	if r := <-book; r.State != "failed" || r.Orders.Rows != nil || r.Fills != nil ||
+		client.XLen(ctx, s.CmdQuery).Val() != 15 || client.XLen(ctx, s.CmdTrade).Val() != 1 {
+		t.Fatal("unexpected publication after failed orders", r)
+	}
+	// Exercise the real projection inside a disposable transaction. A fill
+	// from another day cannot attach to this order just because its ID matches.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	wrongDay := `{"protocol":"relay.stream.v1","message_type":"reply","message_id":"wrong-day","origin_message_id":"old","request_id":"old","produced_at":"2026-09-17T10:00:02+08:00","action":"fill.list.query","result_type":"fill_page","status":"completed","chunk":{"is_last":true},` + routing +
+		`,"payload":{"items":[{"fill_id":"wrong-day-fill","gateway_order_id":"fixture-filled","symbol":"600002","exchange":"SH","trade_side":"B","price":9.54,"qty":100,"matched_at":"2026-09-17T10:00:02+08:00"}]}}`
+	result := redisstream.ProcessLedgerEntry(ctx, ledger.NewRepository(tx), s.Reply, "9-0", map[string]any{"body": wrongDay})
+	if err := tx.Rollback(); err != nil || result.LedgerErrors != 1 || result.Fills != 0 || !strings.Contains(strings.Join(result.SkipReasons, " "), "fills_order_fk") {
+		t.Fatal("wrong-day fill must fail projection", err, result)
 	}
 	// A delivery without an archive, even when acknowledged, cannot be
 	// bypassed by choosing a new request key.

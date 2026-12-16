@@ -54,6 +54,7 @@ func inspectTestQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg confi
 		return true
 	}
 	seen := make(map[string]bool)
+	var activity testActivityRows
 	count := 0
 	lastID := "0-0"
 	for _, reply := range status.Replies {
@@ -71,7 +72,7 @@ func inspectTestQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg confi
 			r.block("reply_archive_missing")
 			return true
 		}
-		n, ok := testQueryPage(cfg, streams, cmd, reply, raw)
+		n, ok := testQueryPage(cfg, streams, cmd, reply, raw, &activity)
 		if !ok {
 			r.block("reply_page_unverified")
 			return true
@@ -88,11 +89,17 @@ func inspectTestQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg confi
 		r.block("query_completion_unverified")
 	default:
 		r.State, r.Rows = "completed", &count
+		switch cmd.Action {
+		case ActionOrderList:
+			r.Nonterminal = &activity.nonterminal
+		case ActionFillList:
+			r.Transfers = &activity.transfers
+		}
 	}
 	return true
 }
 
-func testQueryPage(cfg config.Config, streams Streams, cmd CommandEnvelope, reply ledger.CommandReplyStatus, raw []byte) (int, bool) {
+func testQueryPage(cfg config.Config, streams Streams, cmd CommandEnvelope, reply ledger.CommandReplyStatus, raw []byte, activity *testActivityRows) (int, bool) {
 	msg := redis.XMessage{ID: reply.StreamID, Values: map[string]any{"body": string(raw)}}
 	a, err := validateProfileMessage(cfg, ledgerStreamCursor{name: streams.Reply, role: SuffixReply}, msg)
 	if err != nil || a.AccountID != reply.AccountID {
@@ -107,16 +114,77 @@ func testQueryPage(cfg config.Config, streams Streams, cmd CommandEnvelope, repl
 	if e.Status == "failed" || e.Status == "rejected" {
 		return 0, true
 	}
+	e.nativeAccountID = a.NativeAccountID
+	if cmd.Action == ActionOrderList || cmd.Action == ActionFillList {
+		return activity.addPage(e, raw)
+	}
 	if _, err := testReceiptPage(raw); err != nil {
 		return 0, false
 	}
-	e.nativeAccountID = a.NativeAccountID
 	if cmd.Action == ActionAccountAsset {
 		asset, _, err := assetFromReplyEnvelope(e)
 		return 1, err == nil && asset.AccountID == a.AccountID && e.ResultType == "asset_page"
 	}
 	rows, err := DecodePositionQueryRecords(e)
 	return len(rows), err == nil
+}
+
+type testActivityRows struct {
+	seen                   map[[3]string]bool
+	nonterminal, transfers int
+}
+
+func (a *testActivityRows) first(day, order, fill string) bool {
+	if a.seen == nil {
+		a.seen = make(map[[3]string]bool)
+	}
+	key := [3]string{strings.ReplaceAll(strings.TrimSpace(day), "-", ""), strings.TrimSpace(order), strings.TrimSpace(fill)}
+	if key[1] == "" || a.seen[key] {
+		return false
+	}
+	a.seen[key] = true
+	return true
+}
+
+// Inspect broker rows, not derived ledger entries (which can include
+// summary fills). Missing rows and repeated identities cannot prove a page.
+func (a *testActivityRows) addPage(e EntryEnvelope, raw []byte) (int, bool) {
+	var page struct {
+		Chunk struct {
+			Last *bool `json:"is_last"`
+		} `json:"chunk"`
+		Payload struct {
+			Items []json.RawMessage `json:"items"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(raw, &page) != nil || page.Chunk.Last == nil || *page.Chunk.Last != (e.Status == "completed") ||
+		page.Payload.Items == nil || (e.Code != "" && e.Code != "OK") {
+		return 0, false
+	}
+	orders, fills, transfers, err := DecodeTradeQueryRecords(e)
+	if err != nil || len(orders)+len(fills) != len(page.Payload.Items) {
+		return 0, false
+	}
+	for _, order := range orders {
+		if order.AccountID != e.Routing.AccountID || !a.first(order.TradeDate, order.GatewayOrderID, "") {
+			return 0, false
+		}
+		if !order.IsTerminal {
+			a.nonterminal++
+		}
+	}
+	for _, fill := range fills {
+		if fill.AccountID != e.Routing.AccountID || strings.TrimSpace(fill.FillID) == "" || !a.first(fill.TradeDate, fill.GatewayOrderID, fill.FillID) {
+			return 0, false
+		}
+	}
+	for _, transfer := range transfers {
+		if transfer.AccountID != e.Routing.AccountID {
+			return 0, false
+		}
+	}
+	a.transfers += len(transfers)
+	return len(page.Payload.Items), true
 }
 
 // The worker and the inspector must agree on page shape. A final position

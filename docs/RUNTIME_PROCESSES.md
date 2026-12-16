@@ -258,6 +258,20 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 - 任一步 `pending`、`blocked`、`failed` 或 `unknown`，先按原批次去掉执行参数核查。若只完成资金，且持仓可发但未发，显示 `incomplete`。重复调用成对刷新不会补发已有批次的第二步；需要后续处理先核对原记录，再另行授权。`completed` 表示两份完整回包已核实，不是原子快照，也不证明当前登录状态。
 - `command_archive_busy` 表示发布前无法锁定该户账本版本，本步未发出。若收到 `command_archive_unverified` 或 `command_archive_serialization_failure`，应核对 Redis 和账本，不换批次重发。工具更新不向门户提供发布能力。
 
+### 华鑫仿真委托与成交核对
+
+**本机命令行候选，未上线。** 仅接受禁交易的华鑫 TEST 单账户收件配置。独立使用本次核验的 `relayctl`，不替换门户绑定的工具、不切换环境或重启收件进程。网页、SDK 和定时任务均未接入此操作。
+
+```bash
+"$candidate/relayctl" test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$ACCOUNT" -batch "$BATCH" -kind activity
+```
+
+1. 先用 `test-receipts-review` 核对旧责任、位点、权限和拒单，保留命令流边界。用新批次做上面的预检，不发命令。`ready` 只说明当前可查委托。
+2. 仅在单独授权后，给同一预检命令加一次 `-execute`，最多发一笔 `order.list.query` 和一笔 `fill.list.query`。复用原账户查询参数，不指定历史日期。前一笔完整成功、命令组已排空、仍为五分钟内的查询流尾、收件追平且心跳会话未变才发第二笔。共用 30 秒等待预算，不是柜台命令过期时间。
+3. 只用不带 `-execute` 的原命令查进度。未完成、缺页、重复身份、会话变化或结果未知时停止，查原文、命令组和位点；已有委托查询不会因再执行原批次而补发成交。不要换批次重试。若委托日与成交日错配，收件可能因关联失败停在前一位点，不跳过记录。
+4. 核对两条命令与各页原文、唯一成功末页、收件位点及终端显示。`orders.completed_rows` 和 `orders.nonterminal_order_rows` 是本次返回的委托行及其中的非终态行；`fills.completed_rows` 只计回包成交明细，成分划转另列 `component_transfer_rows`。收件按既有规则更新 TEST 账本，不能把委托派生的汇总成交再算一次。
+5. 再核对历史责任和交易流。两个查询不是同一时点的快照；未返回旧订单不证明已撤、已成交或未执行。即使完整返回两张空表，也不自动销账或开放交易。
+
 ## U4b 仿真账本重读
 
 2026-12-16 10:59 经授权只替换并重启门户。以 09:42 门户源码复建，摘要与原程序 `723de5f8…` 一致。仅叠加 `33a92fd` 的交易页面模板、CSS、JS 及隔离浏览器测试，不含主分支其他绩效文案差异。发布物、安装文件和新进程可执行文件 SHA256 均为 `3c1390b3efd1f514b6145766549fddc0c94cb718103fc74d3fd2d95ae2e900c7`。

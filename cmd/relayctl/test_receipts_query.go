@@ -110,7 +110,7 @@ func runTestReceiptsReview(args []string, out io.Writer) error {
 }
 
 func runTestReceiptsQuery(args []string, out io.Writer) error {
-	usage := errors.New("usage: relayctl test-receipts-query -config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh [-execute]")
+	usage := errors.New("usage: relayctl test-receipts-query -config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh|activity [-execute]")
 	fs := flag.NewFlagSet("test-receipts-query", flag.ContinueOnError)
 	values := receiptFlags(fs, usage, "batch", "kind")
 	var execute bool
@@ -121,7 +121,12 @@ func runTestReceiptsQuery(args []string, out io.Writer) error {
 		execute = true
 		return nil
 	})
-	if fs.Parse(args) != nil || fs.NArg() != 0 || len(values) != 5 || (values["kind"] != "asset" && values["kind"] != "positions" && values["kind"] != "refresh") {
+	if fs.Parse(args) != nil || fs.NArg() != 0 || len(values) != 5 {
+		return usage
+	}
+	switch values["kind"] {
+	case "asset", "positions", "refresh", "activity":
+	default:
 		return usage
 	}
 	cfg, err := receiptProfile(values)
@@ -129,15 +134,22 @@ func runTestReceiptsQuery(args []string, out io.Writer) error {
 		return err
 	}
 	verify := worker.ProfileBindingCheckURL(cfg.Worker.HealthURL, string(cfg.Service.Environment), cfg.AccountProfile())
-	if values["kind"] == "refresh" {
-		report := redisstream.RefreshTestReceipts(context.Background(), cfg, values["account"], values["batch"], execute, verify)
+	pair := func(report any, state string) error {
 		if err := json.NewEncoder(out).Encode(report); err != nil {
 			return err
 		}
-		if report.State == "completed" || (!execute && report.State == "ready") {
+		if state == "completed" || (!execute && state == "ready") {
 			return nil
 		}
 		return errors.New("refresh incomplete; inspect the same batch without -execute, do not resend")
+	}
+	switch values["kind"] {
+	case "refresh":
+		report := redisstream.RefreshTestReceipts(context.Background(), cfg, values["account"], values["batch"], execute, verify)
+		return pair(report, report.State)
+	case "activity":
+		report := redisstream.QueryTestActivity(context.Background(), cfg, values["account"], values["batch"], execute, verify)
+		return pair(report, report.State)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
