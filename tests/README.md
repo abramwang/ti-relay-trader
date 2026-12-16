@@ -245,6 +245,30 @@ python3 tests/integration/terminal_notifications_smoke.py --origin "$PORTAL_ORIG
 
 **代理验收（单独授权，仅读 GET）：** 使用上述三个变量且配置为 `access_mode=verify_only`。另设 `RELAY_PREFLIGHT_OPERATOR_SESSION` 指向临时 0400/0600 JSON 的绝对路径。文件只含匹配的 `origin`、`account_id` 和该操作者已获授权的短期 `authorization` 或 `cookie` 请求头值（二选一），不是代理到门户的令牌。不得写入仓库、参数或日志。运行 `go test -count=1 ./cmd/relay-docs -run '^TestTerminalQueryProxyPreflight$' -v`，确认 PASS 而非 SKIP。依次以匿名、已登录、再匿名核对同源默认页、仿真页和 `/access`，要求未授权没有模式标记、授权响应禁缓存、所有页面无查询按钮。拒绝重定向，不访问批次路径。现场还需核实代理自身的身份校验、按户授权和敏感头覆盖策略。
 
+## 本机单户权限验证
+
+没有公网鉴权代理时使用。仅验证已部署门户能否识别一户 TEST 访问，不在浏览器开放刷新。Linux 上用同一受控系统用户执行；`$BINDING` 必须是受限父目录下未使用过的绝对路径。已有[本次准备目录](../docs/RUNTIME_PROCESSES.md#仅本机验收)时不再运行生成命令。
+
+```bash
+python3 scripts/prepare-terminal-local.py --directory "$BINDING" --account "$TEST_ACCOUNT" \
+  --routes "$ROUTES" --relayctl "$PINNED_TOOL" --sha256 "$APPROVED_SHA256"
+```
+
+生成器只读本地输入，拒绝工具摘要不符和已有目录。新目录 0700，`operator.key` 和 `verify.json` 各 0400；前者仅归本机验证进程读取，后者仅含代理令牌摘要及专用配置。材料不进 Git。原有 `RELAY_PREFLIGHT_PORTAL` 和 `RELAY_PREFLIGHT_TEST_LEDGER` 变量指向绝对配置路径，不设 `RELAY_PREFLIGHT_OPERATOR_SESSION`。
+
+```bash
+export RELAY_PREFLIGHT_QUERY_CONFIG="$BINDING/verify.json"
+RELAY_PREFLIGHT_LOCAL_VERIFY=offline go test -count=1 ./cmd/relay-docs -run '^TestTerminalQueryLocalOffline$' -v
+```
+
+离线仅运行固定工具 `check` 和权限核验。以下须另获授权并在门户已挂载同一份 `verify_only` 配置后运行，确认 PASS 而非 SKIP：
+
+```bash
+RELAY_PREFLIGHT_LOCAL_VERIFY=installed go test -count=1 ./cmd/relay-docs -run '^TestTerminalQueryLocalPreflight$' -v -timeout 60s
+```
+
+仅临时绑定 `127.0.0.1:19194`，端口占用即停。每次生成独立内存会话，按匿名、授权、匿名复验。只向 `127.0.0.1:9092` 转发选定仿真页和该户 `/access` 两次 GET，不转发默认实盘页、批次、写请求或客户端凭据。检查授权标记、禁缓存、选户及无执行按钮，结束关闭监听。此检查不代替公网未授权访问复验，也不是柜台授权或查询。常规回归 `go test -race ./cmd/relay-docs -run '^TestTerminalLocal'` 只使用临时文件和合成门户。
+
 ## 证券账户组隔离
 
 U4b `TestProfileWorkerIsolatedTestReceipts` 使用临时华鑫仿真账本验证仅收件绑定：未消费命令和错误摘要阻断，保留早期归档、非终态委托及有原文的批单拒绝。追加心跳和新资金回执后重启，核对收件位点、原错误、单写者以及命令流未变。不会访问现用账户。
