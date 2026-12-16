@@ -7,6 +7,8 @@ from relay_sdk import (
     Asset,
     Fill,
     Order,
+    OrderFeePage,
+    OrderFeeRecord,
     Position,
     RelayClient,
     RelayConnectionError,
@@ -94,6 +96,72 @@ def paged_responder(item_key: str, rows: list[dict[str, Any]], *, max_page_size:
 
 
 class RelayPaginationTests(unittest.TestCase):
+    def test_fee_pages_include_tail_and_audit_even_if_limit_is_capped(self):
+        for total, counts in ((0, [0]), (500, [500, 0]), (1293, [500, 500, 293]), (1375, [500, 500, 375])):
+            with self.subTest(total=total):
+                rows = [dict(account_id="acct-1", trade_date="20260902", fee_record_id=f"fee-{i}")
+                        for i in range(total)]
+                def respond(method, path, query):
+                    self.assertEqual((method, path), ("GET", "/v1/accounts/acct-1/fees"))
+                    page = paged_responder("fees", rows)(method, path, query)
+                    page["data"]["query"]["account_id"] = "acct-1"
+                    if not page["data"]["next_cursor"]:
+                        del page["data"]["next_cursor"]
+                    return page
+                client = ScriptedClient(respond)
+                pages = list(client.iter_order_fee_pages(trade_date="2026-09-02", page_size=2000))
+                self.assertEqual([p.count for p in pages], counts)
+                self.assertTrue(all(isinstance(p, OrderFeePage) for p in pages))
+                self.assertTrue(all(isinstance(f, OrderFeeRecord) for p in pages for f in p.fees))
+                self.assertEqual([p.request_id for p in pages], [f"req-{i*500}" for i in range(len(counts))])
+                self.assertEqual([p.next_cursor for p in pages], [str(i*500) for i in range(1, len(counts))] + [""])
+                self.assertTrue(pages[-1].is_complete)
+                self.assertEqual(pages[-1].time, pages[-1].raw["time"])
+                self.assertEqual(pages[0].query["limit"], 500)
+                self.assertEqual(len(client.calls), len(counts))
+
+    def test_fee_page_rejects_bad_scope_or_evidence(self):
+        for fault in ("account", "row_account", "date", "row_date", "row_range", "filter",
+                      "row_filter", "cursor", "loop", "count", "no_rows", "malformed"):
+            with self.subTest(fault=fault):
+                def respond(method, path, query):
+                    row = dict(account_id="acct-1", trade_date="20260902", fee_complete=False)
+                    result = paged_responder("fees", [row, row])(method, path, query)
+                    data = result["data"]
+                    data["query"]["account_id"] = "acct-1"
+                    if fault == "account":
+                        data["query"]["account_id"] = "wrong"
+                    elif fault == "row_account":
+                        row["account_id"] = "wrong"
+                    elif fault == "date":
+                        data["query"]["trade_date"] = "20260903"
+                    elif fault in ("row_date", "row_range"):
+                        row["trade_date"] = "20260903"
+                    elif fault == "filter":
+                        data["query"]["fee_complete"] = True
+                    elif fault == "row_filter":
+                        row["fee_complete"] = True
+                    elif fault == "cursor":
+                        data["query"]["cursor"] = "other"
+                    elif fault == "loop":
+                        data["next_cursor"] = "1"
+                    elif fault == "count":
+                        data["count"] = 0
+                    elif fault == "no_rows":
+                        del data["fees"]
+                    elif fault == "malformed":
+                        data["fees"] = [None]
+                    return result
+
+                client = ScriptedClient(respond)
+                dates = (dict(date_from="20260901", date_to="20260902") if fault == "row_range"
+                         else dict(trade_date="20260902"))
+                with self.assertRaises(RelayPaginationError) as raised:
+                    list(client.iter_order_fee_pages(page_size=1, fee_complete=False, **dates))
+                self.assertEqual(raised.exception.request_id, "req-1" if fault == "loop" else "req-0")
+                if fault == "loop":
+                    self.assertEqual(raised.exception.code, "PAGINATION_CURSOR_LOOP")
+
     def test_order_page_preserves_typed_items_and_envelope(self):
         client = ScriptedClient(paged_responder("orders", [order_row(0), order_row(1)]))
 

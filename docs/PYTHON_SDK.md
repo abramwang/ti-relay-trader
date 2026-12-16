@@ -371,6 +371,9 @@ client = RelayClient(
 | `list_fills_page(..., limit=500, cursor=...)` | `GET /v1/fills` 或 `/v1/history/fills` | 返回类型化 `FillPage` 和 envelope 审计字段 |
 | `iter_fills(..., page_size=500, max_pages=1000)` | 同上，多页 | 全量遍历成交，带重复游标、查询漂移和页数保护 |
 | `iter_fill_pages(..., page_size=500, max_pages=1000)` | 同上，多页 | 全量遍历类型化页，并保留每页审计 envelope |
+| `list_order_fees(...)` | `GET /v1/accounts/{account_id}/fees` | 仅读第一页，服务端单页上限 500；调大 limit 不等于全量 |
+| `list_order_fees_page(..., limit=500, cursor=...)` | 同上，开发版 | `OrderFeePage` 提供 `fees/items`、请求号、时间、查询条件、条数、后继游标和原响应 |
+| `iter_order_fee_pages(..., page_size=500, max_pages=1000)` | 同上，多页，开发版 | 每页核对账户、日期及筛选范围；空游标才结束，满 500 行可能追加空页。中断后不可使用部分结果冒充完整费用或未发生费用 |
 | `list_fills(history=True, ...)` | `GET /v1/history/fills` | 查询历史成交 |
 | `list_transfers(...)` | `GET /v1/transfers` | 默认查询当日 ETF 成分股划转 |
 | `list_transfers(history=True, ...)` | `GET /v1/history/transfers` | 查询历史 ETF 成分股划转 |

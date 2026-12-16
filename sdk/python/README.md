@@ -154,6 +154,22 @@ Use `iter_order_pages()`, `iter_fill_pages()`, and `iter_position_pages()` when
 the consumer must retain every page's audit envelope. Both iterator families
 share the same validation and empty-cursor completion rules.
 
+The development SDK adds audited fee pages. `list_order_fees()` still reads
+only the first page, even when the requested limit exceeds the server cap.
+Use `list_order_fees_page(cursor=...)` to resume or collect all pages:
+
+```python
+pages = list(client.iter_order_fee_pages(trade_date="2026-12-16", page_size=500))
+audit = [(p.request_id, p.count, p.next_cursor) for p in pages]
+fees = [fee for p in pages for fee in p.fees]
+```
+
+An exact multiple of 500 can include a final empty page. Check account and
+date on every page and row; a mismatch raises `RelayPaginationError`. Discard
+incomplete traversals. Paging reads the ledger, not a frozen snapshot, and
+does not trigger a broker refresh. A missing or incomplete order fee does
+not establish a zero fee on any fill.
+
 Persisted cancel outcomes use the same audited pagination contract:
 
 ```python
