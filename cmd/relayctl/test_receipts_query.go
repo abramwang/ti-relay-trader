@@ -110,9 +110,9 @@ func runTestReceiptsReview(args []string, out io.Writer) error {
 }
 
 func runTestReceiptsQuery(args []string, out io.Writer) error {
-	usage := errors.New("usage: relayctl test-receipts-query -config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh|activity [-execute]")
+	usage := errors.New("usage: relayctl test-receipts-query -config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh|activity [-after-orders-heartbeat ID] [-execute]")
 	fs := flag.NewFlagSet("test-receipts-query", flag.ContinueOnError)
-	values := receiptFlags(fs, usage, "batch", "kind")
+	values := receiptFlags(fs, usage, "batch", "kind", "after-orders-heartbeat")
 	var execute bool
 	fs.BoolFunc("execute", "", func(s string) error {
 		if execute || s != "true" {
@@ -121,7 +121,11 @@ func runTestReceiptsQuery(args []string, out io.Writer) error {
 		execute = true
 		return nil
 	})
-	if fs.Parse(args) != nil || fs.NArg() != 0 || len(values) != 5 {
+	if fs.Parse(args) != nil || fs.NArg() != 0 {
+		return usage
+	}
+	heartbeat := values["after-orders-heartbeat"]
+	if (heartbeat == "" && len(values) != 5) || (heartbeat != "" && (len(values) != 6 || values["kind"] != "activity")) {
 		return usage
 	}
 	switch values["kind"] {
@@ -148,6 +152,10 @@ func runTestReceiptsQuery(args []string, out io.Writer) error {
 		report := redisstream.RefreshTestReceipts(context.Background(), cfg, values["account"], values["batch"], execute, verify)
 		return pair(report, report.State)
 	case "activity":
+		if heartbeat != "" {
+			report := redisstream.ContinueTestActivity(context.Background(), cfg, values["account"], values["batch"], heartbeat, execute, verify)
+			return pair(report, report.State)
+		}
 		report := redisstream.QueryTestActivity(context.Background(), cfg, values["account"], values["batch"], execute, verify)
 		return pair(report, report.State)
 	}

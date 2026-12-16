@@ -74,7 +74,7 @@ func ProbeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind
 		r := TestQueryReport{Account: account, Profile: cfg.AccountProfile()}
 		return r.block("invalid_test_query_scope")
 	}
-	return probeTestQuery(ctx, cfg, account, batch, kind, execute, verify, "")
+	return probeTestQuery(ctx, cfg, account, batch, kind, execute, verify, querySessionGuard{})
 }
 
 func testReceiptAccount(cfg config.Config, account string) (config.AccountRouteConfig, bool) {
@@ -107,14 +107,19 @@ func ReviewTestObligations(ctx context.Context, cfg config.Config, account strin
 	return q.ReviewObligations(ctx, binding)
 }
 
-func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error, expectedSession string) TestQueryReport {
+type querySessionGuard struct {
+	session         string
+	ordersHeartbeat string
+}
+
+func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error, guard querySessionGuard) TestQueryReport {
 	r := TestQueryReport{Account: account, Profile: cfg.AccountProfile()}
 	a, ok := testReceiptAccount(cfg, account)
 	if !ok || verify == nil || !testBatch.MatchString(batch) {
 		return r.block("invalid_test_query_scope")
 	}
 	cmd := testQueryCommand(account, batch, kind, time.Now())
-	if cmd.Action == "" || (execute && kind == "fills" && expectedSession == "") {
+	if cmd.Action == "" || (execute && kind == "fills" && guard.session == "") || (guard.ordersHeartbeat != "" && kind != "fills") {
 		return r.block("invalid_test_query_scope")
 	}
 	r.Action, r.RequestID = cmd.Action, cmd.RequestID
@@ -198,14 +203,42 @@ func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind
 	if problem := r.verifyIntake(ctx, cfg, q, conn, binding); problem != "" {
 		return r.block(problem)
 	}
-	if expectedSession != "" && r.session != expectedSession {
+	if guard.session != "" && r.session != guard.session {
 		return r.block("batch_gateway_session_changed")
+	}
+	if guard.ordersHeartbeat != "" && !sameOrdersSession(ctx, cfg, conn, streams.HB, prior.CommandID, guard.ordersHeartbeat, r) {
+		return r.block("batch_orders_heartbeat_unverified")
 	}
 	if !execute {
 		r.State = "ready"
 		return r
 	}
 	return r.publish(ctx, q, conn, streams, testQueryCommand(account, batch, kind, time.Now()))
+}
+
+// An explicit fills-only continuation must name the last heartbeat before
+// the orders XADD. Reject ambiguous same-millisecond IDs across streams.
+func sameOrdersSession(ctx context.Context, cfg config.Config, conn *redis.Conn, key, command, original string, current TestQueryReport) bool {
+	if cmp, err := ledger.CompareCurrentBaselineStreamIDs(original, command); err != nil || cmp >= 0 {
+		return false
+	}
+	ms, _, _ := strings.Cut(command, "-")
+	prev, err := conn.XRevRangeN(ctx, key, ms, "-", 1).Result()
+	if err != nil || len(prev) != 1 || prev[0].ID != original || strings.HasPrefix(original, ms+"-") {
+		return false
+	}
+	rows, err := conn.XRangeN(ctx, key, original, current.HeartbeatID, 512).Result()
+	if err != nil || len(rows) == 0 || rows[0].ID != original || rows[len(rows)-1].ID != current.HeartbeatID {
+		return false
+	}
+	now := time.Now()
+	for _, row := range rows {
+		h, _, err := profileHeartbeat(cfg, cfg.Accounts[0], []redis.XMessage{row}, now)
+		if err != nil || h.CounterSessionID != current.session || h.State != "UP" || h.BrokerReady == nil || !*h.BrokerReady {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, conn *redis.Conn, binding string) string {

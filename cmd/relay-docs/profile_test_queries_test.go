@@ -385,6 +385,7 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	}
 	go func() { book <- activity("other-session", true) }()
 	orders = readQuery("other-session", "orders")
+	previousHB := client.XRevRangeN(ctx, s.HB, "+", "-", 1).Val()[0].ID
 	ocSession = "new-book-session"
 	pulse(time.Now())
 	reply(orders, "other-o1", "completed", "order_page", `{"items":[]}`)
@@ -395,6 +396,15 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	if r := activity("other-session", true); r.State != "incomplete" || r.Fills == nil || r.Fills.Published {
 		t.Fatal("resumed an interrupted activity pair", r)
 	}
+	resume := func(batch, hb string, send bool) redisstream.TestActivityReport {
+		return redisstream.ContinueTestActivity(ctx, cfg, "demo", batch, hb, send, verify)
+	}
+	if r := resume("other-session", previousHB, true); r.State != "blocked" || r.Fills == nil || r.Fills.Problem != "batch_orders_heartbeat_unverified" {
+		t.Fatal("accepted a changed session", r)
+	}
+	if r := resume("missing-orders", previousHB, true); r.State != "blocked" || r.Orders.Published || r.Fills != nil {
+		t.Fatal("continuation issued orders", r)
+	}
 	go func() { book <- activity("bad-book", true) }()
 	orders = readQuery("bad-book", "orders")
 	reply(orders, "bad-o1", "failed", "error_result", `{"code":"QUERY_FAILED"}`)
@@ -402,6 +412,43 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	if r := <-book; r.State != "failed" || r.Orders.Rows != nil || r.Fills != nil ||
 		client.XLen(ctx, s.CmdQuery).Val() != 15 || client.XLen(ctx, s.CmdTrade).Val() != 1 {
 		t.Fatal("unexpected publication after failed orders", r)
+	}
+	if r := resume("bad-book", previousHB, true); r.State != "failed" || r.Fills != nil {
+		t.Fatal("continued after failed orders", r)
+	}
+	pulse(time.Now())
+	originalHB := client.XRevRangeN(ctx, s.HB, "+", "-", 1).Val()[0].ID
+	interrupted, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+	go func() { book <- redisstream.QueryTestActivity(interrupted, cfg, "demo", "paused", true, verify) }()
+	orders = readQuery("paused", "orders")
+	waitProfile(t, "paused query committed", func() bool {
+		return activity("paused", false).State == "pending"
+	})
+	interrupt()
+	if r := <-book; !r.Orders.Published || r.Fills != nil || r.Orders.HeartbeatID != originalHB {
+		t.Fatal("interrupted batch", r)
+	}
+	reply(orders, "paused-o", "completed", "order_page", `{"items":[]}`)
+	ack(orders)
+	pulse(time.Now())
+	for _, bad := range []string{"", "bogus", previousHB, orders.CommandID, client.XRevRangeN(ctx, s.HB, "+", "-", 1).Val()[0].ID} {
+		if r := resume("paused", bad, true); r.State != "blocked" || r.Orders.Published || (r.Fills != nil && r.Fills.Published) {
+			t.Fatal("unverified continuation", bad, r)
+		}
+	}
+	if r := resume("paused", originalHB, false); r.State != "ready" || r.Fills == nil || r.Fills.Published {
+		t.Fatal("fills preview", r, r.Fills)
+	}
+	go func() { book <- resume("paused", originalHB, true) }()
+	fills = readQuery("paused", "fills")
+	reply(fills, "paused-f", "completed", "fill_page", `{"items":[]}`)
+	ack(fills)
+	for i, r := range []redisstream.TestActivityReport{<-book, resume("paused", originalHB, true), activity("paused", false)} {
+		if r.State != "completed" || r.Orders.Published || r.Fills == nil || r.Fills.Published != (i == 0) ||
+			r.Fills.Rows == nil || *r.Fills.Rows != 0 || client.XLen(ctx, s.CmdQuery).Val() != 17 || client.XLen(ctx, s.CmdTrade).Val() != 1 {
+			t.Fatal("unexpected continuation", i, r, r.Fills)
+		}
 	}
 	// Exercise the real projection inside a disposable transaction. A fill
 	// from another day cannot attach to this order just because its ID matches.

@@ -32,8 +32,31 @@ func QueryTestActivity(ctx context.Context, cfg config.Config, account, batch st
 	defer cancel()
 	r := TestActivityReport{Batch: batch}
 	r.State, r.Orders, r.Fills = runReceiptPair(ctx, "orders", "fills", execute, func(kind string, send bool, session string) TestQueryReport {
-		return probeTestQuery(ctx, cfg, account, batch, kind, send, verify, session)
+		return probeTestQuery(ctx, cfg, account, batch, kind, send, verify, querySessionGuard{session: session})
 	})
+	return r
+}
+
+// ContinueTestActivity never sends orders. The original heartbeat must be
+// supplied explicitly; normal inspection of a batch never takes this path.
+func ContinueTestActivity(ctx context.Context, cfg config.Config, account, batch, heartbeat string, execute bool, verify func(context.Context, string) error) TestActivityReport {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	r := TestActivityReport{Batch: batch}
+	r.Orders = probeTestQuery(ctx, cfg, account, batch, "orders", false, verify, querySessionGuard{})
+	r.State = r.Orders.State
+	if r.State == "ready" || heartbeat == "" {
+		r.Orders.block("batch_orders_proof_required")
+		r.State = "blocked"
+		return r
+	}
+	if r.State != "completed" {
+		return r
+	}
+	fills := refreshStep(ctx, func(kind string, send bool, session string) TestQueryReport {
+		return probeTestQuery(ctx, cfg, account, batch, kind, send, verify, querySessionGuard{session: session, ordersHeartbeat: heartbeat})
+	}, "fills", execute, "")
+	r.Fills, r.State = &fills, fills.State
 	return r
 }
 
@@ -44,7 +67,7 @@ func RefreshTestReceipts(ctx context.Context, cfg config.Config, account, batch 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	return runTestRefresh(ctx, batch, execute, func(kind string, send bool, session string) TestQueryReport {
-		return probeTestQuery(ctx, cfg, account, batch, kind, send, verify, session)
+		return probeTestQuery(ctx, cfg, account, batch, kind, send, verify, querySessionGuard{session: session})
 	})
 }
 

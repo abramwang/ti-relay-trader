@@ -60,6 +60,7 @@ func TestReceiptQueryRejectsInvalidArgumentsAndOrdinaryProfiles(t *testing.T) {
 		nil, {"-kind", "asset"}, {"-kind", "order.cancel", "-execute"},
 		{"-kind", "activity"}, {"-kind", "activity", "-execute"}, {"-kind", "activity", "-kind", "refresh"},
 		{"-kind", "orders", "-execute"}, {"-kind", "fills", "-execute"},
+		{"-kind", "refresh", "-after-orders-heartbeat", "1-0"}, {"-kind", "activity", "-after-orders-heartbeat", "1-0", "-execute"},
 		{"-kind", "refresh"}, {"-kind", "refresh", "-execute"}, {"-kind", "refresh", "-kind", "asset"},
 		{"-kind", "asset", "-execute", "-execute"}, {"-kind", "asset", "-account", "paper-001"},
 		{"-kind", "positions", "-execute=false"}, {"-kind", "asset", "-redis", "redacted"},
