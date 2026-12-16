@@ -197,7 +197,10 @@ scripts/relay-test-receipts.sh status "$release" hx-paper-receipts 127.0.0.1:191
 
 ## U4b 华鑫仿真历史责任核对
 
-仅在临时库验证。以下子命令用于获准后的单户 TEST 账本只读核对，不替换已部署的查询工具或定时任务。候选程序 SHA256：`ccea822352ff77ef1d5a2563e599df41fdc2a18c320d1c66ad356adcd5cc87c5`。
+2026-12-16 经授权于北京时间 12:43、12:46 在门户发布前后各核对一次。单独运行以下子命令，未替换查询工具或定时任务。程序 SHA256：`ccea822352ff77ef1d5a2563e599df41fdc2a18c320d1c66ad356adcd5cc87c5`。
+
+- 两次回执、事件位点相同，累计错误数分别为 3、0。登记未发布为 0，未见未解决的已归档命令。仿真账本交易开关为关，未绑定生产发布者，采样时未见发布锁。
+- 35 条非终态中，9 月的 32 条 `working` 有旧处置记录，11 月 19 日的 3 条 `created` 精确匹配被拒批单；均未查到对应订单事件。9 月 16 日另有 3 条待核对撤单（`accepted` 2、`rejected` 1）未匹配原命令。未核验柜台当前状态，未据旧记录销账。
 
 ```bash
 .runtime/terminal-access-20261216-J4BTyPdK/relayctl.review-candidate test-receipts-review \
@@ -273,10 +276,12 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 
 ## U4b 仿真终端柜台查询候选
 
-**2026-12-16 11:38 门户包含旧查询代码，接口未挂载，未向真实 OC 发指令。** 新的代理验证模式尚未发布。专用工具与配置仅完成离线核验，候选目录 `.runtime/terminal-query-candidate-20261216-DheYiHXV/`：
+**2026-12-16 北京时间 12:45:04 仅门户更新，具备 `verify_only` 能力，未挂载查询接口。** 现场没有受保护的操作代理，未设置 `RELAY_TERMINAL_TEST_QUERY_CONFIG`，没有启用验证模式或发柜台命令。专用工具与配置仅完成离线核验。
 
-- 此目录原 `relay-docs.candidate`（`37d8a039…`）已由[11:38 门户版本](#飞泰入口归入仿真)替代，不再用于发布。
-- 代理验证候选 `.runtime/terminal-access-20261216-J4BTyPdK/relay-docs.candidate`，SHA256 `74b64b945f75dc3f284693f1cc83f01a8af300b183dee58ec6855525f4102219`。在 11:38 门户源码副本仅叠加模式、权限验收及测试。回环代理、桌面/手机、配置离线核对通过；该目录的 `offline-only.json` 仅用于离线核对，不得发布。
+- 本机及公网 HTTP 的默认页、仿真页无授权标记和柜台查询按钮，单户 `/access` 均返回 404。飞泰入口只在仿真页显示。两端浏览器通过五类账本读取、推送心跳、手动重读、资金时间、单页持仓和禁报单核验；不代表已验证真实登录代理。
+- 生产 6 配置、3 启用、2 可交易。原 `degraded` 未变，1 个网关、5 条流提示关注，累计 lag 和待处理死信均为 0。其余进程、配置及计划任务未变。[历史责任核对](#u4b-华鑫仿真历史责任核对)前后一致。
+
+- 运行程序、安装文件和 `.runtime/terminal-access-20261216-J4BTyPdK/relay-docs.candidate` 的 SHA256 均为 `74b64b945f75dc3f284693f1cc83f01a8af300b183dee58ec6855525f4102219`。在[11:38 门户](#飞泰入口归入仿真)源码副本仅叠加 `80e380b` 门户改动。回环代理、桌面/手机、配置离线核对通过；`offline-only.json` 不得发布。`before/relay-api` 和 `.runtime/bin/relay-api.previous` 是上一版（`182b30d1…`），回滚需核对后续版本并另获授权。
 - 专用程序 `.runtime/terminal-query-candidate-20261216-DheYiHXV/relayctl` SHA256 `20568152dded6e87853005b6d2a8020c0dc44a2073d8f8697807ef9d6b8aca5e`。不覆盖现有查询 CLI 或定时任务程序。
 
 **启用条件**：默认不挂载。保留原仿真只读账本和通知开关。另需经授权设置 `RELAY_TERMINAL_TEST_QUERY_CONFIG` 指向 0600 或 0400 的绝对路径，文件是仅含下列字段的 JSON。配置或工具核验失败时，原账本及生产 API 仍按原配置提供服务。
