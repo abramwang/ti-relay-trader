@@ -239,7 +239,18 @@ func followTrial(ctx context.Context, service trialCanceller, repo trialOrders, 
 			return errors.New("trial order projection unverified; inspect original identity")
 		}
 		if o.IsTerminal || o.Status.Terminal() || o.CumFilledQty > 0 {
-			return out.Encode(map[string]any{"event": "order_observed", "status": o.Status, "terminal": o.IsTerminal, "filled_qty": o.CumFilledQty, "leaves_qty": o.LeavesQty, "cancel_published": cancelSent, "code": o.RejectCode})
+			result := map[string]any{
+				"event": "order_observed", "gateway_order_id": o.GatewayOrderID,
+				"status": o.Status, "terminal": o.IsTerminal, "filled_qty": o.CumFilledQty,
+				"leaves_qty": o.LeavesQty, "cancel_published": cancelSent, "code": o.RejectCode, "message": o.RejectMessage,
+			}
+			if o.AdapterStatusCode != 0 {
+				result["adapter_status_code"] = o.AdapterStatusCode
+			}
+			if o.AdapterStatusName != "" {
+				result["adapter_status_name"] = o.AdapterStatusName
+			}
+			return out.Encode(result)
 		}
 		if cancelSent || o.Status != trading.OrderStatusWorking || o.OrderID <= 0 || o.OrderStreamID == "" {
 			continue

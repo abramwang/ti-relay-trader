@@ -59,13 +59,48 @@ func TestHuaxinTrialBook(t *testing.T) {
 		}
 	}
 	for _, at := range []time.Time{now.Add(-2 * time.Hour), now.Add(35 * time.Minute), now.Add(24 * time.Hour), now.Add(72 * time.Hour)} {
-		if trialWindow(at, p.ObservationDay) {
+		if trialWindow(at, p.ObservationDay, false) {
 			t.Fatal(at)
 		}
 	}
 	for _, args := range [][]string{{"-execute"}, {"-sender", "file"}, {"-price", "1"}, {"-qty", "200"}, {"-execute", "-execute"}} {
 		if runHuaxinTrial(args, io.Discard) == nil {
 			t.Fatal(args)
+		}
+	}
+}
+
+func TestHuaxinTrialPostClose(t *testing.T) {
+	const day = "2026-12-16"
+	closeAt := time.Date(2026, 12, 16, 7, 0, 0, 0, time.UTC)
+	now := closeAt.Add(15 * time.Minute)
+	s := trialSnapshot{Security: "600000.SH", Instrument: "stock", Schema: "market_snapshot.v1", Phase: "T", Day: 20261216,
+		At: closeAt.Add(2 * time.Second), Level: "level1", Close: "10.4", Last: "10.4",
+		Bids: []trialLevel{{1, "10.38", 300}, {2, "10.37", 100}}, Asks: []trialLevel{{1, "10.4", 100}}}
+	if _, err := s.price(s.Security, day, now); err == nil {
+		t.Fatal("closing quote passed as live")
+	}
+	s.postClose = true
+	if price, err := s.price(s.Security, day, now); err != nil || price != "10.37" {
+		t.Fatal(price, err)
+	}
+	for _, at := range []time.Time{closeAt.Add(-time.Hour), closeAt.Add(4 * time.Minute), closeAt.Add(time.Hour), now.Add(24 * time.Hour)} {
+		if _, err := s.price(s.Security, day, at); err == nil {
+			t.Fatal("accepted outside probe window", at)
+		}
+	}
+	for _, change := range []func(*trialSnapshot){
+		func(v *trialSnapshot) { v.At = closeAt.Add(-time.Second) },
+		func(v *trialSnapshot) { v.At = v.At.Add(-24 * time.Hour) },
+		func(v *trialSnapshot) { v.Day-- },
+		func(v *trialSnapshot) { v.Level = "" },
+		func(v *trialSnapshot) { v.Last = "10.41" },
+		func(v *trialSnapshot) { v.Close, v.Last = "0.00", "0.00" },
+	} {
+		q := s
+		change(&q)
+		if _, err := q.price(q.Security, day, now); err == nil {
+			t.Fatal("accepted invalid closing quote", q)
 		}
 	}
 }
@@ -149,6 +184,21 @@ func TestHuaxinTrialFollow(t *testing.T) {
 	filled.Status, filled.CumFilledQty, filled.LeavesQty, filled.IsTerminal = "filled", 100, 0, true
 	cancelled.Status, cancelled.LeavesQty, cancelled.IsTerminal = "cancelled", 0, true
 	other.CounterSessionID = "prior"
+	t.Run("accepted then broker rejection", func(t *testing.T) {
+		rejected := accepted
+		rejected.Status, rejected.IsTerminal, rejected.RejectCode = "rejected", true, "BROKER_REJECTED"
+		rejected.AdapterStatusCode, rejected.RejectMessage = -10, "counter not accepting orders"
+		obs := &trialObserver{orders: []trading.Order{accepted, rejected}}
+		var buf bytes.Buffer
+		err := followTrial(t.Context(), obs, obs, req, "submit", "current", func(context.Context) error {
+			t.Fatal("accepted receipt is not a working order")
+			return nil
+		}, json.NewEncoder(&buf))
+		var got map[string]any
+		if err != nil || len(obs.sent) != 0 || json.Unmarshal(buf.Bytes(), &got) != nil || got["status"] != "rejected" || got["message"] != rejected.RejectMessage || got["adapter_status_code"] != float64(-10) || got["cancel_published"] != false {
+			t.Fatal(err, obs.sent, buf.String())
+		}
+	})
 	for _, tc := range []struct {
 		name                string
 		orders              []trading.Order

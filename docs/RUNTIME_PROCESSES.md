@@ -313,7 +313,7 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 
 ### 华鑫仿真单笔试验
 
-**仅本机候选，尚未部署。** 与 `test-receipts-review` 分开。收件器始终仅收件，不改变账户表、门户、API、策略或生产配置。仅用授权的单户 TEST 账本。示例只读，不补发查询：
+**仅本机候选，未替换已安装程序；12 月 16 日经明确授权单次运行盘后试验。** 与 `test-receipts-review` 分开。收件器始终仅收件，不改变账户权限、门户、API、策略或生产配置。仅用授权的单户 TEST 账本。示例只读，不补发查询：
 
 ```bash
 "$candidate/relayctl" test-order-trial -config "$ROUTES" -profile "$PROFILE" -account "$ACCOUNT" \
@@ -327,6 +327,12 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 4. 仅同会话、同原报单、原文已落库且无成交的 `working` 可以发一次撤单。先成交则留仓，不反向交易。35 秒是本机观察预算，不是委托有效期。未见终态、部分成交、发布冲突或结果未知时按原身份人工核对，不补报、不重撤；发布成功不等于撤成。
 
 2026-12-16 14:49 左右，只读抽样 13 次，5 个换帧间隔均为 3 秒，观察年龄 2256 至 6448 毫秒，仅代表当时样本。候选最后一次预检 `quote_age_ms=3907`、`quote_max_age_ms=8000`，未发布命令。隔离测试覆盖真实临时 PG/Redis、合成回报、登记原文、消费确认前成交、重复撤单和来源变化；不代表柜台验收。没有改变实盘行情规则。
+
+**单次盘后拒单试验。** 仅在用户明确授权后手动指定 `-post-close-probe`，不得在实时行情不可用时自动降级。仅工作日 15:05 至 16:00 前，要求上海当日 15:00 这一分钟的 Level-1 盘口、最新价与正收盘价相同、两次读取时间及收盘价一致。输出 `meridian_closing_bid2_test_probe`，年龄照实显示，非实时报价。盘中和盘后共用同一日单笔身份；不修改配置中的时段、OC 或其他交易入口。不能预设必然拒绝，若出现未决仍按原单处理。
+
+2026-12-16 15:17:59，使用当日原四查询及收盘买二价执行一笔 100 股限价买入。命令、受理回执、两条订单事件的 Redis 与 TEST 账本原文字节一致，命令已登记发布，消费组 pending/lag 均为 0。先收到 `accepted`，后收到 `-10 / fail`，最终 `rejected / BROKER_REJECTED`，原文“当前状态禁止此项操作”。无成交、无撤单、未补发，仿真门户委托 GET 也返回该状态。仅证明拒单链路，不证明柜台明确给出了休市原因或所有盘外报单都无效。
+
+其后同会话 OC 保持登录，报告 `broker_global_state_rejection`、`accepting_trade_commands=false`、`accepting_cancel_commands=true`。未清状态或重启；临时发送文件已移除，账户交易标志仍为关。下一交易日重新核对会话、准入和四项事实，不能沿用原心跳或收盘价。
 
 ## U4b 仿真账本重读
 
