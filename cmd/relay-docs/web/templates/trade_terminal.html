@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .FuturesOnly}}relay期货量化交易系统{{else}}Relay Trader - 交易终端{{end}}</title>
-  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261215-1">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261216-2">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261209-2">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
@@ -333,14 +333,24 @@
         </div>
         <div class="section-toolbar">
           <h2>持仓</h2>
+          {{if .TestLedger}}
+          <div class="ledger-times" title="账本记录时间（北京时间） · 持仓取本页最新一行">
+            <span>资金 <strong id="ledgerAssetTime">--</strong></span>
+            <span>持仓本页最新 <strong id="ledgerPositionTime">--</strong></span>
+          </div>
+          {{end}}
           <div class="toolbar-actions">
             <label class="date-filter">
               <span>交易日</span>
               <input id="assetTradeDate" inputmode="numeric" placeholder="YYYYMMDD">
             </label>
             <button type="button" id="queryAssetButton">查询</button>
+            {{if .TestLedger}}
+            <button type="button" id="refreshPositionsButton" title="重读仿真账本，不向柜台发查询">重读账本</button>
+            {{else}}
             <button type="button" id="refreshAssetButton">刷新资金</button>
             <button type="button" id="refreshPositionsButton">刷新持仓</button>
+            {{end}}
           </div>
         </div>
         <div class="table-wrap">
@@ -394,8 +404,12 @@
               <input id="ordersTradeDate" inputmode="numeric" placeholder="YYYYMMDD">
             </label>
             <button type="button" id="queryOrdersButton">查询</button>
+            {{if .TestLedger}}
+            <button type="button" id="refreshOrdersButton" title="重读仿真账本，不向柜台发查询">重读账本</button>
+            {{else}}
             <button type="button" id="refreshOrdersButton">刷新委托</button>
             <button type="button" id="refreshFillsButton">刷新成交</button>
+            {{end}}
           </div>
         </div>
         <div class="blotter-content" id="blotterContent"></div>
@@ -1084,7 +1098,7 @@
   <script defer src="{{.TerminalPrefix}}/assets/futures-trading-control.js?v=20261209-1"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261209-1"></script>
   {{end}}
-  <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261216-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261216-2"></script>
   {{if not .TestLedger}}
   <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261208-2"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-logs.js?v=20261209-5"></script>

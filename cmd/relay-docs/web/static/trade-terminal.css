@@ -3035,6 +3035,34 @@ details.performance-lifecycle { display: block; border-top: 1px solid var(--line
 body[data-test-ledger="true"] .account-tabs button.active { border-color: #46cdb3; background: #153632; }
 body[data-test-ledger="true"] .env-badge.test { background: #12493f; color: #8ce9d6; border-color: #318572; }
 #ledgerWarning { color: #ffc784; font-size: 12px; }
+body[data-test-ledger="true"] .portfolio-panel .section-toolbar {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-height: 38px;
+  height: auto;
+}
+body[data-test-ledger="true"] .view-trade .portfolio-panel {
+  grid-template-rows: 62px auto minmax(0, 1fr) auto;
+}
+body[data-test-ledger="true"] #positionsPager {
+  flex-wrap: wrap;
+  height: auto;
+  padding: 4px 8px;
+  gap: 4px 8px;
+  color: #aeb7c7;
+}
+body[data-test-ledger="true"] #positionsPager button { white-space: nowrap; }
+.portfolio-panel .section-toolbar .ledger-times {
+  flex-wrap: wrap;
+  gap: 0 16px;
+  flex: 1 1 205px;
+  color: #aeb7c7;
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.ledger-times span { white-space: nowrap; }
+.ledger-times strong { color: #d4e2ee; font-weight: 500; }
 body[data-test-ledger="true"] .terminal-nav [hidden],
 body[data-test-ledger="true"] .status-strip { display: none; }
 body[data-test-directory] .account-tabs { min-width: 0; }

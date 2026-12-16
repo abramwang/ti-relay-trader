@@ -242,6 +242,12 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 - 任一步 `pending`、`blocked`、`failed` 或 `unknown`，先按原批次去掉执行参数核查。若只完成资金，且持仓可发但未发，显示 `incomplete`。重复调用成对刷新不会补发已有批次的第二步；需要后续处理先核对原记录，再另行授权。`completed` 表示两份完整回包已核实，不是原子快照，也不证明当前登录状态。
 - `command_archive_busy` 表示发布前无法锁定该户账本版本，本步未发出。若收到 `command_archive_unverified` 或 `command_archive_serialization_failure`，应核对 Redis 和账本，不换批次重发。工具更新不向门户提供发布能力。
 
+## U4b 仿真账本重读候选
+
+2026-12-16 已构建，**未部署**。以 09:42 门户源码复建，程序摘要与运行中的 `723de5f8…` 一致。私有 `.runtime/terminal-ledger-time-20261216-hHM8V4RA/` 的 `source/` 仅变更交易页面模板、CSS、JS 及隔离浏览器测试，不含主分支其他绩效文案差异。候选 `relay-docs.candidate` SHA256 为 `3c1390b3efd1f514b6145766549fddc0c94cb718103fc74d3fd2d95ae2e900c7`。原入口测试、API 和桌面、手机浏览器回归通过。
+
+部署须另行授权并复核运行版未变化，仅备份替换和重启门户。保留现有配置、通知开关、生产与 TEST worker、查询工具及账户权限；回退仅恢复备份门户程序，不回退账本。上线核对实盘原按钮、仿真时间和只读请求，不用真实发单或新增柜台查询。
+
 ## 环境切换
 
 下列脚本切换整个旧服务，不用于查看或管理华鑫仿真。华鑫仿真已独立收件，禁止再并行启动指向同一账本的旧 TEST 内嵌同步。

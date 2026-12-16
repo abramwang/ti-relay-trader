@@ -18,6 +18,7 @@ def verify(browser, base, width, height, *, notifications=False):
     mismatch = False
     paper_cash = 222
     paper_positions = []
+    asset_time = "2026-12-15T17:02:03Z"
 
     if notifications:
         page.add_init_script("""
@@ -67,7 +68,8 @@ def verify(browser, base, width, height, *, notifications=False):
             if path.endswith("/asset"):
                 if not path.endswith(f"/{account}/asset"):
                     errors.append(f"crossed asset {path}")
-                data = {"asset": {"account_id": "live" if mismatch else account, "cash_available": paper_cash if paper else 111}}
+                data = {"asset": {"account_id": "live" if mismatch else account, "cash_available": paper_cash if paper else 111,
+                                  "updated_at": asset_time}}
             elif path.endswith("/positions") or path.endswith("/positions/history"):
                 if f"/{account}/positions" not in path:
                     errors.append(f"crossed positions {path}")
@@ -99,6 +101,9 @@ def verify(browser, base, width, height, *, notifications=False):
         expect(page.locator("#accountScopes")).to_contain_text("仿真 1")
         expect(page.locator("#environmentBadge")).to_have_text("实盘")
         expect(page.locator("#availableCash")).to_have_text("111.00")
+        expect(page.locator(".ledger-times")).to_have_count(0)
+        for kind, label in [("Asset", "资金"), ("Positions", "持仓"), ("Orders", "委托"), ("Fills", "成交")]:
+            expect(page.locator(f"#refresh{kind}Button")).to_have_text("刷新" + label)
         check_frame()
         screenshot("live")
         page.fill("#priceInput", "99.99")
@@ -112,9 +117,22 @@ def verify(browser, base, width, height, *, notifications=False):
         expect(page.locator('[data-view-link="batch"]')).not_to_be_visible()
         check_frame()
         screenshot("paper")
+        expect(page.locator("#refreshPositionsButton")).to_have_text("重读账本")
+        expect(page.locator("#refreshOrdersButton")).to_have_text("重读账本")
+        expect(page.locator("#refreshAssetButton, #refreshFillsButton")).to_have_count(0)
+        expect(page.locator("#ledgerAssetTime")).to_have_text("2026-12-16 01:02:03")
+        expect(page.locator("#ledgerPositionTime")).to_have_text("--")
         calls.clear()
         page.click('[data-view-link="asset"]')
+        paper_positions = [
+            {"account_id": "paper", "symbol": "600002", "exchange": "SH", "quantity": 80, "sellable_qty": 60,
+             "updated_at": "2026-12-16T10:03:15+08:00"},
+            {"account_id": "paper", "symbol": "600001", "exchange": "SH", "quantity": 120, "sellable_qty": 100,
+             "updated_at": "2026-12-16T02:03:14Z"},
+        ]
         page.click("#refreshPositionsButton")
+        expect(page.locator("#positionsBody .position-row")).to_have_count(2)
+        expect(page.locator("#ledgerPositionTime")).to_have_text("2026-12-16 10:03:15")
         page.evaluate("document.querySelector('#orderForm').requestSubmit()")
         page.wait_for_function("document.querySelector('#cashAvailable').textContent.includes('222.00')")
         assert any(p.startswith(paper_prefix) for p in calls), calls
@@ -124,12 +142,29 @@ def verify(browser, base, width, height, *, notifications=False):
         assert "terminal_scope=test" in page.locator('[data-view-link="trade"]').get_attribute("href")
         check_frame()
         screenshot("paper-asset")
+        paper_positions = None
+        page.click("#refreshPositionsButton")
+        expect(page.locator("#ledgerWarning")).to_be_visible()
+        expect(page.locator("#positionsBody .empty-state")).to_have_text("持仓账本读取失败")
+        expect(page.locator("#positionsPageInfo")).to_have_text("持仓数量未知")
+        expect(page.locator("#ledgerPositionTime")).to_have_text("--")
+        expect(page.locator("#positionsBody .position-row")).to_have_count(0)
+        paper_positions = []
+        page.click("#refreshPositionsButton")
+        expect(page.locator("#ledgerWarning")).to_be_hidden()
+        expect(page.locator("#positionsBody .empty-state")).to_contain_text("暂无")
+        expect(page.locator("#positionsPageInfo")).to_contain_text("0 条")
+        expect(page.locator("#positionsBody .position-row")).to_have_count(0)
+        expect(page.locator("#ledgerPositionTime")).to_have_text("--")
+        expect(page.locator("#ledgerAssetTime")).to_have_text("2026-12-16 01:02:03")
         if notifications:
             assert page.evaluate("paperStream.path") == paper_prefix + "/v1/events/stream?account_id=paper"
             paper_cash = 223
+            asset_time = "2026-12-16T02:05:46.987Z"
             page.evaluate("emitLedger('relay.connected', ['paper'])")
             expect(page.locator("#footerRedis")).to_contain_text("通知已连接")
             expect(page.locator("#cashAvailable")).to_have_text("223.00")
+            expect(page.locator("#ledgerAssetTime")).to_have_text("2026-12-16 10:05:46")
             calls.clear()
             paper_cash = 224
             page.evaluate("""() => {
@@ -146,6 +181,7 @@ def verify(browser, base, width, height, *, notifications=False):
                                 "quantity": 120, "sellable_qty": 100}]
             page.evaluate("emitLedger('positions.changed', ['paper'])")
             expect(page.locator("#positionsBody .position-row")).to_contain_text("600001")
+            expect(page.locator("#ledgerPositionTime")).to_have_text("--")
             paper_positions = []
             page.evaluate("emitLedger('positions.changed', ['paper'])")
             expect(page.locator("#positionsBody .empty-state")).to_be_visible()
@@ -153,6 +189,15 @@ def verify(browser, base, width, height, *, notifications=False):
             expect(page.locator("#submitOrderButton")).to_be_disabled()
             page.evaluate("emitLedger('relay.gap', ['paper'], 'event_bridge_disconnected')")
             page.evaluate("emitLedger('relay.heartbeat', ['paper'])")
+            expect(page.locator("#footerRedis")).to_contain_text("通知未连接")
+            paper_positions = [{"account_id": "paper", "symbol": "600002", "exchange": "SH",
+                                "quantity": 120, "sellable_qty": 100, "updated_at": "2026-12-16T02:06:45Z"}]
+            page.click("#refreshPositionsButton")
+            expect(page.locator("#ledgerPositionTime")).to_have_text("2026-12-16 10:06:45")
+            paper_positions = []
+            page.click("#refreshPositionsButton")
+            expect(page.locator("#positionsBody .position-row")).to_have_count(0)
+            expect(page.locator("#ledgerPositionTime")).to_have_text("--")
             expect(page.locator("#footerRedis")).to_contain_text("通知未连接")
             paper_cash = 222
             page.evaluate("emitLedger('relay.gap', ['paper'], 'event_bridge_reconnected')")
@@ -163,6 +208,7 @@ def verify(browser, base, width, height, *, notifications=False):
         mismatch = True
         page.click("#refreshPositionsButton")
         expect(page.locator("#ledgerWarning")).to_be_visible()
+        expect(page.locator("#ledgerAssetTime")).to_have_text("--")
         expect(page.locator("#cashAvailable")).not_to_have_text("222.00")
         mismatch = False
         page.click('[data-view-link="orders"]')

@@ -13,6 +13,7 @@
     environment: "unknown",
     asset: null,
     positions: [],
+    ledgerPositionsFailed: false,
     allPositions: [],
     allPositionsAccount: "",
     allPositionsLoadedDate: "",
@@ -478,6 +479,10 @@
       throw error;
     }
     const data = Object.prototype.hasOwnProperty.call(payload, "data") ? payload.data : payload;
+    if (testLedger && /^\/v1\/accounts\/[^/]+\/positions(?:\/history)?(?:\?|$)/.test(path) &&
+        !Array.isArray(data?.positions)) {
+      throw new Error("仿真账本缺少持仓列表");
+    }
     if (scopedTerminal && init.method === "GET" && state.activeAccount && /^\/v1\/(?:accounts\/[^/]+\/(?:asset|positions)|(?:history\/)?(?:orders|fills|transfers)(?:\?|$))/.test(path)) {
       const rows = [data.asset, data.order, ...(data.positions || []), ...(data.orders || []), ...(data.fills || []), ...(data.transfers || [])];
       if (rows.some(row => row && row.account_id !== state.activeAccount) ||
@@ -2060,7 +2065,12 @@
         results[i].status !== "fulfilled" || !results[i].value);
       warning.hidden = failed.length === 0;
       warning.title = failed.join("、") + "缺少有效数据";
-      if (positionsResult.status !== "fulfilled") state.positions = [];
+      state.ledgerPositionsFailed = positionsResult.status !== "fulfilled";
+      if (state.ledgerPositionsFailed) {
+        state.positions = [];
+        state.positionsPage.next = "";
+        resetPositionStats();
+      }
       if (ordersResult.status !== "fulfilled") state.orders = [];
       if (fillsResult.status !== "fulfilled") state.fills = [];
       if (transfersResult.status !== "fulfilled") state.transfers = [];
@@ -2098,7 +2108,7 @@
     }
 
     try {
-      await refreshPositionStatsSource();
+      if (!state.ledgerPositionsFailed) await refreshPositionStatsSource();
     } catch (err) {
       state.positionStatsDirty = true;
       pushLog("warn", "全量持仓统计读取失败", err.message);
@@ -3163,8 +3173,20 @@
     }
   }
 
+  function setLedgerTime(element, timestamp) {
+    if (element.dataset.timestamp === String(timestamp)) return;
+    element.dataset.timestamp = String(timestamp);
+    if (!(timestamp > 0)) {
+      element.textContent = "--";
+      return;
+    }
+    const at = new Date(timestamp);
+    element.textContent = displayDate(businessDateCompact(at)) + " " + formatTime(at);
+  }
+
   function renderMetrics() {
     const asset = state.asset || {};
+    if (testLedger) setLedgerTime(byID("ledgerAssetTime"), timeSortValue(asset.updated_at));
     const liveTotals = livePortfolioTotals();
     const marketValue = liveTotals ? liveTotals.marketValue : asset.market_value;
     const positionProfit = liveTotals ? liveTotals.positionProfit : asset.position_profit;
@@ -3690,8 +3712,13 @@
 
   function renderPositions() {
     const rows = positionTableRows();
+    if (testLedger) {
+      const latest = rows.reduce((max, row) => Math.max(max, timeSortValue(row.updated_at) || 0), 0);
+      setLedgerTime(byID("ledgerPositionTime"), latest);
+    }
     if (rows.length === 0) {
-      els.positionsBody.innerHTML = '<tr><td colspan="11"><div class="empty-state">暂无 ' + escapeHTML(displayDate(selectedAssetTradeDateSafe())) + ' 持仓数据</div></td></tr>';
+      const message = state.ledgerPositionsFailed ? "持仓账本读取失败" : "暂无 " + displayDate(selectedAssetTradeDateSafe()) + " 持仓数据";
+      els.positionsBody.innerHTML = '<tr><td colspan="11"><div class="empty-state">' + escapeHTML(message) + '</div></td></tr>';
       updateSortHeaders("positions");
       renderPositionsPager();
       return;
@@ -4020,6 +4047,12 @@
   }
 
   function renderPositionsPager() {
+    if (state.ledgerPositionsFailed) {
+      els.positionsPageInfo.textContent = "持仓数量未知";
+      els.positionsPrevPage.disabled = true;
+      els.positionsNextPage.disabled = true;
+      return;
+    }
     if (clientPositionPagingEnabled()) {
       const total = state.allPositions.length;
       const start = total > 0 ? (state.positionsPage.page - 1) * state.positionsPage.pageSize + 1 : 0;
@@ -7955,7 +7988,10 @@
   }
 
   async function refreshAccountResource(kind) {
-    if (testLedger) return loadAccountData();
+    if (testLedger) {
+      resetPositionStats();
+      return loadAccountData();
+    }
     if (!state.activeAccount) {
       return;
     }
@@ -8121,6 +8157,11 @@
   }
 
   async function loadPositionsOnly() {
+    if (testLedger) {
+      await loadAccountData();
+      if (state.ledgerPositionsFailed || !state.asset) throw new Error("资金持仓账本不完整");
+      return;
+    }
     const [assetResult, positionsResult] = await Promise.allSettled([
       fetchAssetForSelectedDate(),
       fetchPositionsPage()
@@ -8374,10 +8415,12 @@
       loadQuoteForInput().catch((err) => pushLog("warn", "行情刷新失败", err.message));
       scheduleTradeChartLoad(120);
     });
-    els.refreshAssetButton.addEventListener("click", () => refreshAccountResource("asset"));
+    if (!testLedger) {
+      els.refreshAssetButton.addEventListener("click", () => refreshAccountResource("asset"));
+      els.refreshFillsButton.addEventListener("click", () => refreshAccountResource("fills"));
+    }
     els.refreshPositionsButton.addEventListener("click", () => refreshAccountResource("positions"));
     els.refreshOrdersButton.addEventListener("click", () => refreshAccountResource("orders"));
-    els.refreshFillsButton.addEventListener("click", () => refreshAccountResource("fills"));
     els.queryAssetButton.addEventListener("click", queryPositionsForDate);
     els.queryOrdersButton.addEventListener("click", queryOrdersForDate);
     els.exportAssetButton.addEventListener("click", () => exportAssetPositionsCSV());
@@ -8542,9 +8585,6 @@
     if (testLedger) {
       for (const link of els.viewLinks) if (!ledgerViews.includes(link.dataset.viewLink)) link.hidden = true;
       els.marketSelector.disabled = true;
-      for (const button of [els.refreshAssetButton, els.refreshPositionsButton, els.refreshOrdersButton, els.refreshFillsButton]) {
-        button.title = "重新读取仿真账本";
-      }
     }
     if (futuresOnly || testLedger) {
       els.redisStatus.hidden = true;
