@@ -202,6 +202,11 @@ scripts/relay-test-receipts.sh status "$release" hx-paper-receipts 127.0.0.1:191
 - 两次回执、事件位点相同，累计错误数分别为 3、0。登记未发布为 0，未见未解决的已归档命令。仿真账本交易开关为关，未绑定生产发布者，采样时未见发布锁。
 - 35 条非终态中，9 月的 32 条 `working` 有旧处置记录，11 月 19 日的 3 条 `created` 精确匹配被拒批单；均未查到对应订单事件。9 月 16 日另有 3 条待核对撤单（`accepted` 2、`rejected` 1）未匹配原命令。未核验柜台当前状态，未据旧记录销账。
 
+13:45 用独立候选 `.runtime/hx-activity-20261216-8sm4sdoY/relayctl.next` 再次只读核对（SHA256 `b1a85360d85012512b190a6a43861a4e2a6bacd06cd9592c45c3a1901d21461f`）。未替换收件目录或门户内的工具。下方命令仍为早间版本；使用候选核对时只替换可执行文件路径。
+
+- 新报告将 `command_matched` 和 `target_match` 分列。按账户、交易日及网关委托号找目标；没有该行是 `missing`，已知柜台编号矛盾为 `conflict`，编号不全为 `incomplete`。仅当有效 `order_id` 与非空 `order_stream_id` 都完全相同时为 `matched`，展示账本状态和终态标记。字符串编号保留前导零。
+- 两条 `accepted` 的目标均匹配且账本为 `cancelled`；另外一条报告 `ORDER_NOT_FOUND`，未找到同日目标。三条都不在 35 条历史非终态中。均未匹配原撤单命令，不从目标终态推断撤单因果，也不把拒撤当作目标已撤；三条均保留待核对。回执、事件位点与[当日查询收尾](#华鑫仿真委托与成交核对)一致。
+
 ```bash
 .runtime/terminal-access-20261216-J4BTyPdK/relayctl.review-candidate test-receipts-review \
   -config "$ROUTES" -profile "$PROFILE" -account "$ACCOUNT"

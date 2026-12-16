@@ -40,6 +40,10 @@ type TestCancelGroup struct {
 	Day            string `json:"trade_date"`
 	Status         string `json:"status"`
 	CommandMatched bool   `json:"command_matched"`
+	OrderNotFound  bool   `json:"order_not_found_reported"`
+	TargetMatch    string `json:"target_match"`
+	TargetStatus   string `json:"matched_order_status,omitempty"`
+	TargetTerminal *bool  `json:"matched_order_terminal,omitempty"`
 	Count          int64  `json:"count"`
 }
 
@@ -139,16 +143,35 @@ func (q *TestReceiptQuery) reviewOpenOrders(ctx context.Context, prefix string, 
 }
 
 func (q *TestReceiptQuery) reviewCancels(ctx context.Context, prefix string, report *TestObligations) error {
-	rows, err := q.tx.QueryContext(ctx, `SELECT to_char(a.trade_date,'YYYY-MM-DD'),a.status,
+	// The target's ledger state is not evidence that this particular cancel
+	// caused it. Keep every unresolved attempt, even when both IDs match.
+	rows, err := q.tx.QueryContext(ctx, `WITH attempts AS (
+		SELECT a.*,o.status AS target_status,o.is_terminal AS target_terminal,
+			CASE
+				WHEN o.order_pk IS NULL THEN 'missing'
+				WHEN (a.order_id>0 AND o.order_id>0 AND a.order_id<>o.order_id)
+					OR (btrim(a.order_stream_id)<>'' AND btrim(o.order_stream_id)<>'' AND a.order_stream_id<>o.order_stream_id)
+					THEN 'conflict'
+				WHEN a.order_id>0 AND a.order_id=o.order_id AND btrim(a.order_stream_id)<>''
+					AND a.order_stream_id=o.order_stream_id THEN 'matched'
+				ELSE 'incomplete'
+			END AS target_match
+		FROM order_cancel_attempts a
+		LEFT JOIN orders o ON o.account_id=a.account_id AND o.trade_date=a.trade_date AND o.gateway_order_id=a.gateway_order_id
+		WHERE a.account_id=$2 AND (a.reconciliation_required OR a.status IN ('timeout','outcome_unknown'))
+	)
+	SELECT to_char(a.trade_date,'YYYY-MM-DD'),a.status,
 		EXISTS (SELECT 1 FROM raw_stream_messages c WHERE c.stream_key=$1||':cmd.trade'
 			AND c.account_id=a.account_id AND c.stream_role='cmd.trade' AND c.direction='in'
 			AND c.message_type='command' AND (c.received_at AT TIME ZONE 'Asia/Shanghai')::date=a.trade_date
 			AND c.parse_error IS NULL AND c.body=c.body_text::jsonb AND c.action='order.cancel'
 			AND c.body->>'action'=c.action AND c.body->>'message_id'=a.origin_message_id AND a.origin_message_id<>''
 			AND c.body#>>'{payload,account_id}'=a.account_id AND c.body#>>'{payload,gateway_order_id}'=a.gateway_order_id),
-		count(*) FROM order_cancel_attempts a WHERE a.account_id=$2
-		AND (a.reconciliation_required OR a.status IN ('timeout','outcome_unknown'))
-		GROUP BY 1,2,3 ORDER BY 1,2,3`, prefix, q.account)
+		coalesce(a.code='ORDER_NOT_FOUND',false),a.target_match,
+		CASE WHEN a.target_match='matched' THEN a.target_status ELSE '' END,
+		CASE WHEN a.target_match='matched' THEN a.target_terminal END,
+		count(*) FROM attempts a
+		GROUP BY 1,2,3,4,5,6,7 ORDER BY 1,2,3,4,5,6,7`, prefix, q.account)
 	if err != nil {
 		return err
 	}
@@ -156,7 +179,8 @@ func (q *TestReceiptQuery) reviewCancels(ctx context.Context, prefix string, rep
 	report.Cancellations = []TestCancelGroup{}
 	for rows.Next() {
 		var g TestCancelGroup
-		if err := rows.Scan(&g.Day, &g.Status, &g.CommandMatched, &g.Count); err != nil {
+		if err := rows.Scan(&g.Day, &g.Status, &g.CommandMatched, &g.OrderNotFound, &g.TargetMatch,
+			&g.TargetStatus, &g.TargetTerminal, &g.Count); err != nil {
 			return err
 		}
 		report.Cancellations = append(report.Cancellations, g)

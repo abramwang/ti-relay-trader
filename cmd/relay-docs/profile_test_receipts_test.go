@@ -215,6 +215,37 @@ accounts:
 			report.UnresolvedCancellations != 2 || len(report.Cancellations) != 2 || report.Cancellations[0].CommandMatched {
 			t.Fatalf("wrong outstanding evidence: %+v, %v", report, err)
 		}
+		// "extra" exists on Jan 5, not Jan 6. Its ID must not resolve the
+		// later attempt or hide differences in either native identifier.
+		_, err = db.ExecContext(ctx, `UPDATE orders SET order_id=123, order_stream_id='00123'
+			WHERE account_id='demo' AND gateway_order_id='extra' AND trade_date='2026-01-05';
+			INSERT INTO order_cancel_attempts
+				(attempt_id,account_id,trade_date,gateway_order_id,order_id,order_stream_id,status,code,reconciliation_required,occurred_at)
+			VALUES ('matched','demo','2026-01-05','extra',123,'00123','accepted','OK',true,now()),
+			       ('missing','demo','2026-01-06','extra',123,'00123','rejected','ORDER_NOT_FOUND',true,now()),
+			       ('different','demo','2026-01-05','extra',124,'00123','accepted','OK',true,now()),
+			       ('zeros','demo','2026-01-05','extra',123,'123','accepted','OK',true,now())`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err = redisstream.ReviewTestObligations(ctx, next, "demo")
+		if err != nil || report.UnresolvedCancellations != 6 {
+			t.Fatal("attempts lost", err, report.Cancellations)
+		}
+		counts := map[string]int64{}
+		for _, g := range report.Cancellations {
+			counts[g.TargetMatch] += g.Count
+			if g.TargetMatch == "matched" {
+				if g.TargetStatus != "working" || g.TargetTerminal == nil || *g.TargetTerminal || g.CommandMatched {
+					t.Fatal("unexpected target or command match", g)
+				}
+			} else if g.TargetStatus != "" || g.TargetTerminal != nil || g.OrderNotFound != (g.TargetMatch == "missing") {
+				t.Fatal("incorrect unmatched evidence", g)
+			}
+		}
+		if counts["matched"] != 1 || counts["missing"] != 1 || counts["incomplete"] != 2 || counts["conflict"] != 2 {
+			t.Fatal(counts)
+		}
 		cp, err := repo.GetStreamCheckpoint(ctx, reply)
 		if err != nil || cp.LastStreamID != after.LastStreamID || cp.ErrorCount != after.ErrorCount ||
 			!cp.UpdatedAt.Equal(after.UpdatedAt) || client.XLen(ctx, trade).Val() != 1 || client.XLen(ctx, prefix+":cmd.query").Val() != 0 {
