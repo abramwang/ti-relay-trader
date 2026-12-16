@@ -38,6 +38,7 @@ func TestDayOrderProjection(t *testing.T) {
 		{"repo", ""}, {"listed_fund", ""}, {"post_close_order", "pending_review"},
 		{"non_day", "pending_review"}, {"partial_without_quantity", "pending_review"}, {"wrong_item_count", "pending_review"},
 		{"gateway_only", "day_end_expired"}, {"gateway_conflict", "pending_review"}, {"unknown_validity", "pending_review"},
+		{"foreign_native", "pending_review"}, {"wrong_dealt_code", "pending_review"}, {"withdrawn", "pending_review"},
 		{"wrong_route", "pending_review"}, {"wrong_request", "pending_review"}, {"wrong_session", "pending_review"},
 		{"missing_final", "pending_review"}, {"wrong_day", "pending_review"}, {"missing_count", "pending_review"},
 		{"duplicate_observation", "pending_review"}, {"null_items", "pending_review"}, {"execution_unknown", "pending_review"},
@@ -96,6 +97,13 @@ func TestDayOrderProjection(t *testing.T) {
 				item["gateway_status"] = "filled"
 			case "unknown_validity":
 				item["time_in_force"] = nil
+			case "foreign_native":
+				c.NativeAccountID = o.AccountID + "01"
+				item["account_id"] = o.AccountID + "02"
+			case "wrong_dealt_code":
+				item["adapter_status_name"], item["adapter_status_code"] = "dealt", -7
+			case "withdrawn":
+				item["withdrawn_qty"] = 100
 			case "partial_without_quantity":
 				item["status"] = "partially_filled"
 			case "wrong_item_count":

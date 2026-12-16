@@ -15,6 +15,7 @@ import (
 // final query pages, current fill ledger and cancel attempts in one snapshot.
 type DayOrderCapture struct {
 	RunID                 string
+	NativeAccountID       string
 	StartedAt, CapturedAt time.Time
 	Orders, Fills         DayOrderPages
 	Trades                map[string][]DayOrderTrade
@@ -75,6 +76,33 @@ func (c DayOrderCapture) readPages(ctx context.Context, tx *sql.Tx, route Broker
 	return p, nil
 }
 
+// Legacy Huaxin uses the logical account on the envelope but the native
+// securities account in each row. Only the same capture's routed asset
+// receipt can establish this alias; never guess it from an account suffix.
+func (c DayOrderCapture) nativeAccount(ctx context.Context, tx *sql.Tx, route BrokerCloseRoute, day, observed string, t baselineQueryTerminal) (string, error) {
+	at, err := time.Parse(time.RFC3339Nano, observed)
+	// Use the same two-second clock allowance as the legacy refresh job
+	// only for OC's observation timestamp. Local command/receipt times stay
+	// inside the batch, and the broker_close timestamp must match exactly.
+	if err != nil || !captureBusinessTime("broker_close", day, at) ||
+		at.Before(c.StartedAt.Add(-2*time.Second)) || at.After(c.CapturedAt) || t.ReplyCount != 1 {
+		return "", nil
+	}
+	p, err := c.readPages(ctx, tx, route, day, "account.asset.query", t)
+	if err != nil || len(p.Bodies) != 1 {
+		return "", err
+	}
+	var e baselineReplyEnvelope
+	if ValidateCurrentBaselineSourceJSON(p.Bodies[0]) != nil || json.Unmarshal(p.Bodies[0], &e) != nil ||
+		e.Protocol != "relay.stream.v1" || e.MessageType != "reply" || e.Action != t.Action || e.ResultType != "asset_page" ||
+		e.Status != "completed" || !e.Chunk.IsLast || e.MessageID == "" || e.OriginMessageID != t.MessageID ||
+		e.Route.Env != "prod" || e.Route.AccountID != route.AccountID || e.Route.BrokerID != route.BrokerID ||
+		e.Route.GatewayID != route.GatewayID || !e.ProducedAt.Equal(at) || e.Payload.Account == nil {
+		return "", nil
+	}
+	return e.Payload.Account.AccountID, nil
+}
+
 func (repo *Repository) DayOrderEvidence(ctx context.Context, route BrokerCloseRoute, day string, ids []string) (DayOrderCapture, error) {
 	var empty DayOrderCapture
 	db, ok := repo.exec.(*sql.DB)
@@ -87,10 +115,11 @@ func (repo *Repository) DayOrderEvidence(ctx context.Context, route BrokerCloseR
 	}
 	defer tx.Rollback()
 	var c DayOrderCapture
+	var observed string
 	var raw []byte
 	// Only the published account/day capture, never a newer ad-hoc query or
 	// a report from a different account group, can expire a legacy order.
-	err = tx.QueryRowContext(ctx, `SELECT a.raw_payload->>'run_id',a.captured_at,j.report_json
+	err = tx.QueryRowContext(ctx, `SELECT a.raw_payload->>'run_id',a.captured_at,j.report_json,COALESCE(a.raw_payload#>>'{broker_asset,updated_at}','')
 	FROM asset_snapshots a JOIN job_runs j ON j.trade_date=a.trade_date
 	AND j.report_json->'broker_close_snapshot'->'result'->>'run_id'=a.raw_payload->>'run_id'
 	WHERE a.account_id=$1 AND a.trade_date=$2::date AND a.snapshot_type='broker_close'
@@ -99,7 +128,7 @@ func (repo *Repository) DayOrderEvidence(ctx context.Context, route BrokerCloseR
 	AND j.report_json#>'{trading_day,is_trading_day}'='true'::jsonb
 	AND NOT (j.report_json ? 'relay_job_scope') AND j.report_json->'dry_run'='false'::jsonb
 	AND j.report_json->'skip_refresh'='false'::jsonb
-	ORDER BY j.updated_at DESC LIMIT 1`, route.AccountID, day).Scan(&c.RunID, &c.CapturedAt, &raw)
+	ORDER BY j.updated_at DESC LIMIT 1`, route.AccountID, day).Scan(&c.RunID, &c.CapturedAt, &raw, &observed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return empty, nil
 	}
@@ -143,6 +172,13 @@ func (repo *Repository) DayOrderEvidence(ctx context.Context, route BrokerCloseR
 		if err != nil || !captureBusinessTime("broker_close", day, c.StartedAt) || c.StartedAt.After(c.CapturedAt) {
 			return empty, nil
 		}
+		if !f.AssetFresh {
+			return empty, nil
+		}
+		c.NativeAccountID, err = c.nativeAccount(ctx, tx, route, day, observed, f.Terminals.Asset)
+		if err != nil || c.NativeAccountID == "" || (route.NativeAccountID != "" && route.NativeAccountID != c.NativeAccountID) {
+			return empty, err
+		}
 		c.Orders, err = c.readPages(ctx, tx, route, day, "order.list.query", f.Terminals.Orders)
 		if err != nil {
 			return empty, err
@@ -167,7 +203,7 @@ func (repo *Repository) DayOrderEvidence(ctx context.Context, route BrokerCloseR
 	AND (code='COMMAND_OUTCOME_UNKNOWN' OR status IN ('timeout','outcome_unknown','unknown')
 		OR body#>>'{payload,reconciliation_required}'='true')
 	UNION SELECT COALESCE(m.gateway_order_id,m.body->'payload'->>'gateway_order_id') FROM raw_stream_messages m
-	WHERE m.account_id=$1 AND m.direction='in' AND m.action='order.cancel'
+	WHERE m.account_id=$1 AND m.direction='in' AND m.message_type='command' AND m.action='order.cancel'
 	AND m.received_at >= $4 AND m.received_at < $4::timestamptz + interval '24 hours'
 	AND COALESCE(m.gateway_order_id,m.body->'payload'->>'gateway_order_id')=ANY($3::text[])
 	AND NOT EXISTS (SELECT 1 FROM order_cancel_attempts x WHERE x.account_id=m.account_id AND x.trade_date=$2::date

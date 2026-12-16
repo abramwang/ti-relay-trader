@@ -60,6 +60,7 @@ func TestDayOrdersPostgres(t *testing.T) {
 		order.GatewayOrderID = id
 		if id == "partial" {
 			order.Status = "partially_filled"
+			order.AdapterStatusName, order.AdapterStatusCode = "dealt", -8
 			order.CumFilledQty = 300
 			order.LeavesQty = 700
 		}
@@ -72,6 +73,10 @@ func TestDayOrdersPostgres(t *testing.T) {
 	must(repo.InsertFill(ctx, fill, ledger.StreamRef{Key: prefix + ":event", ID: "10-0"}, ledger.SourceRef{}))
 	must(repo.UpsertOrderCancelAttempt(ctx, ledger.OrderCancelAttempt{AttemptID: "attempt1", AccountID: account, TradeDate: day, GatewayOrderID: "cancel-pending", Status: "accepted", OccurredAt: start}))
 	terms := map[string]any{}
+	// Counter timestamps come from a different clock than local send/receipt
+	// times. In production, the asset observation preceded send by ~75 ms.
+	observed := start.Add(-75 * time.Millisecond)
+	const native = account + "01"
 	archive := func(n int, step, action, result string, items any) {
 		origin := "refresh-" + step
 		cmd := redisstream.NewCommandEnvelope(action, origin, "req-"+step, "req-"+step, "key-"+step, map[string]string{"account_id": account}, start)
@@ -83,14 +88,34 @@ func TestDayOrdersPostgres(t *testing.T) {
 		terms[step] = map[string]any{"account_id": account, "action": action, "success": true, "terminal": true, "terminal_count": 1, "origin_message_id": origin, "reply_count": 1}
 		body := map[string]any{"protocol": "relay.stream.v1", "message_type": "reply", "message_id": "reply-" + step, "origin_message_id": origin, "action": action, "result_type": result, "status": "completed", "code": "OK", "routing": map[string]string{"env": "prod", "broker_id": "huaxin", "gateway_id": "fixture", "account_id": account}, "produced_at": start.Add(time.Second), "chunk": map[string]bool{"is_last": true}, "payload": map[string]any{"items": items}}
 		body["request_id"] = cmd.RequestID
+		if step == "asset" {
+			body["payload"] = map[string]any{"account": map[string]string{"account_id": native}}
+			body["produced_at"] = observed
+		}
 		raw, err := json.Marshal(body)
 		must(err)
 		must(repo.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{StreamRef: ledger.StreamRef{Key: prefix + ":reply", ID: fmt.Sprintf("11-%d", n)}, SourceRef: ledger.SourceRef{OriginMessageID: origin}, Direction: "out", Role: "reply", Action: action, MessageType: "reply", AccountID: account, Body: body, BodyText: string(raw), ReceivedAt: start.Add(2 * time.Second)}))
 	}
-	archive(1, "orders", "order.list.query", "order_page", orders)
-	archive(2, "fills", "fill.list.query", "fill_page", []trading.Fill{fill})
+	archive(0, "asset", "account.asset.query", "asset_page", nil)
+	rawOrders, err := json.Marshal(orders)
+	must(err)
+	var nativeOrders []map[string]any
+	must(json.Unmarshal(rawOrders, &nativeOrders))
+	for _, item := range nativeOrders {
+		item["account_id"] = native
+		item["adapter_status"] = item["adapter_status_name"]
+		delete(item, "adapter_status_name")
+		if item["status"] == "partially_filled" {
+			item["gateway_status"] = "partially_filled"
+		}
+		delete(item, "status")
+	}
+	archive(1, "orders", "order.list.query", "order_page", nativeOrders)
+	nativeFill := fill
+	nativeFill.AccountID = native
+	archive(2, "fills", "fill.list.query", "fill_page", []trading.Fill{nativeFill})
 	const run = "post_close_capture-fixture"
-	must(repo.UpsertAssetSnapshotForDate(ctx, trading.Asset{AccountID: account, UpdatedAt: start}, day, "broker_close", "post_close_capture", map[string]any{"run_id": run, "source": "post_close_capture"}, start.Add(3*time.Second)))
+	must(repo.UpsertAssetSnapshotForDate(ctx, trading.Asset{AccountID: account, UpdatedAt: observed}, day, "broker_close", "post_close_capture", map[string]any{"run_id": run, "source": "post_close_capture", "broker_asset": map[string]any{"updated_at": observed}}, start.Add(3*time.Second)))
 	if rows := get("&status=cancelled"); rows.Count != 0 {
 		t.Fatal("no capture yet", rows)
 	}
@@ -101,7 +126,7 @@ func TestDayOrdersPostgres(t *testing.T) {
 			"accounts": []any{map[string]any{"account_id": account, "asset_snapshot_written": true}},
 		}},
 		"accounts": []any{map[string]any{"account_id": account, "refresh_freshness": map[string]any{
-			"ok": true, "refresh_started_at": start, "query_terminals": terms,
+			"ok": true, "asset_fresh": true, "refresh_started_at": start, "query_terminals": terms,
 		}}},
 	}
 	_, err = repo.UpsertJobRun(ctx, ledger.JobRun{JobName: "post_close_capture", RunID: run, TargetTradeDate: day, Status: "succeeded", StartedAt: start, FinishedAt: start.Add(5 * time.Second), Report: report})
@@ -158,5 +183,12 @@ func TestDayOrdersPostgres(t *testing.T) {
 	must(err)
 	if r := get("&gateway_order_id=zero"); r.Count != 1 || r.Orders[0].DayEnd.Reason != "pending_review" {
 		t.Fatal("filtered query treated as complete", r)
+	}
+	_, err = db.ExecContext(ctx, `UPDATE raw_stream_messages SET body=(body #- '{payload,symbol}') WHERE direction='in' AND action='fill.list.query'`)
+	must(err)
+	_, err = db.ExecContext(ctx, `UPDATE asset_snapshots SET raw_payload=jsonb_set(raw_payload,'{broker_asset,updated_at}',to_jsonb($1::text)) WHERE snapshot_type='broker_close'`, start.Add(-3*time.Second).Format(time.RFC3339Nano))
+	must(err)
+	if r := get("&gateway_order_id=zero"); r.Count != 1 || r.Orders[0].DayEnd.Reason != "pending_review" {
+		t.Fatal("unverified native alias used", r)
 	}
 }

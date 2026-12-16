@@ -3123,7 +3123,7 @@ func buildListOrdersSQL(query trading.OrderQuery) (string, []any) {
 	if query.ApplyDayEnd && query.Status == trading.OrderStatusCancelled {
 		// Include provisional candidates; the service verifies them against
 		// the capture before applying the effective filter and cursor.
-		where = append(where, "(status = 'cancelled' OR (NOT is_terminal AND business_type = 'S' AND gateway_status = 'working' AND lower(trim(adapter_status_name)) = 'queued' AND leaves_qty > 0))")
+		where = append(where, "(status = 'cancelled' OR (NOT is_terminal AND business_type = 'S' AND gateway_status = 'working' AND lower(trim(adapter_status_name)) IN ('queued','dealt') AND leaves_qty > 0))")
 	} else if query.Status != "" {
 		appendFilter("status", query.Status)
 	}

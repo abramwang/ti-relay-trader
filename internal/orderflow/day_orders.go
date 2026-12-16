@@ -25,7 +25,7 @@ type closeKey struct{ account, day string }
 // Limit this projection to the ordinary equity segments; unknown instruments
 // and non-day validity must keep the original order state.
 func ordinaryDayStock(o trading.Order) bool {
-	if !trading.IsQueuedDayOrderExpiryCandidate(o) || len(o.Symbol) != 6 || strings.Trim(o.Symbol, "0123456789") != "" {
+	if !dayOrderCandidate(o) || len(o.Symbol) != 6 || strings.Trim(o.Symbol, "0123456789") != "" {
 		return false
 	}
 	switch o.Exchange {
@@ -37,6 +37,16 @@ func ordinaryDayStock(o trading.Order) bool {
 		return strings.HasPrefix(o.Symbol, "92") || strings.HasPrefix(o.Symbol, "43") || strings.HasPrefix(o.Symbol, "8")
 	}
 	return false
+}
+
+func dayOrderCandidate(o trading.Order) bool {
+	// Huaxin also reports open partial fills as dealt. Only the combination
+	// with a positive remainder and verified individual fills may expire.
+	if o.Status == trading.OrderStatusPartiallyFilled && o.CumFilledQty > 0 && o.AdapterStatusCode == -8 && strings.EqualFold(o.AdapterStatusName, "dealt") {
+		return !o.IsTerminal && o.BusinessType == trading.BusinessTypeStock && o.GatewayStatus == trading.GatewayStatusWorking &&
+			o.LeavesQty > 0 && o.OrderQty-o.CumFilledQty == o.LeavesQty
+	}
+	return trading.IsQueuedDayOrderExpiryCandidate(o)
 }
 
 func (s *Service) dayOrderReader() dayOrderReader {
@@ -121,14 +131,15 @@ type closePage struct {
 		Session string `json:"counter_session_id"`
 		Count   *int   `json:"item_count"`
 		Items   []struct {
-			Account  string                `json:"account_id"`
-			Day      string                `json:"trade_date"`
-			Cum      *int64                `json:"cum_filled_qty"`
-			Leaves   *int64                `json:"leaves_qty"`
-			Terminal bool                  `json:"is_terminal"`
-			Status   trading.OrderStatus   `json:"status"`
-			Gateway  trading.GatewayStatus `json:"gateway_status"`
-			Validity json.RawMessage       `json:"time_in_force"`
+			Account   string                `json:"account_id"`
+			Day       string                `json:"trade_date"`
+			Cum       *int64                `json:"cum_filled_qty"`
+			Leaves    *int64                `json:"leaves_qty"`
+			Terminal  bool                  `json:"is_terminal"`
+			Status    trading.OrderStatus   `json:"status"`
+			Gateway   trading.GatewayStatus `json:"gateway_status"`
+			Validity  json.RawMessage       `json:"time_in_force"`
+			Withdrawn int64                 `json:"withdrawn_qty"`
 		} `json:"items"`
 	} `json:"payload"`
 }
@@ -142,6 +153,12 @@ func decodeDayCapture(c ledger.DayOrderCapture, r ledger.BrokerCloseRoute, day s
 		return empty, false
 	}
 	out := capturedDay{map[string]trading.Order{}, map[string]map[string]ledger.DayOrderTrade{}}
+	if c.NativeAccountID != "" {
+		if r.NativeAccountID != "" && r.NativeAccountID != c.NativeAccountID {
+			return empty, false
+		}
+		r.NativeAccountID = c.NativeAccountID
+	}
 	seen := map[string]bool{}
 	seenOrders := map[string]bool{}
 	session := ""
@@ -198,7 +215,8 @@ func decodeDayCapture(c ledger.DayOrderCapture, r ledger.BrokerCloseRoute, day s
 				// nonterminal observation with an independently dated order can
 				// prove expiry. Keep all other IDs reserved to reject duplicates.
 				var tif string
-				if item.Terminal || item.Gateway != trading.GatewayStatusWorking || item.Cum == nil || item.Leaves == nil ||
+				partial := item.Gateway == "partially_filled" && o.Status == trading.OrderStatusPartiallyFilled && o.CumFilledQty > 0
+				if item.Terminal || (item.Gateway != trading.GatewayStatusWorking && !partial) || item.Cum == nil || item.Leaves == nil || item.Withdrawn != 0 ||
 					(item.Status != "" && item.Status != trading.OrderStatusAccepted && item.Status != trading.OrderStatusWorking && item.Status != trading.OrderStatusPartiallyFilled) ||
 					(item.Status == trading.OrderStatusPartiallyFilled && *item.Cum == 0) ||
 					(item.Validity != nil && (json.Unmarshal(item.Validity, &tif) != nil || !strings.EqualFold(tif, "day"))) ||
@@ -232,12 +250,13 @@ func decodeDayCapture(c ledger.DayOrderCapture, r ledger.BrokerCloseRoute, day s
 func (d capturedDay) matches(o trading.Order, c ledger.DayOrderCapture, closeAt time.Time) bool {
 	id := o.GatewayOrderID
 	p, found := d.orders[id]
-	if !found || c.Blocked[id] || !trading.IsQueuedDayOrderExpiryCandidate(p) || o.LastUpdatedAt.After(c.CapturedAt) ||
+	if !found || c.Blocked[id] || !dayOrderCandidate(p) || o.LastUpdatedAt.After(c.CapturedAt) ||
 		(o.Status == trading.OrderStatusPartiallyFilled && o.CumFilledQty == 0) ||
 		o.RejectCode != "" || p.RejectCode != "" || o.AdapterContext["relay_trade_date_normalized"] == true || p.AdapterContext["relay_trade_date_normalized"] == true ||
 		o.AccountID != p.AccountID || o.Symbol != p.Symbol || o.TradeSide != p.TradeSide || o.Exchange != p.Exchange || !o.Exchange.Valid() ||
 		(o.TradeSide != trading.TradeSideBuy && o.TradeSide != trading.TradeSideSell) || o.LimitPrice != p.LimitPrice ||
 		o.OrderID != p.OrderID || o.OrderStreamID != p.OrderStreamID || o.OrderQty != p.OrderQty ||
+		!strings.EqualFold(o.AdapterStatusName, p.AdapterStatusName) || o.AdapterStatusCode != p.AdapterStatusCode ||
 		(o.CounterSessionID != "" && p.CounterSessionID != "" && o.CounterSessionID != p.CounterSessionID) ||
 		o.CumFilledQty != p.CumFilledQty || o.LeavesQty != p.LeavesQty || o.CumFilledQty < 0 || o.OrderQty-o.CumFilledQty != o.LeavesQty ||
 		o.CancelledQty != 0 || p.CancelledQty != 0 || o.InvalidQty != 0 || p.InvalidQty != 0 || !o.TerminalAt.IsZero() || !p.TerminalAt.IsZero() {
