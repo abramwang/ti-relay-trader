@@ -327,9 +327,11 @@ U3c 同一隔离演练中，`production_job_history_during_paper_outage` 在仿�
 
 [单户净值原子发布](../cmd/relay-docs/nav_publication_test.go)可单独用临时 PostgreSQL 运行，不依赖 Redis。验证并发首发、幂等复用、版本冲突、对账写失败、外层事务中的编码错误、T+1 与人工审核交错。确认输出为 PASS 而非 SKIP。
 
+同一命令覆盖[常规 CLI 成本与净值发布](../cmd/relayctl/performance_rebuild_test.go)。用合成账户与行情核对净值阻断、第二行成本写失败、外层提交失败保留旧版本、重用、修订、成本差异、旧孤立成本及后续日期保护。直接核对成本、净值、对账三张表及失败回执。
+
 ```bash
 RELAY_TEST_PG_BIN=/absolute/path/to/postgresql/bin \
-RELAY_TEST_BASELINE_PATTERN='^TestNAVPublicationIsolated$' \
+RELAY_TEST_BASELINE_PATTERN='^Test(NAVPublicationIsolated|RebuildDay(Isolated|DuplicateAccount))$' \
   bash scripts/test-position-baseline-postgres.sh
 ```
 

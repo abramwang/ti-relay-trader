@@ -99,7 +99,12 @@ PYTHONPATH=src:sdk/python python3 -m relay.jobs.performance_plan \
 
 ## 净值原子发布
 
-常规 `relayctl performance-rebuild` 持久模式按账户和交易日处理。成本账独立提交；只有成本为 `calculated/estimated` 且净值为 `provisional/finalized` 时才发布净值。净值和同日对账在一个事务内写入，后者失败也不会切换当前版本。各户之间不共用发布事务。
+**线上固定 CLI `f0e4105`** 的常规 `relayctl performance-rebuild -persist` 按账户和交易日处理。成本账独立提交；只有成本为 `calculated/estimated` 且净值为 `provisional/finalized` 时才发布净值。净值和同日对账在一个事务内写入，后者失败也不会切换当前版本。各户之间不共用发布事务。
+
+**待发布：主线 `187f409`，固定 CLI 候选 `7c997f7`。** 常规复算为每户每个交易日单独开启可重复读事务。先计算成本、不写行，再计算净值；满足原准入条件才在同一事务内发布净值、同日对账与成本。阻断不留新增成本，任何一项写入失败整体回滚。仅在提交成功后返回持久化回执。多日执行时遇到阻断或错误，停止该户后续日期，其他户独立处理。外部行情不是数据库快照的一部分。这不改变独立成本工具、分组发布或 HTTP 接口。
+
+- 重用净值时按成本桶、证券和交易所核对每一行，忽略计算与写入时间；一致时保留原行及时间。净值内容相同但成本不符、旧成本孤立、已有成本集合或来源改变时，停止本户并核对，不补行、不删除。
+- 新净值版本需要改变成本时，如同户已有后续日期成本或净值，停止并评估后续日期的影响。新逻辑不修复旧版已产生的缺口。遇到提交失败或响应丢失不能推定未写，按原回执与读回机制核对，禁止自动重试。
 
 经济净值回执中 `publication=created` 表示新建版本，`reused` 表示内容一致、复用当前版本。只读试算或跳过发布没有该字段。遇到版本冲突，先核对当前净值、T+1 对账及人工审核结果；提交结果不明时先查账，不要仅凭已写入的成本或任务退出码判定净值发布成功。分组预演不走此写入路径。
 
@@ -131,7 +136,7 @@ relay 每个交易日需要两个稳定流程：
 以下为常规任务的新报告口径。[12月15日晚固定盘后发布程序](RUNTIME_PROCESSES.md#12月15日-e1-发布)，12月16日两户的发布回执和账本已只读核对。尚未切换分组执行，旧报告不回填新证据。
 
 - [固定盘后发布程序](OPERATIONS.md#固定盘后发布程序)后，两条任务不按源码时间重建。执行前校验失败保留采集和结算，任务失败并报告 `publisher_not_started=true`；盘后逐户 `write_status=not_started`，不把旧发布回执用于本次核对。权威任务在需要写入且未通过校验时停止轮询并要求核对。发布程序成功返回时带回校验过的 `relayctl_sha256`，不据此认定账户已发布。
-- 盘后只发布配置名单中本轮 `broker_close` 和 `close` 均成功的账户。流水线持同一绩效锁调用本机 `relayctl performance-rebuild`，随后把同日回执传给 `performance_daily --publication-report`。发布程序异常退出时转入 `--publication-failed`，查看账本、标记写入未知并保留任务失败，不重试。成本账与净值仍是不同的提交边界。
+- 盘后只发布配置名单中本轮 `broker_close` 和 `close` 均成功的账户。流水线持同一绩效锁调用本机 `relayctl performance-rebuild`，随后把同日回执传给 `performance_daily --publication-report`。发布程序异常退出时转入 `--publication-failed`，查看账本、标记写入未知并保留任务失败，不重试。成本与净值的提交范围以[固定 CLI 版本](#净值原子发布)为准。
 - `ok` 是任务执行结果。`performance_summary` 保留兼容的试算分类，`blocked` 包含复核异常；`publication_summary.business_blocked/review_errors` 分列业务阻断和复核异常，二者不重复计数。已证实没有资金或交易活动的干净起点才算 `not_applicable`。
 - `performance_publications[]` 按所选账户列出当前账本状态 `published/blocked/missing/unknown`。试算超时仍核对账本；只有试算可用且账本明确为空才算 `preview_only`。读取失败、日期错、重复行不是空结果。当前存在不代表本轮写入。
 - `write_status` 仅在回执覆盖同日同批、成本已提交、净值主键、版本、状态、公式及行情来源匹配时计 `created/reused`。未要求发布时观察到已有行记 `existing`；其余区分未请求、明确未写、未核验和结果未知。先看账户明细，再看汇总，不能将重叠维度相加。
