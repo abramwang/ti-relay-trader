@@ -254,8 +254,10 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 
 **2026-12-16 源码与隔离验证完成，未发布，未向真实 OC 发指令。** 在 10:59 门户源码副本上仅应用本次门户、终端、工具接口及测试增量，未并入其他工作区功能。候选目录 `.runtime/terminal-query-candidate-20261216-DheYiHXV/`：
 
-- `relay-docs.candidate` SHA256 `37d8a0393f7be3a7d3f0e2aec1c82180a77231da169d676c9f4df929dfe71ee2`。
+- 此目录原 `relay-docs.candidate`（`37d8a039…`）已被下方门户候选替代，不再用于发布。
 - 同目录独立 `relayctl` SHA256 `20568152dded6e87853005b6d2a8020c0dc44a2073d8f8697807ef9d6b8aca5e`。不覆盖现有查询 CLI 或定时任务程序。`offline-only.json` 仅用占位域名和无效代理凭证摘要比对本机配置，**不可用于部署**。
+
+**当前门户候选（未发布）**：`.runtime/terminal-sim-entry-20261216-zml0Zquv/relay-docs.candidate`，SHA256 `182b30d163b043a5419a6f121ccb11d18d1a37221e642d358cbb7486d85ae0f7`。在上述候选上仅调整飞泰入口及测试，专用 CLI 未变。桌面、手机切换及配置离线校验通过。发布后核对默认页和实盘书签无飞泰入口，切到仿真才有「飞泰期货 TEST」，切回实盘后消失。独立期货终端地址和权限不变；仅发布门户不启用下述柜台查询。
 
 **启用条件**：默认不挂载。保留原仿真只读账本和通知开关。另需经授权设置 `RELAY_TERMINAL_TEST_QUERY_CONFIG` 指向 0600 或 0400 的绝对路径，文件是仅含下列字段的 JSON。配置或工具核验失败时，原账本及生产 API 仍按原配置提供服务。
 

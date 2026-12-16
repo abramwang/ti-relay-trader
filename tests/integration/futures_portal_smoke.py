@@ -63,9 +63,12 @@ def main():
             page.route("**/*", guard)
             page.goto(base + "/trade", wait_until="domcontentloaded")
             page.wait_for_function("document.querySelector('#environmentBadge').dataset.environment === 'production'")
-            assert page.locator("#isolatedFuturesLink").is_visible()
+            assert not page.locator("#isolatedFuturesLink, #futuresAccountEntry").count()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 2")
             page.screenshot(path=str(out / f"production-{width}.png"))
+            page.locator('[data-scope="test"]').click()
+            page.locator("body[data-test-ledger=true]").wait_for()
+            assert page.locator("#isolatedFuturesLink").inner_text() == "飞泰期货 TEST · 只读"
             page.locator("#isolatedFuturesLink").click()
             page.wait_for_url(base + "/futures-test/")
             page.locator("#futuresAccountEntry").wait_for(state="visible")

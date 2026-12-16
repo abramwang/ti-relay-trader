@@ -116,17 +116,22 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
         if out:
             page.screenshot(path=Path(out) / f"{name}-{width}.png")
 
-    def check_frame():
+    def check_frame(*extra):
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
-        for selector in ("#accountScopes", "#environmentBadge", "#accountTabs"):
+        for selector in ("#accountScopes", "#environmentBadge", "#accountTabs", *extra):
             box = page.locator(selector).bounding_box()
             assert box and box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (selector, box)
+
+    def check_live():
+        expect(page.locator("#environmentBadge")).to_have_text("实盘")
+        expect(page.locator("#isolatedFuturesLink, #futuresAccountEntry, a[href^='/futures-test/']")).to_have_count(0)
+        assert "/v1/futures/terminal" not in calls
 
     try:
         page.goto(base + "/trade")
         expect(page.locator("#accountScopes")).to_contain_text("仿真 1")
-        expect(page.locator("#environmentBadge")).to_have_text("实盘")
         expect(page.locator("#availableCash")).to_have_text("111.00")
+        check_live()
         expect(page.locator(".ledger-times")).to_have_count(0)
         expect(page.locator("#testQueryButton")).to_have_count(0)
         for kind, label in [("Asset", "资金"), ("Positions", "持仓"), ("Orders", "委托"), ("Fills", "成交")]:
@@ -137,13 +142,17 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
         with page.expect_navigation():
             page.click('[data-scope="test"]')
         expect(page.locator("#environmentBadge")).to_have_text("仿真 · 仅查询" if authorized else "仿真 · 只读账本")
+        link = page.locator("#isolatedFuturesLink")
+        expect(link).to_be_visible()
+        expect(link).to_have_attribute("href", "/futures-test/")
+        expect(link).to_have_text("飞泰期货 TEST")
         expect(page.locator("#testQueryButton")).to_have_count(1 if authorized else 0)
         expect(page.locator("#submitOrderButton")).to_be_disabled()
         expect(page.locator("#orderAccount")).to_have_value("paper")
         expect(page.locator("#availableCash")).to_have_text("222.00")
         expect(page.locator("#priceInput")).not_to_have_value("99.99")
         expect(page.locator('[data-view-link="batch"]')).not_to_be_visible()
-        check_frame()
+        check_frame("#isolatedFuturesLink")
         screenshot("paper")
         expect(page.locator("#refreshPositionsButton")).to_have_text("重读账本")
         expect(page.locator("#refreshOrdersButton")).to_have_text("重读账本")
@@ -288,8 +297,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
         page.click('[data-view-link="asset"]')
         with page.expect_navigation():
             page.click('[data-scope="production"]')
-        expect(page.locator("#environmentBadge")).to_have_text("实盘")
         expect(page.locator("#cashAvailable")).to_have_text("111.00")
+        check_live()
         expect(page.locator("#testQueryButton")).to_have_count(0)
         assert not errors, errors
     except Exception:

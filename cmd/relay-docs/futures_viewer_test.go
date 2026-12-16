@@ -122,14 +122,8 @@ func TestFuturesViewerPageAndProductionLinkRemainSeparate(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	s.handleTradeTerminal(w, httptest.NewRequest("GET", "/trade", nil))
-	if !strings.Contains(w.Body.String(), `id="isolatedFuturesLink"`) || !strings.Contains(w.Body.String(), `data-terminal-prefix=""`) {
-		t.Fatal("production page missing isolated entry or using prefixed API")
-	}
-	s.cfg.Service.FuturesTestViewerURL = ""
-	w = httptest.NewRecorder()
-	s.handleTradeTerminal(w, httptest.NewRequest("GET", "/trade", nil))
-	if strings.Contains(w.Body.String(), `id="isolatedFuturesLink"`) {
-		t.Fatal("disabled temporary mount still has a production entry")
+	if strings.Contains(w.Body.String(), `/futures-test/`) || !strings.Contains(w.Body.String(), `data-terminal-prefix=""`) {
+		t.Fatal("production page exposed TEST entry or used prefixed API")
 	}
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/futures-test/assets/futures-account.js", nil))

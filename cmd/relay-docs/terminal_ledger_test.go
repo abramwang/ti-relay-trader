@@ -87,6 +87,43 @@ func TestTerminalLedgerGuard(t *testing.T) {
 	}
 }
 
+func TestTerminalFuturesEntry(t *testing.T) {
+	live, paper := terminalConfigs()
+	s := &portalServer{cfg: live, logger: slog.Default(), testAccounts: paper.Accounts}
+	const simulation = "/trade?terminal_scope=test&terminal_account=paper"
+	for _, tc := range []struct {
+		path            string
+		viewer, trading bool
+		label           string
+	}{
+		{"/trade", true, true, ""},
+		{"/trade?terminal_scope=production&terminal_account=live", true, true, ""},
+		{simulation, false, false, ""},
+		{simulation, true, false, "飞泰期货 TEST · 只读"},
+		{simulation, true, true, "飞泰期货 TEST"},
+	} {
+		s.cfg.Service.FuturesTestViewerURL = ""
+		if tc.viewer {
+			s.cfg.Service.FuturesTestViewerURL = "http://127.0.0.1:8081"
+		}
+		s.cfg.Service.FuturesTestTradingEnabled = tc.trading
+		w := httptest.NewRecorder()
+		s.handleTradeTerminal(w, httptest.NewRequest("GET", tc.path, nil))
+		body := w.Body.String()
+		if w.Code != http.StatusOK || strings.Contains(body, "/futures-test/") != (tc.label != "") {
+			t.Errorf("incorrect TEST navigation for %+v, status %d", tc, w.Code)
+		}
+		if tc.label != "" && !strings.Contains(body, ">"+tc.label+"</a>") {
+			t.Errorf("missing TEST entry label %q", tc.label)
+		}
+		for _, forbidden := range []string{`id="futuresAccountEntry"`, "data-futures-test-trading", "futures-account.js", "futures-execution.js", "futuresPositionTestControl"} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("securities terminal mounted %s for %+v", forbidden, tc)
+			}
+		}
+	}
+}
+
 func TestProfileWorkerIsolatedTerminalLedger(t *testing.T) {
 	dsn, db := profilePG(t, isolatedPGConfig(t), "terminal_test")
 	_, err := db.ExecContext(t.Context(), `INSERT INTO accounts(account_id,broker_id) VALUES ('paper','huaxin'),('foreign','huaxin');
@@ -246,11 +283,8 @@ func TestTerminalAccountBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := serviceEnvironment
 	live.Service.FuturesTestViewerURL = "http://127.0.0.1:8081"
 	live.Service.FuturesTestTradingEnabled = true
-	serviceEnvironment = "production"
-	defer func() { serviceEnvironment = old }()
 	start := func(notifications, query bool) string {
 		s := &portalServer{cfg: live, testAccounts: cfg.Accounts, testLedgerEvents: notifications, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 		mux := http.NewServeMux()

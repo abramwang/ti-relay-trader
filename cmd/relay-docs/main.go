@@ -1234,17 +1234,11 @@ func (s *portalServer) handleTradeTerminal(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	templateData := map[string]string{
 		"PublicURL":        publicURL,
-		"Environment":      serviceEnvironment,
+		"Environment":      string(s.cfg.Service.Environment),
 		"EnvironmentClass": "test",
 		"EnvironmentLabel": "测试环境",
 	}
-	if s.cfg.Service.FuturesTestViewerURL != "" {
-		templateData["FuturesViewerEnabled"] = "true"
-	}
-	if s.cfg.Service.FuturesTestTradingEnabled {
-		templateData["FuturesTrading"] = "true"
-	}
-	if serviceEnvironment == string(relayconfig.EnvironmentProduction) {
+	if s.cfg.Service.Environment == relayconfig.EnvironmentProduction {
 		templateData["EnvironmentClass"] = "production"
 		templateData["EnvironmentLabel"] = "生产环境"
 	}
@@ -1252,6 +1246,12 @@ func (s *portalServer) handleTradeTerminal(w http.ResponseWriter, r *http.Reques
 	if !s.terminalSelection(r, templateData) {
 		http.NotFound(w, r)
 		return
+	}
+	if templateData["TestLedger"] != "" && s.cfg.Service.FuturesTestViewerURL != "" {
+		templateData["FuturesViewerLabel"] = "飞泰期货 TEST"
+		if !s.cfg.Service.FuturesTestTradingEnabled {
+			templateData["FuturesViewerLabel"] += " · 只读"
+		}
 	}
 	if templateData["TestQuery"] != "" {
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
