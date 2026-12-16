@@ -25,7 +25,7 @@ import (
 
 // No background daemon or public listener. Only the operator running this
 // explicit preflight receives an in-memory session for the loopback check.
-const localCheckHost = "127.0.0.1:19194"
+const localCheckHost = "127.0.0.1:19196"
 
 func localCheckBinding(t *testing.T) (*terminalQuery, string) {
 	t.Helper()
@@ -46,6 +46,20 @@ func TestTerminalQueryLocalOffline(t *testing.T) {
 		t.Skip("requires explicit offline local verification")
 	}
 	localCheckBinding(t)
+}
+
+func TestTerminalQueryLocalPort(t *testing.T) {
+	if os.Getenv("RELAY_PREFLIGHT_LOCAL_VERIFY") != "port" {
+		t.Skip("requires explicit permission to check the loopback port")
+	}
+	localCheckBinding(t)
+	listener, err := net.Listen("tcp4", localCheckHost)
+	if err != nil {
+		t.Fatal("local verification port unavailable; do not install the binding")
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal("local verification port could not be released")
+	}
 }
 
 func TestTerminalQueryLocalPreflight(t *testing.T) {

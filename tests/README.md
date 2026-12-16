@@ -261,13 +261,19 @@ export RELAY_PREFLIGHT_QUERY_CONFIG="$BINDING/verify.json"
 RELAY_PREFLIGHT_LOCAL_VERIFY=offline go test -count=1 ./cmd/relay-docs -run '^TestTerminalQueryLocalOffline$' -v
 ```
 
-离线仅运行固定工具 `check` 和权限核验。以下须另获授权并在门户已挂载同一份 `verify_only` 配置后运行，确认 PASS 而非 SKIP：
+离线仅运行固定工具 `check` 和权限核验。获授权后，先在挂载配置前运行端口预检，短暂绑定并立即释放，不处理请求：
+
+```bash
+RELAY_PREFLIGHT_LOCAL_VERIFY=port go test -count=1 ./cmd/relay-docs -run '^TestTerminalQueryLocalPort$' -v
+```
+
+预检通过后方可在授权范围内挂载同一份 `verify_only` 配置，重启门户，检查以下验收结果为 PASS 而非 SKIP：
 
 ```bash
 RELAY_PREFLIGHT_LOCAL_VERIFY=installed go test -count=1 ./cmd/relay-docs -run '^TestTerminalQueryLocalPreflight$' -v -timeout 60s
 ```
 
-仅临时绑定 `127.0.0.1:19194`，端口占用即停。每次生成独立内存会话，按匿名、授权、匿名复验。只向 `127.0.0.1:9092` 转发选定仿真页和该户 `/access` 两次 GET，不转发默认实盘页、批次、写请求或客户端凭据。检查授权标记、禁缓存、选户及无执行按钮，结束关闭监听。此检查不代替公网未授权访问复验，也不是柜台授权或查询。常规回归 `go test -race ./cmd/relay-docs -run '^TestTerminalLocal'` 只使用临时文件和合成门户。
+仅临时绑定 `127.0.0.1:19196`，端口占用即停。每次生成独立内存会话，按匿名、授权、匿名复验。只向 `127.0.0.1:9092` 转发选定仿真页和该户 `/access` 两次 GET，不转发默认实盘页、批次、写请求或客户端凭据。检查授权标记、禁缓存、选户及无执行按钮，结束关闭监听。此检查不代替公网未授权访问复验，也不是柜台授权或查询。常规回归 `go test -race ./cmd/relay-docs -run '^TestTerminalLocal'` 只使用临时文件和合成门户。
 
 ## 证券账户组隔离
 

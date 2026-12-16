@@ -34,7 +34,7 @@ def prepare(directory, account, routes, tool, expected):
     config = {
         "access_mode": "verify_only",
         "account_id": account,
-        "origin": "http://127.0.0.1:19194",
+        "origin": "http://127.0.0.1:19196",
         "proxy_token_sha256": hashlib.sha256(secret.encode("ascii")).hexdigest(),
         "relayctl": str(tool),
         "relayctl_sha256": expected,
