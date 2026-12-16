@@ -63,9 +63,12 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 		return id
 	}
 	ocSession := "test-session"
+	heartbeatBody := func(at time.Time) string {
+		return fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"heartbeat","message_id":"hb-%d","produced_at":%q,%s,"payload":{"state":"UP","counter_session_id":%q,"broker_ready":true,"redis_ready":true,"accepting_trade_commands":false,"managed_account_id":"demo","pending_query_count":0}}`, at.UnixNano(), at.Format(time.RFC3339Nano), routing, ocSession)
+	}
 	pulse := func(at time.Time) {
 		t.Helper()
-		add(s.HB, fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"heartbeat","message_id":"hb-%d","produced_at":%q,%s,"payload":{"state":"UP","counter_session_id":%q,"broker_ready":true,"redis_ready":true,"accepting_trade_commands":false,"managed_account_id":"demo","pending_query_count":0}}`, at.UnixNano(), at.Format(time.RFC3339Nano), routing, ocSession))
+		add(s.HB, heartbeatBody(at))
 	}
 	pulse(time.Now().Add(-time.Minute))
 	if run("round1", "asset", true, "blocked").Problem != "gateway_not_query_ready" {
@@ -440,7 +443,34 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	if r := resume("paused", originalHB, false); r.State != "ready" || r.Fills == nil || r.Fills.Published {
 		t.Fatal("fills preview", r, r.Fills)
 	}
-	go func() { book <- resume("paused", originalHB, true) }()
+	// Each probe verifies the receiver twice. Advance the heartbeat after
+	// WATCH on the dispatch check, not during the initial read-only preview.
+	withPulse := func(repeated bool) (redisstream.TestActivityReport, int) {
+		checks := 0
+		check := func(ctx context.Context, proof string) error {
+			checks++
+			if checks == 4 || (repeated && checks == 6) {
+				body := heartbeatBody(time.Now())
+				if err := client.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": body}}).Err(); err != nil {
+					return err
+				}
+			}
+			return verify(ctx, proof)
+		}
+		r := redisstream.ContinueTestActivity(ctx, cfg, "demo", "paused", originalHB, true, check)
+		return r, checks
+	}
+	if r, calls := withPulse(true); r.State != "blocked" || calls != 6 || r.Fills == nil || r.Fills.Problem != "hb_not_caught_up" ||
+		r.Fills.Published || client.XLen(ctx, s.CmdQuery).Val() != 16 {
+		t.Fatal("repeated heartbeat drift must stop before publication", calls, r, r.Fills)
+	}
+	pulse(time.Now())
+	verifications := make(chan int, 1)
+	go func() {
+		r, checks := withPulse(false)
+		book <- r
+		verifications <- checks
+	}()
 	fills = readQuery("paused", "fills")
 	reply(fills, "paused-f", "completed", "fill_page", `{"items":[]}`)
 	ack(fills)
@@ -449,6 +479,9 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 			r.Fills.Rows == nil || *r.Fills.Rows != 0 || client.XLen(ctx, s.CmdQuery).Val() != 17 || client.XLen(ctx, s.CmdTrade).Val() != 1 {
 			t.Fatal("unexpected continuation", i, r, r.Fills)
 		}
+	}
+	if checks := <-verifications; checks != 6 {
+		t.Fatal("did not revalidate the full boundary exactly once", checks)
 	}
 	// Exercise the real projection inside a disposable transaction. A fill
 	// from another day cannot attach to this order just because its ID matches.

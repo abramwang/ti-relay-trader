@@ -267,6 +267,8 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 - 两条命令、两条回执及两个准入点之间的 39 条心跳，Redis 和 TEST 账本原文逐条相符，心跳为同会话。查询流 141 → 143，回执流 2392 → 2394；命令组 pending/lag 均零，交易流 35、事件流 2315 及末条 ID 不变。
 - 本机及公网终端接口 12 月 16 日委托、成交、划转均为零。9 月 6/15/16 日及 11 月 19 日的历史非终态分别为 1/20/11/3，与原账本一致；3 条待核对撤单及原批单拒绝仍保留。未重启服务，未报撤、销账或修改权限。未现场验证非空明细。
 
+**后续源码，未替换现场版本：** 对已绑定会话的成对查询，如果在准备发布时只有心跳领先账本，旧位点原文仍匹配且新心跳就绪，释放本次快照后最多重做一次完整预检。要求来源、查询流历史、消费组、回执位点及指定新心跳的 ID 和原文摘要一致。再次漂移、会话变化、事务冲突或发布未知均停止，不重试 EXEC。该路径只在隔离环境验过。
+
 ```bash
 "$candidate/relayctl" test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$ACCOUNT" -batch "$BATCH" -kind activity
 ```

@@ -112,7 +112,27 @@ type querySessionGuard struct {
 	ordersHeartbeat string
 }
 
+type queryBoundary struct {
+	source                    string
+	commands                  ProfileHistory
+	replyID                   string
+	heartbeatID, heartbeatSHA string
+}
+
 func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error, guard querySessionGuard) TestQueryReport {
+	var boundary queryBoundary
+	r := probeTestQueryOnce(ctx, cfg, account, batch, kind, execute, verify, guard, &boundary)
+	// A newer heartbeat can arrive between the PG snapshot and WATCH.
+	// Reopen the snapshot once, only before ReserveArchive or EXEC. Never
+	// retry a transaction conflict or an unconfirmed publication.
+	if execute && guard.session != "" && r.State == "blocked" && r.Problem == "hb_not_caught_up" &&
+		boundary.source != "" && r.MessageID == "" && !r.Published && waitRefresh(ctx) {
+		return probeTestQueryOnce(ctx, cfg, account, batch, kind, execute, verify, guard, &boundary)
+	}
+	return r
+}
+
+func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error, guard querySessionGuard, priorBoundary *queryBoundary) TestQueryReport {
 	r := TestQueryReport{Account: account, Profile: cfg.AccountProfile()}
 	a, ok := testReceiptAccount(cfg, account)
 	if !ok || verify == nil || !testBatch.MatchString(batch) {
@@ -200,11 +220,16 @@ func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind
 		conn.PTTL(ctx, streams.CmdQuery).Val() != -1 {
 		return r.block("command_boundary_changed")
 	}
-	if problem := r.verifyIntake(ctx, cfg, q, conn, binding); problem != "" {
+	boundary := queryBoundary{source: proof, commands: history}
+	problem := r.verifyIntake(ctx, cfg, q, conn, binding, guard.session, &boundary)
+	if problem != "" {
+		if problem == "hb_not_caught_up" && priorBoundary.source == "" {
+			*priorBoundary = boundary
+		}
 		return r.block(problem)
 	}
-	if guard.session != "" && r.session != guard.session {
-		return r.block("batch_gateway_session_changed")
+	if priorBoundary.source != "" && *priorBoundary != boundary {
+		return r.block("query_boundary_changed")
 	}
 	if guard.ordersHeartbeat != "" && !sameOrdersSession(ctx, cfg, conn, streams.HB, prior.CommandID, guard.ordersHeartbeat, r) {
 		return r.block("batch_orders_heartbeat_unverified")
@@ -241,7 +266,7 @@ func sameOrdersSession(ctx context.Context, cfg config.Config, conn *redis.Conn,
 	return true
 }
 
-func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, conn *redis.Conn, binding string) string {
+func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, conn *redis.Conn, binding, session string, boundary *queryBoundary) string {
 	a := cfg.Accounts[0]
 	for _, role := range []string{SuffixReply, SuffixHB} {
 		key := a.StreamPrefix + ":" + role
@@ -252,22 +277,43 @@ func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q
 			return role + "_checkpoint_unverified"
 		}
 		rows, err := conn.XRevRangeN(ctx, key, "+", "-", 1).Result()
-		if err != nil || len(rows) != 1 || len(rows[0].Values) != 1 || rows[0].ID != b.ArchiveID || rows[0].Values["body"] != b.Body {
-			return role + "_not_caught_up"
+		if err != nil || len(rows) != 1 || len(rows[0].Values) != 1 {
+			return role + "_head_unverified"
 		}
-		if role == SuffixHB {
-			now := time.Now()
-			hb, at, err := profileHeartbeat(cfg, a, rows, now)
-			if err != nil || now.Sub(at) > time.Duration(cfg.Operations.HeartbeatStaleSeconds)*time.Second ||
-				strings.Contains(strings.ToLower(hb.StateText), "reconnect") || hb.StateText == "broker_not_ready" ||
-				hb.StateText == "credential_not_ready" || (hb.CredentialStatus != "" && hb.CredentialStatus != "loaded") ||
-				hb.State != "UP" || strings.TrimSpace(hb.CounterSessionID) == "" || hb.PendingQueryCount != 0 ||
-				hb.RedisReady == nil || !*hb.RedisReady || hb.BrokerReady == nil || !*hb.BrokerReady {
-				return "gateway_not_query_ready"
+		if role == SuffixReply {
+			if rows[0].ID != b.ArchiveID || rows[0].Values["body"] != b.Body {
+				return "reply_not_caught_up"
 			}
-			r.HeartbeatID = b.ArchiveID
-			r.session = hb.CounterSessionID
+			boundary.replyID = b.ArchiveID
+			continue
 		}
+		now := time.Now()
+		hb, at, err := profileHeartbeat(cfg, a, rows, now)
+		if err != nil || now.Sub(at) > time.Duration(cfg.Operations.HeartbeatStaleSeconds)*time.Second ||
+			strings.Contains(strings.ToLower(hb.StateText), "reconnect") || hb.StateText == "broker_not_ready" ||
+			hb.StateText == "credential_not_ready" || (hb.CredentialStatus != "" && hb.CredentialStatus != "loaded") ||
+			hb.State != "UP" || strings.TrimSpace(hb.CounterSessionID) == "" || hb.PendingQueryCount != 0 ||
+			hb.RedisReady == nil || !*hb.RedisReady || hb.BrokerReady == nil || !*hb.BrokerReady {
+			return "gateway_not_query_ready"
+		}
+		if session != "" && hb.CounterSessionID != session {
+			return "batch_gateway_session_changed"
+		}
+		body, _ := bodyString(rows[0].Values["body"])
+		boundary.heartbeatID, boundary.heartbeatSHA = rows[0].ID, profileDigest(body)
+		if rows[0].ID != b.ArchiveID {
+			order, err := ledger.CompareCurrentBaselineStreamIDs(rows[0].ID, b.ArchiveID)
+			anchor := ledgerStreamCursor{name: key, lastID: b.ArchiveID, anchor: profileDigest(b.Body)}
+			if err != nil || order <= 0 || checkProfileAnchors(ctx, conn, []ledgerStreamCursor{anchor}) != nil {
+				return "hb_head_unverified"
+			}
+			return "hb_not_caught_up"
+		}
+		if body != b.Body {
+			return "hb_head_unverified"
+		}
+		r.HeartbeatID = b.ArchiveID
+		r.session = hb.CounterSessionID
 	}
 	return ""
 }
