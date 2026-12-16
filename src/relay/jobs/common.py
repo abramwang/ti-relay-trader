@@ -104,6 +104,7 @@ class JobOptions:
     publication_failed: bool = False
     publication_blocked: bool = False
     publisher_sha256: str = ""
+    post_close_report: str = ""
 
 
 def parse_args(job_name: str, description: str) -> JobOptions:
@@ -186,6 +187,8 @@ def parse_args(job_name: str, description: str) -> JobOptions:
         publication.add_argument("--publication-failed", action="store_true", help="review ledger after publisher failure")
         publication.add_argument("--publication-blocked", action="store_true", help="publisher release check failed before launch")
         parser.add_argument("--publisher-sha256", default="", help="verified relayctl digest for this publication")
+    if job_name == "performance_canonical":
+        parser.add_argument("--post-close-report", default="", help="same-day performance_daily evidence for scheduled polls")
     parser.add_argument("--trigger", default="manual", help="job trigger label persisted with --persist, for example cron or manual")
     parser.add_argument(
         "--watermark-retry-until",
@@ -197,6 +200,11 @@ def parse_args(job_name: str, description: str) -> JobOptions:
     parser.add_argument("--output", default="", help="optional JSON report path")
     parser.add_argument("--indent", type=int, default=2, help="JSON indentation; use 0 for compact output")
     args = parser.parse_args()
+    if getattr(args, "post_close_report", "") and args.trigger != "meridian_watermark_poll":
+        parser.error("--post-close-report is only for scheduled watermark polls")
+    if (job_name == "performance_canonical" and args.trigger == "meridian_watermark_poll"
+            and not args.check_job_scope and not args.post_close_report):
+        parser.error("scheduled watermark polls require --post-close-report")
     account_ids = tuple(_split_account_ids(args.account_id or os.getenv("RELAY_ACCOUNT_ID", "")))
     if args.check_job_scope and (args.persist or args.snapshot_only or len(set(account_ids)) != len(account_ids)):
         parser.error("--check-job-scope requires distinct accounts and cannot persist or capture snapshots")
@@ -231,6 +239,7 @@ def parse_args(job_name: str, description: str) -> JobOptions:
         publication_failed=getattr(args, "publication_failed", False),
         publication_blocked=getattr(args, "publication_blocked", False),
         publisher_sha256=getattr(args, "publisher_sha256", ""),
+        post_close_report=getattr(args, "post_close_report", ""),
     )
 
 

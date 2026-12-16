@@ -128,7 +128,7 @@ relay 每个交易日需要两个稳定流程：
 
 ## 绩效任务核验
 
-以下为常规任务的新报告口径。[12月15日晚固定盘后发布程序](RUNTIME_PROCESSES.md#12月15日-e1-发布)，实际结果待下次正常任务核对。尚未切换分组执行，旧报告不回填新证据。
+以下为常规任务的新报告口径。[12月15日晚固定盘后发布程序](RUNTIME_PROCESSES.md#12月15日-e1-发布)，12月16日两户的发布回执和账本已只读核对。尚未切换分组执行，旧报告不回填新证据。
 
 - [固定盘后发布程序](OPERATIONS.md#固定盘后发布程序)后，两条任务不按源码时间重建。执行前校验失败保留采集和结算，任务失败并报告 `publisher_not_started=true`；盘后逐户 `write_status=not_started`，不把旧发布回执用于本次核对。权威任务在需要写入且未通过校验时停止轮询并要求核对。发布程序成功返回时带回校验过的 `relayctl_sha256`，不据此认定账户已发布。
 - 盘后只发布配置名单中本轮 `broker_close` 和 `close` 均成功的账户。流水线持同一绩效锁调用本机 `relayctl performance-rebuild`，随后把同日回执传给 `performance_daily --publication-report`。发布程序异常退出时转入 `--publication-failed`，查看账本、标记写入未知并保留任务失败，不重试。成本账与净值仍是不同的提交边界。
@@ -138,7 +138,15 @@ relay 每个交易日需要两个稳定流程：
 - 当日缺权威日线时可暂用 Level1 并保留降级标记；历史日期不能降级。Meridian [水位契约](MERIDIAN_POSTCLOSE_READINESS_COORDINATION_20260826.md)要求 `/v1/quality/postclose-reference` 的 schema、目标日、状态及股票、ETF、指数三个未复权日线水位均通过。17:10 首查，之后每 10 分钟至 19:10。未就绪不写净值，超时报告上游阻塞。
 - 权威任务独立校验入选资格。仅未发布或明确带 Level1 来源和降级标志的暂定行可进入常规重建；已终审、阻断、来源不明的已有版本不自动改写。记录变更前后主键、版本、净值、盈亏、收益率和差额，默认差额阈值取 50 元和原净值 0.1 bp 中较高者。
 - `poll_finished` 表示停止自动轮询，`canonical_completed` 还要求任务成功且所有适用户均已核验，不能与账户问题同时为真。`canonical_verified_accounts` 与 `canonical_unverified_accounts` 分列。绩效默认截止日引用权威任务时，按该账户及当前版本取证；旧报告至少要证明入选、已发布且未阻断。独立的券商账单、授权重建和已终审规则不变。
-- 定时脚本只读本次新报告。标记 `performance-canonical-YYYYMMDD.done` 表示核验通过，`.review` 表示需核对，`.skipped` 表示不适用。记录日期及排序去重后的账户集合；账户变动、旧标记范围不明或既有完成报告无法核验时停止，不按成功跳过或自动重跑。发布结果未知时核对回执、账本和任务记录，不删除标记换取重发。
+
+### 定时复算选户
+
+**修正待授权部署。** 12 月 15、16 日 Meridian 水位都已就绪，但权威任务把计划的四户全部传给了严格资格检查，因包含已停用户而整批失败。12 月 16 日的普通盘后任务已按采集与结算成功的交集选出两户；一户发布暂定版，一户明确未写。新逻辑只收窄定时任务，不放宽资格或修改手动指定账户的行为。
+
+1. 保持原交易日、水位和固定发布程序校验。定时入口持有与盘后发布共用的绩效锁；锁忙不启动、不写标记。非交易日无需当日盘后报告。水位就绪后，脚本用 `--post-close-report` 指定本机 `performance_daily.json`，与同日唯一 `trigger=post_close_success` 的成功记录核对批次号、生产证券范围、发布程序摘要、户集及逐户回执；不能借用权威复算自身的质量报告。历史窗口已满、来源不明、试跑或结果未知时停止并转人工复核。
+2. `post_close_scope` 记录 `run_id`、原报告 `report_sha256` 及 `configured_account_ids / selected_account_ids / deferred_account_ids`。计划名单是上限；盘后实选须是其非空子集，任何越界或重复均拒绝。未入选账户仅列为推迟，不记成发布或核验成功。重新检查实选账户当前资格；不因停用、缺快照等改变原批次或恢复权限。
+3. 仅对确认未写且仍为空、或原暂定版主键和版本未变化且符合 Level1 降级条件的行考虑重算。费用、成本和估值阻断照常保留。写前任一候选版本不符则整批停止，已核验的权威版本不重写。
+4. 定时脚本只读本次新报告。`performance-canonical-YYYYMMDD.done` 表示实选账户核验通过，`.review` 表示需核对，`.skipped` 表示不适用。标记绑定日期、排序去重后的计划集合及盘后报告摘要。摘要或名单变化、旧标记范围不明、数据库已有终态但无法证明同批完成时停止，不按成功跳过或自动重跑。发布未知时核对回执、账本及任务记录，不删除标记换取重发。
 
 ## 盘前初始化
 
@@ -218,7 +226,7 @@ PYTHONPATH=src:sdk/python python3 -m relay.jobs.performance_canonical --base-url
 PYTHONPATH=src:sdk/python python3 -m relay.jobs.pre_open_init --base-url http://relay-trader.quantstage.com --persist --trigger cron
 PYTHONPATH=src:sdk/python python3 -m relay.jobs.post_close_capture --base-url http://relay-trader.quantstage.com --persist --trigger cron
 PYTHONPATH=src:sdk/python python3 -m relay.jobs.post_close_settlement --base-url http://relay-trader.quantstage.com --target-date YYYYMMDD --persist --trigger post_close_capture_success
-PYTHONPATH=src:sdk/python python3 -m relay.jobs.performance_canonical --base-url http://relay-trader.quantstage.com --target-date YYYYMMDD --account-id ACCOUNT_ID --persist --trigger meridian_watermark_poll
+RELAY_TARGET_DATE=YYYYMMDD RELAY_PERFORMANCE_ACCOUNT_IDS=APPROVED_ACCOUNT_LIST scripts/run-canonical-performance.sh
 ```
 
 `pre_open_init/post_close_capture/post_close_settlement` 共享以下日流程和快照约束；其中账户刷新只由盘前初始化和券商收盘捕获执行，正式结算复用已固化的 `broker_close`：
