@@ -6,12 +6,14 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/terminalquery"
+	"ti-relay-trader/internal/trading"
 	"ti-relay-trader/internal/worker"
 )
 
@@ -87,10 +89,11 @@ func receiptProfile(values map[string]string) (config.Config, error) {
 }
 
 func runTestReceiptsReview(args []string, out io.Writer) error {
-	usage := errors.New("usage: relayctl test-receipts-review -config FILE -profile NAME -account ID")
+	usage := errors.New("usage: relayctl test-receipts-review -config FILE -profile NAME -account ID [-refresh-batch KEY -activity-batch KEY -security-id SYMBOL.EXCHANGE -side B|S -price DECIMAL -qty N]")
 	fs := flag.NewFlagSet("test-receipts-review", flag.ContinueOnError)
-	values := receiptFlags(fs, usage)
-	if fs.Parse(args) != nil || fs.NArg() != 0 || len(values) != 3 {
+	values := receiptFlags(fs, usage, "refresh-batch", "activity-batch", "security-id", "side", "price", "qty")
+	if fs.Parse(args) != nil || fs.NArg() != 0 || (len(values) != 3 && len(values) != 9) ||
+		values["config"] == "" || values["profile"] == "" || values["account"] == "" {
 		return usage
 	}
 	cfg, err := receiptProfile(values)
@@ -99,14 +102,31 @@ func runTestReceiptsReview(args []string, out io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	report, err := redisstream.ReviewTestObligations(ctx, cfg, values["account"])
-	if err != nil {
-		return errors.New("TEST ledger obligations could not be verified; no action taken")
-	}
-	return json.NewEncoder(out).Encode(map[string]any{
+	result := map[string]any{
 		"account_id": values["account"], "profile": cfg.AccountProfile(), "environment": "test",
-		"read_only": true, "execution_authorized": false, "ledger": report,
-	})
+		"read_only": true, "execution_authorized": false,
+	}
+	if len(values) == 9 {
+		qty, err := strconv.ParseInt(values["qty"], 10, 64)
+		if err != nil || qty < 1 || strconv.FormatInt(qty, 10) != values["qty"] {
+			return usage
+		}
+		report, preview, err := redisstream.PreviewTestOrder(ctx, cfg, values["account"], redisstream.TestOrderPlan{
+			RefreshBatch: values["refresh-batch"], ActivityBatch: values["activity-batch"],
+			SecurityID: values["security-id"], Side: trading.TradeSide(values["side"]), Price: values["price"], Qty: qty,
+		})
+		if err != nil {
+			return err
+		}
+		result["ledger"], result["archive_preview"] = report, preview
+	} else {
+		report, err := redisstream.ReviewTestObligations(ctx, cfg, values["account"])
+		if err != nil {
+			return errors.New("TEST ledger obligations could not be verified; no action taken")
+		}
+		result["ledger"] = report
+	}
+	return json.NewEncoder(out).Encode(result)
 }
 
 func runTestReceiptsQuery(args []string, out io.Writer) error {

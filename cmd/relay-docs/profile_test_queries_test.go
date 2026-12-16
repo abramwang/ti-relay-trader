@@ -135,7 +135,7 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	if err := busy.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	next, get, portal := testQueryPortal(t, cfg)
+	next, get, portal, checkPreview := testQueryPortal(t, cfg)
 	consume := func(batch, kind string) redisstream.TestQueryReport {
 		t.Helper()
 		var r redisstream.TestQueryReport
@@ -386,6 +386,37 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 		AND EXISTS(SELECT 1 FROM orders WHERE account_id='demo' AND gateway_order_id='open' AND NOT is_terminal)`).Scan(&projected); err != nil || !projected {
 		t.Fatal("activity projection or prior evidence missing", err)
 	}
+	checkPreview()
+	plan := redisstream.TestOrderPlan{RefreshBatch: terminalBatch, ActivityBatch: "book", SecurityID: "600003.SH", Side: "S", Price: "7.01", Qty: 41}
+	ledgerBefore, err := redisstream.ReviewTestObligations(ctx, cfg, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, preview, err := redisstream.PreviewTestOrder(ctx, cfg, "demo", plan)
+	if err != nil || preview.SellableQty == nil || *preview.SellableQty != 40 || preview.Comparison != "qty_exceeds_sellable" ||
+		preview.Gross != "287.41" || preview.CashAvailable != "701" || len(preview.Sources) != 4 ||
+		preview.Sources[2].Nonterminal == nil || *preview.Sources[2].Nonterminal != 1 || preview.Sources[3].Rows != 1 ||
+		preview.PriorOpenOrders == 0 || preview.DayOpenOrders+preview.PriorOpenOrders != report.NonterminalOrders ||
+		report.NonterminalOrders != ledgerBefore.NonterminalOrders || report.ReplyCursor != ledgerBefore.ReplyCursor {
+		t.Fatalf("isolated archive preview: %+v err=%v, account enabled=%v trading=%v", preview, err, ledgerBefore.LedgerEnabled, ledgerBefore.LedgerTradingEnabled)
+	}
+	plan.Side, plan.Qty = "B", 100
+	_, preview, err = redisstream.PreviewTestOrder(ctx, cfg, "demo", plan)
+	if err != nil || preview.Gross != "701.00" || preview.Comparison != "gross_within_cash" {
+		t.Fatal("cash comparison at exact limit", preview, err)
+	}
+	plan.Side, plan.RefreshBatch = "S", "round2"
+	_, preview, err = redisstream.PreviewTestOrder(ctx, cfg, "demo", plan)
+	if err != nil || preview.SellableQty != nil || preview.Comparison != "position_not_observed" {
+		t.Fatal("empty page fell back to a different batch", preview, err)
+	}
+	plan.RefreshBatch = "concurrent"
+	if _, p, err := redisstream.PreviewTestOrder(ctx, cfg, "demo", plan); err == nil || len(p.Sources) != 0 {
+		t.Fatal("accepted failed asset query or returned partial evidence")
+	}
+	if client.XLen(ctx, s.CmdQuery).Val() != 13 || client.XLen(ctx, s.CmdTrade).Val() != 1 {
+		t.Fatal("preview issued commands")
+	}
 	go func() { book <- activity("other-session", true) }()
 	orders = readQuery("other-session", "orders")
 	previousHB := client.XRevRangeN(ctx, s.HB, "+", "-", 1).Val()[0].ID
@@ -398,6 +429,10 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	}
 	if r := activity("other-session", true); r.State != "incomplete" || r.Fills == nil || r.Fills.Published {
 		t.Fatal("resumed an interrupted activity pair", r)
+	}
+	plan.RefreshBatch, plan.ActivityBatch = terminalBatch, "other-session"
+	if _, p, err := redisstream.PreviewTestOrder(ctx, cfg, "demo", plan); err == nil || p.CashAvailable != "" {
+		t.Fatal("missing fills produced a preview")
 	}
 	resume := func(batch, hb string, send bool) redisstream.TestActivityReport {
 		return redisstream.ContinueTestActivity(ctx, cfg, "demo", batch, hb, send, verify)
@@ -511,7 +546,7 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	}
 }
 
-func testQueryPortal(t *testing.T, cfg config.Config) (func(string, string, string) string, func(string, string), func(string) terminalquery.Result) {
+func testQueryPortal(t *testing.T, cfg config.Config) (func(string, string, string) string, func(string, string), func(string) terminalquery.Result, func()) {
 	t.Helper()
 	live, _ := terminalConfigs()
 	portal := &portalServer{cfg: live, logger: slog.Default()}
@@ -531,7 +566,7 @@ accounts:
 		t.Fatal(err)
 	}
 	t.Cleanup(cleanup)
-	refresh := bindTestTerminalQuery(t, portal, mux, cfg)
+	refresh, checkPreview := bindTestTerminalQuery(t, portal, mux, cfg)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	read := func(key, want string) {
@@ -542,5 +577,5 @@ accounts:
 			t.Fatalf("terminal %s: %d %s", key, out.Code, out.Body.String())
 		}
 	}
-	return accountSSE(t, server.URL+terminalLedgerPrefix, "demo", ""), read, refresh
+	return accountSSE(t, server.URL+terminalLedgerPrefix, "demo", ""), read, refresh, checkPreview
 }

@@ -14,7 +14,7 @@ import (
 
 // Return false only if the command really is absent. Once archived, even
 // -execute is inspection only, independent of current OC availability.
-func inspectTestQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg config.Config, streams Streams, batch, kind string, r *TestQueryReport) bool {
+func inspectTestQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg config.Config, streams Streams, batch, kind string, r *TestQueryReport, observe func(time.Time, EntryEnvelope) bool) bool {
 	cmd := testQueryCommand(cfg.Accounts[0].AccountID, batch, kind, time.Now())
 	id, body, err := q.Find(ctx, cmd.RequestID, cmd.IdempotencyKey)
 	if err != nil {
@@ -72,7 +72,7 @@ func inspectTestQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg confi
 			r.block("reply_archive_missing")
 			return true
 		}
-		n, ok := testQueryPage(cfg, streams, cmd, reply, raw, &activity)
+		n, ok := testQueryPage(cfg, streams, cmd, reply, raw, &activity, observe)
 		if !ok {
 			r.block("reply_page_unverified")
 			return true
@@ -99,7 +99,7 @@ func inspectTestQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg confi
 	return true
 }
 
-func testQueryPage(cfg config.Config, streams Streams, cmd CommandEnvelope, reply ledger.CommandReplyStatus, raw []byte, activity *testActivityRows) (int, bool) {
+func testQueryPage(cfg config.Config, streams Streams, cmd CommandEnvelope, reply ledger.CommandReplyStatus, raw []byte, activity *testActivityRows, observe func(time.Time, EntryEnvelope) bool) (int, bool) {
 	msg := redis.XMessage{ID: reply.StreamID, Values: map[string]any{"body": string(raw)}}
 	a, err := validateProfileMessage(cfg, ledgerStreamCursor{name: streams.Reply, role: SuffixReply}, msg)
 	if err != nil || a.AccountID != reply.AccountID {
@@ -115,6 +115,9 @@ func testQueryPage(cfg config.Config, streams Streams, cmd CommandEnvelope, repl
 		return 0, true
 	}
 	e.nativeAccountID = a.NativeAccountID
+	if observe != nil && !observe(parseTime(cmd.SentAt), e) {
+		return 0, false
+	}
 	if cmd.Action == ActionOrderList || cmd.Action == ActionFillList {
 		return activity.addPage(e, raw)
 	}

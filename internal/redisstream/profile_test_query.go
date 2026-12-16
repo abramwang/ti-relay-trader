@@ -87,6 +87,10 @@ func testReceiptAccount(cfg config.Config, account string) (config.AccountRouteC
 // ReviewTestObligations never opens a Redis connection or requires a running
 // receiver. The configured DB number is part of the existing ledger binding.
 func ReviewTestObligations(ctx context.Context, cfg config.Config, account string) (ledger.TestObligations, error) {
+	return reviewTestObligations(ctx, cfg, account, nil)
+}
+
+func reviewTestObligations(ctx context.Context, cfg config.Config, account string, preview *TestOrderPreview) (ledger.TestObligations, error) {
 	a, ok := testReceiptAccount(cfg, account)
 	if !ok || cfg.Database.DSN == "" || !strings.HasSuffix(cfg.Database.ExpectedName, "_test") {
 		return ledger.TestObligations{}, ledger.ErrLedgerCaptureBinding
@@ -104,7 +108,11 @@ func ReviewTestObligations(ctx context.Context, cfg config.Config, account strin
 		return ledger.TestObligations{}, err
 	}
 	defer q.Close()
-	return q.ReviewObligations(ctx, binding)
+	report, err := q.ReviewObligations(ctx, binding)
+	if err == nil && preview != nil {
+		err = preview.readArchive(ctx, cfg, q, report)
+	}
+	return report, err
 }
 
 type querySessionGuard struct {
@@ -157,13 +165,13 @@ func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, 
 	}
 	defer q.Close()
 	streams := NewStreams(a.StreamPrefix)
-	if inspectTestQuery(ctx, q, cfg, streams, batch, kind, &r) {
+	if inspectTestQuery(ctx, q, cfg, streams, batch, kind, &r, nil) {
 		return r
 	}
 	var prior TestQueryReport
 	priorKind := map[string]string{"positions": "asset", "fills": "orders"}[kind]
 	if priorKind != "" {
-		if !inspectTestQuery(ctx, q, cfg, streams, batch, priorKind, &prior) || prior.State != "completed" {
+		if !inspectTestQuery(ctx, q, cfg, streams, batch, priorKind, &prior, nil) || prior.State != "completed" {
 			return r.block("batch_" + priorKind + "_not_completed")
 		}
 	}

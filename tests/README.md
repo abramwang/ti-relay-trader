@@ -297,6 +297,8 @@ U4b `TestProfileWorkerIsolatedTestReceipts` 使用临时华鑫仿真账本验证
 
 子用例 `explicit_queries` 在同一临时库使用合成 OC 消费查询，验证旧心跳、错接收器、来源变化、并发、未 ACK、查询失败与缺归档阻断；资金、分页持仓、空末页和下一批完整空仓经实际 worker、PG 通知、门户 SSE 和 HTTP 回读，核对交易流、账户设置及原拒单不变。浏览器用例 `TestTerminalAccountBrowser` 另用模拟通知验证新行出现和清除；两者均不替代现场验收。
 
+同一用例使用已归档的四类回包验证[单笔预演](../docs/RUNTIME_PROCESSES.md#华鑫仿真单笔预演)，覆盖资金等于委托金额、可卖量不足、指定空持仓批次不能借用别批记录、失败资金及未完成成交查询。实际 CLI 验证只读输出、禁止执行及策略参数、命令流不变。`go test ./internal/redisstream -run TestOrderPreview` 另测上海跨日、精度、同号异市场、可卖量为零和重复目标。
+
 该子用例还编译真实 `relayctl`，从门户处理器调用专用入口，对照已绑定账户和路由。覆盖工具摘要错误、路由被替换、GET 零发送、POST 资金后持仓、重复原批次 GET/POST 不重发，以及空末页合并和交易流未动。`TestTerminalQueryAccess` 单测覆盖来源、代理凭证、额外参数、并发与意图头拒绝。
 
 同一子用例对[委托与成交核对](../docs/RUNTIME_PROCESSES.md#华鑫仿真委托与成交核对)独立验证预检零发送、委托多页与空末页、非终态统计、成交明细替换汇总、历史委托保留、失败及会话变化不续发。临时库回滚事务另验跨日错配成交不能关联。`go test ./internal/redisstream -run 'TestActivity|TestReceipt'` 覆盖明细缺失、跨页重复、同成交号不同委托、成分划转分列与环境边界。

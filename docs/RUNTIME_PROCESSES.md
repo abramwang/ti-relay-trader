@@ -292,6 +292,21 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 4. 核对两条命令与各页原文、唯一成功末页、收件位点及终端显示。`orders.completed_rows` 和 `orders.nonterminal_order_rows` 是本次返回的委托行及其中的非终态行；`fills.completed_rows` 只计回包成交明细，成分划转另列 `component_transfer_rows`。收件按既有规则更新 TEST 账本，不能把委托派生的汇总成交再算一次。
 5. 再核对历史责任和交易流。两个查询不是同一时点的快照；未返回旧订单不证明已撤、已成交或未执行。即使完整返回两张空表，也不自动销账或开放交易。
 
+### 华鑫仿真单笔预演
+
+**仅源码和隔离测试，未包含在 13:57 的运维工具中。** 使用已知批次号，对华鑫仿真单户普通证券买卖做金额、可卖量比对。仅本机运行，不能经门户或 SDK 调用。示例中的两个批次分别来自原资金持仓刷新和委托成交核对，不能用新编号补发。
+
+```bash
+"$release/relayctl" test-receipts-review -config "$ROUTES" -profile "$PROFILE" -account "$ACCOUNT" \
+  -refresh-batch "$REFRESH_BATCH" -activity-batch "$ACTIVITY_BATCH" \
+  -security-id 600003.SH -side S -qty 100 -price 7.01
+```
+
+- 六个附加参数须一起提供。只接受六位代码及 SH/SZ/BJ、B/S、正整数数量和正十进制价格（整数至多 12 位，小数至多 8 位）。不接收策略、执行开关或报撤身份。不带六个参数仍为原历史责任报告。
+- 在一个 TEST 账本只读事务内核对账户、绑定和四项原命令及全部回包，使用上海当日发送和产生的完整页。任何一项失败、未完、跨日或来源不符都不输出试算。`archive_preview.sources` 逐项给出原命令 ID、末条回执位点、产生时间和行数。四项并非柜台原子快照，不证明同会话、实时性或旧委托已终结。
+- 买入按原始 `cash_available` 比较不含费用的价乘量。卖出只比较同证券同交易所的明确 `sellable_qty`；有零值就显示零，缺该持仓时为 `null` 和 `position_not_observed`，重复目标或目标字段缺失拒绝试算。不会使用其他批次、最新投影或补估资金替代。账本未决按原交易日区分今日和历史，和指定查询里的非终态行数分开显示。
+- 始终 `execution_authorized=false`，不查 Redis 或柜台、不写账本、不发指令。未校验价格档位、委托单位、手续费、冻结及实时风险；比较结果不授予报撤权限。授权后的现场核验只使用同日已存批次，过日或证据不全则停止。
+
 ## U4b 仿真账本重读
 
 2026-12-16 10:59 经授权只替换并重启门户。以 09:42 门户源码复建，摘要与原程序 `723de5f8…` 一致。仅叠加 `33a92fd` 的交易页面模板、CSS、JS 及隔离浏览器测试，不含主分支其他绩效文案差异。发布物、安装文件和新进程可执行文件 SHA256 均为 `3c1390b3efd1f514b6145766549fddc0c94cb718103fc74d3fd2d95ae2e900c7`。

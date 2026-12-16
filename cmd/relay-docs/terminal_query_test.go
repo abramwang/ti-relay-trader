@@ -178,7 +178,7 @@ func TestTerminalQueryVerificationOnly(t *testing.T) {
 	}
 }
 
-func bindTestTerminalQuery(t *testing.T, s *portalServer, mux *http.ServeMux, cfg config.Config) func(string) terminalquery.Result {
+func bindTestTerminalQuery(t *testing.T, s *portalServer, mux *http.ServeMux, cfg config.Config) (func(string) terminalquery.Result, func()) {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "relayctl")
@@ -219,6 +219,37 @@ accounts:
 		strings.Contains(string(raw), cfg.Database.DSN) || strings.Contains(string(raw), cfg.Redis.URL) ||
 		strings.Contains(string(raw), "gateway_order_id") || strings.Contains(string(raw), "body_text") {
 		t.Fatal("TEST obligations tool did not return a scoped read-only summary")
+	}
+	checkPreview := func() {
+		t.Helper()
+		args := append(review.Args[1:], "-refresh-batch", terminalBatch, "-activity-batch", "book",
+			"-security-id", "600003.SH", "-side", "S", "-qty", "40", "-price", "7.01")
+		call := func(args []string) ([]byte, error) {
+			cmd := exec.CommandContext(t.Context(), bin, args...)
+			cmd.Env = []string{}
+			return cmd.Output()
+		}
+		raw, err := call(args)
+		var got struct {
+			ReadOnly   bool  `json:"read_only"`
+			Authorized *bool `json:"execution_authorized"`
+			Preview    struct {
+				Comparison string `json:"comparison"`
+				Sellable   int64  `json:"observed_sellable_qty"`
+			} `json:"archive_preview"`
+		}
+		if err != nil || json.Unmarshal(raw, &got) != nil || !got.ReadOnly || got.Authorized == nil || *got.Authorized ||
+			got.Preview.Comparison != "qty_within_sellable" || got.Preview.Sellable != 40 ||
+			strings.Contains(string(raw), "body_text") || strings.Contains(string(raw), "gateway_order_id") ||
+			strings.Contains(string(raw), cfg.Database.DSN) || strings.Contains(string(raw), cfg.Redis.URL) {
+			t.Fatal("unexpected TEST preview CLI response", err)
+		}
+		args = args[:len(args):len(args)]
+		for _, bad := range [][]string{args[:len(args)-2], append(args, "-execute"), append(args, "-strategy-id", "fixture"), append(args, "-account", "outside")} {
+			if out, err := call(bad); err == nil || len(out) != 0 {
+				t.Fatal("invalid preview accepted")
+			}
+		}
 	}
 	for _, change := range []func(*terminalQueryOptions){
 		func(o *terminalQueryOptions) { o.Origin = "http://public.invalid" },
@@ -267,5 +298,5 @@ accounts:
 			t.Errorf("private CLI response rejected: %d", w.Code)
 		}
 		return r
-	}
+	}, checkPreview
 }
