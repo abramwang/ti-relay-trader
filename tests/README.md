@@ -277,7 +277,7 @@ RELAY_PREFLIGHT_LOCAL_VERIFY=installed go test -count=1 ./cmd/relay-docs -run '^
 
 ## 本机单批仿真查询
 
-仅供[本机操作](../docs/RUNTIME_PROCESSES.md#本机单批查询候选)，不安装代理或自动任务。`RELAY_TERMINAL_BROWSER_PYTHON` 指向已安装 Playwright 和 Chromium 的 Python。先运行使用合成门户的 `go test -race -count=1 ./cmd/relay-docs -run '^TestTerminalLocalBrowser$' -v`，确认未跳过。覆盖默认只读、单批提交、完整空仓、重执行拒绝、GET 核对原批次、错来源和响应丢失时保留批次。
+仅供[本机操作](../docs/RUNTIME_PROCESSES.md#本机单批查询验收)，不安装代理或自动任务。`RELAY_TERMINAL_BROWSER_PYTHON` 指向已安装 Playwright 和 Chromium 的 Python。先运行使用合成门户的 `go test -race -count=1 ./cmd/relay-docs -run '^TestTerminalLocalBrowser$' -v`，确认未跳过。覆盖默认只读、单批提交、完整空仓、重执行拒绝、GET 核对原批次、错来源和响应丢失时保留批次。
 
 离线准备时仅在全新受限目录按上节生成命令额外指定 `--prepare-query`，`RELAY_PREFLIGHT_QUERY_CONFIG` 指向 `$BINDING/query.json`。保留上节两个本地配置路径变量，运行 `go test -count=1 ./cmd/relay-docs -run '^TestTerminalQueryFilesOffline$' -v`。已有候选不再生成。验收密钥和查询密钥必须不同。
 
