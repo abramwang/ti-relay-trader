@@ -226,9 +226,13 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 
 ## U4b 华鑫仿真成对刷新
 
-**候选工具，未部署。** 不影响上面的两笔现场查询。升级只需要替换独立收件目录内的 `relayctl`，保留原程序，不停启 worker、门户或 OC，不迁移账本。部署及发送新批次分别需要授权。现场已用候选工具对上述同一批次只读回查，资金、持仓均 `completed`，两步 `published_this_call=false`。
+**2026-12-16 已上线，单户成对刷新验证通过。** 经授权用 `2103f1f` 重建并仅替换上述 TEST 收件目录的 `relayctl`。程序 SHA256 为 `2baa156d2ec1a3edb25fc09b7da9d56d8daba771861e0e9a62154add97be38ea`，与候选版一致。旧工具留在私有 `.runtime/huaxin-pair-20261216-yg2WHT8p/relayctl.before`。生产门户、生产 worker、仿真收件进程及配置未变，未操作 OC、权限或交易。
 
-`test-receipts-query` 支持 `-kind refresh` 时，以下命令仅预检新批次的资金查询，或回查原批次两步结果：
+- 北京时间 10:45:19 资金命令 `1797389119794-0`，一页一条，回执 `1797389119802-0`。10:45:22 持仓命令 `1797389122041-0`，30 个单行页加空成功末页 `1797389122080-1`。同一批次只读回查均为 `completed`、`published_this_call=false`。
+- 两条命令和 32 条回包的 Redis 原文逐条与 TEST 账本相同。公网浏览器收到一条资金和三条持仓通知，末次对应空末页，最终显示 30 条。通知数量由收件分批决定，不代表页数。本机与公网核对资金原值、补估口径及逐条持仓数量、可卖量和更新时间通过。
+- 两命令组 pending、lag 均为零，交易和事件流尾不变，原非终态委托及历史错误仍保留。未做线上故障注入。若需回退，先核对新批次责任并另行授权，仅恢复旧工具；旧版不含发布前版本行保护，勿用其重发或回滚账本。
+
+以下命令仅预检新批次的资金查询，或回查原批次两步结果：
 
 ```bash
 "$release/relayctl" test-receipts-query -config "$release/routes.yaml" -profile hx-paper-receipts -account "$ACCOUNT" -batch "$BATCH" -kind refresh
