@@ -294,7 +294,7 @@ func TestTerminalAccountBrowser(t *testing.T) {
 		if query {
 			digest := sha256.Sum256([]byte(proxyFixture()))
 			host := server.Listener.Addr().String()
-			s.testQuery = &terminalQuery{account: "paper", origin: "http://" + host, host: host, tokenDigest: digest[:]}
+			s.testQuery = &terminalQuery{account: "paper", mode: terminalAllowQuery, origin: "http://" + host, host: host, tokenDigest: digest[:]}
 		}
 		server.Start()
 		t.Cleanup(server.Close)

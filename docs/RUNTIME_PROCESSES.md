@@ -260,21 +260,23 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 
 ## U4b 仿真终端柜台查询候选
 
-**2026-12-16 门户代码已发布，接口未挂载，未向真实 OC 发指令。** 专用工具与配置仅完成离线核验，候选目录 `.runtime/terminal-query-candidate-20261216-DheYiHXV/`：
+**2026-12-16 11:38 门户包含旧查询代码，接口未挂载，未向真实 OC 发指令。** 新的代理验证模式尚未发布。专用工具与配置仅完成离线核验，候选目录 `.runtime/terminal-query-candidate-20261216-DheYiHXV/`：
 
 - 此目录原 `relay-docs.candidate`（`37d8a039…`）已由[11:38 门户版本](#飞泰入口归入仿真)替代，不再用于发布。
-- 同目录独立 `relayctl` SHA256 `20568152dded6e87853005b6d2a8020c0dc44a2073d8f8697807ef9d6b8aca5e`。不覆盖现有查询 CLI 或定时任务程序。`offline-only.json` 仅用占位域名和无效代理凭证摘要比对本机配置，**不可用于部署**。
+- 代理验证候选 `.runtime/terminal-access-20261216-J4BTyPdK/relay-docs.candidate`，SHA256 `74b64b945f75dc3f284693f1cc83f01a8af300b183dee58ec6855525f4102219`。在 11:38 门户源码副本仅叠加模式、权限验收及测试。回环代理、桌面/手机、配置离线核对通过；该目录的 `offline-only.json` 仅用于离线核对，不得发布。
+- 专用程序 `.runtime/terminal-query-candidate-20261216-DheYiHXV/relayctl` SHA256 `20568152dded6e87853005b6d2a8020c0dc44a2073d8f8697807ef9d6b8aca5e`。不覆盖现有查询 CLI 或定时任务程序。
 
 **启用条件**：默认不挂载。保留原仿真只读账本和通知开关。另需经授权设置 `RELAY_TERMINAL_TEST_QUERY_CONFIG` 指向 0600 或 0400 的绝对路径，文件是仅含下列字段的 JSON。配置或工具核验失败时，原账本及生产 API 仍按原配置提供服务。
 
 | 字段 | 要求 |
 | --- | --- |
+| `access_mode` | 必填。首轮仅 `verify_only`；`query` 须另行批准。旧配置缺模式、新配置遇旧程序或字段重复均拒绝挂载。不得为兼容旧程序删除此字段 |
 | `account_id`、`routes` | 唯一授权的华鑫仿真逻辑号和 TEST 独立收件清单绝对路径。清单中对应组必须只有该账户、`test_receive_only: true`、禁交易。账户、网关、前缀、数据库名及完整连接配置须与门户挂载的 TEST 来源一致 |
 | `relayctl`、`relayctl_sha256` | 专用程序绝对路径和小写摘要。Linux 通过已校验的文件描述符执行，不调用 shell、不继承门户环境、不给浏览器通用发布器 |
 | `origin`、`proxy_token_sha256` | 受保护的精确 HTTPS 来源（不含路径），或仅本机使用的回环 IP HTTP 来源。摘要对应独立随机代理令牌，令牌至少 32 字符，与生产及凭据管理密钥分开，不存入网页、URL 或 Git |
 
 1. 只允许来自同机回环的可信代理。代理须先鉴权并核实该操作人有此账户查询权，覆盖客户端传入的 `X-Relay-Test-Query-Access`，仅给授权的 `/trade` 页面及该户 `/terminal-query/` 请求注入专用令牌，保留 Host 和原始 Origin，关闭缓存、自动重试及敏感头日志。代理超时须长于 40 秒。没有这个入口时保持关闭，不在普通 HTTP 站点公开授权，也不把令牌交给浏览器。
-2. [离线核对](../tests/README.md#仿真门户在线验收)后，另获授权才核对已部署门户、备份并启用受限配置。仅重启门户，不改收件进程、生产任务、权限、OC 或数据库。核对未授权访问没有按钮且请求被拒，受保护入口仅所选仿真账户可见，实盘及飞泰不变。
+2. [离线核对](../tests/README.md#仿真门户在线验收)后经授权备份并部署支持 `verify_only` 的门户与受限配置。仅重启门户，不改收件进程、生产任务、权限、OC 或数据库。此模式只在启动时运行工具 `check`，无批次执行函数。经授权的对应仿真页和单户 `GET /terminal-query/v1/accounts/{account_id}/access` 返回 `X-Relay-Test-Query-Mode: verify_only`，后者为空正文 204；未授权、错户及实盘页不返回此标记。此时仍无柜台按钮，所有批次 GET/POST 均拒绝。用[代理验收](../tests/README.md#仿真门户在线验收)核验后另获授权才切换 `query` 并重启；不得以模式标记推断 OC 就绪或账户可交易。
 3. 真实查询需另获本次两笔授权。点击一次“查询柜台”，只允许同源、指定意图头、无参数无正文的 POST，按 `web-` 加 32 位小写十六进制批次号调用既有成对流程。并发拒绝，断页不杀正在归档的工具。原批次 GET 只核对；超时、结果不明不新发。核对本次资金、持仓分页、账本和通知，两组 pending/lag 与交易流尾；旧未决不作销账。
 4. 停用时先关代理入口、核对在途批次，再按授权撤销该配置并仅恢复对应门户版本。保留原批次、位点、Redis 和账本；用[成对刷新工具](#u4b-华鑫仿真成对刷新)按同一批次不带 `-execute` 回查。独立收件和生产服务不因停用而切换环境。
 

@@ -26,6 +26,11 @@ func proxyFixture() string { return strings.Repeat("fixture-", 5) }
 // Check only local configuration and a pinned release. No portal, network
 // connection, command preflight, or command publication is started here.
 func TestTerminalQueryFilesOffline(t *testing.T) {
+	preflightTerminalQuery(t)
+}
+
+func preflightTerminalQuery(t *testing.T) *terminalQuery {
+	t.Helper()
 	path := os.Getenv("RELAY_PREFLIGHT_QUERY_CONFIG")
 	if path == "" {
 		t.Skip("requires a private offline query configuration")
@@ -49,6 +54,7 @@ func TestTerminalQueryFilesOffline(t *testing.T) {
 	if err := s.bindTerminalQuery(http.NewServeMux(), path); err != nil || s.testQuery == nil {
 		t.Fatal("offline terminal binding check failed")
 	}
+	return s.testQuery
 }
 
 func terminalTestRequest(method string) *http.Request {
@@ -63,7 +69,7 @@ func terminalTestRequest(method string) *http.Request {
 func TestTerminalQueryAccess(t *testing.T) {
 	digest := sha256.Sum256([]byte(proxyFixture()))
 	var modes []string
-	q := &terminalQuery{account: "demo", host: "operator.invalid", origin: terminalTestOrigin, tokenDigest: digest[:],
+	q := &terminalQuery{account: "demo", mode: terminalAllowQuery, host: "operator.invalid", origin: terminalTestOrigin, tokenDigest: digest[:],
 		run: func(_ context.Context, mode, batch string) (terminalquery.Result, error) {
 			modes = append(modes, mode)
 			return terminalquery.Result{Batch: batch}, nil
@@ -112,6 +118,66 @@ func TestTerminalQueryAccess(t *testing.T) {
 	}
 }
 
+func TestTerminalQueryConfigModes(t *testing.T) {
+	const valid = `{"access_mode":"verify_only","origin":"https://operator.invalid","account_id":"demo","proxy_token_sha256":"hash","relayctl":"/tool","relayctl_sha256":"hash","routes":"/routes"}`
+	for _, raw := range []string{
+		`{}`, valid + `{}`, strings.Replace(valid, `"access_mode":"verify_only",`, "", 1),
+		strings.Replace(valid, "verify_only", "anything", 1),
+		strings.Replace(valid, `"verify_only"`, `null`, 1),
+		strings.Replace(valid, `"verify_only"`, `"verify_only","access_mode":"query"`, 1),
+		strings.Replace(valid, `"demo"`, `"demo","account_id":"other"`, 1),
+		strings.Replace(valid, `"demo"`, `"demo","unexpected":"extra"`, 1),
+	} {
+		var opt terminalQueryOptions
+		if opt.decode(strings.NewReader(raw)) == nil {
+			t.Fatal("ambiguous or invalid configuration accepted")
+		}
+	}
+	for _, mode := range []string{terminalVerifyOnly, terminalAllowQuery} {
+		var opt terminalQueryOptions
+		if opt.decode(strings.NewReader(strings.Replace(valid, "verify_only", mode, 1))) != nil || opt.AccessMode != mode {
+			t.Fatal("explicit mode rejected", mode)
+		}
+	}
+}
+
+func TestTerminalQueryVerificationOnly(t *testing.T) {
+	digest := sha256.Sum256([]byte(proxyFixture()))
+	q := &terminalQuery{account: "demo", host: "operator.invalid", mode: terminalVerifyOnly, tokenDigest: digest[:],
+		run: func(context.Context, string, string) (terminalquery.Result, error) {
+			t.Fatal("verification must never invoke the tool")
+			return terminalquery.Result{}, nil
+		}}
+	const access = terminalQueryPrefix + "demo/access"
+	for _, tc := range []struct {
+		method, path string
+		allowed      bool
+	}{
+		{"GET", access, true}, {"POST", access, false}, {"GET", terminalQueryPrefix + "live/access", false},
+		{"GET", access + "?extra", false}, {"GET", terminalTestPath, false}, {"POST", terminalTestPath, false},
+	} {
+		for _, authorized := range []bool{true, false} {
+			r := terminalTestRequest(tc.method)
+			r.URL.Path, r.URL.RawQuery, _ = strings.Cut(tc.path, "?")
+			if !authorized {
+				r.Header.Del(terminalProxyHeader)
+			}
+			w := httptest.NewRecorder()
+			q.ServeHTTP(w, r)
+			if w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("access response cacheable")
+			}
+			if tc.allowed && authorized {
+				if w.Code != 204 || w.Body.Len() != 0 || w.Header().Get(terminalModeHeader) != terminalVerifyOnly {
+					t.Fatal("missing verification response")
+				}
+			} else if w.Code != 404 || w.Header().Get(terminalModeHeader) != "" {
+				t.Fatalf("unexpected response to %+v, authorized=%t", tc, authorized)
+			}
+		}
+	}
+}
+
 func bindTestTerminalQuery(t *testing.T, s *portalServer, mux *http.ServeMux, cfg config.Config) func(string) terminalquery.Result {
 	t.Helper()
 	dir := t.TempDir()
@@ -129,7 +195,7 @@ accounts:
   - {account_id: demo, environment: test, asset_class: securities, broker_id: huaxin, gateway_id: group, redis_profile: paper, enabled: true}
 `, cfg.Worker.HealthAddr, cfg.Redis.URL, cfg.Database.DSN)
 	path := filepath.Join(dir, "query.json")
-	opt := terminalQueryOptions{Account: "demo", Origin: terminalTestOrigin, ProxyDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(proxyFixture()))),
+	opt := terminalQueryOptions{Account: "demo", AccessMode: terminalAllowQuery, Origin: terminalTestOrigin, ProxyDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(proxyFixture()))),
 		Program: bin, ProgramDigest: fmt.Sprintf("%x", sha256.Sum256(code)), Routes: filepath.Join(dir, "routes.yaml")}
 	save := func(file string, body []byte) {
 		t.Helper()
@@ -153,6 +219,15 @@ accounts:
 		}
 	}
 	body, _ := json.Marshal(opt)
+	verifier := opt
+	verifier.AccessMode = terminalVerifyOnly
+	checkBody, _ := json.Marshal(verifier)
+	save(path, checkBody)
+	checkServer := &portalServer{testLedgerEvents: true, testQueryScopes: s.testQueryScopes}
+	if err := checkServer.bindTerminalQuery(http.NewServeMux(), path); err != nil ||
+		checkServer.testQuery == nil || checkServer.testQuery.run != nil {
+		t.Fatal("verify-only configuration failed to isolate the runner")
+	}
 	save(path, body)
 	if err := s.bindTerminalQuery(mux, path); err != nil {
 		t.Fatal(err)

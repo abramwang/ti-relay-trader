@@ -241,7 +241,9 @@ python3 tests/integration/terminal_notifications_smoke.py --origin "$PORTAL_ORIG
 
 使用全新浏览器上下文直达仿真页。仅允许同源 GET，核对 TEST 账户、禁用报单、五类账本首次读取及补读、单户 SSE 连接和至少一次心跳；按 Chromium 连接 ID 区分 Meridian 行情与账本事件。随后点击“重读账本”，核对五类 GET、资金时间及报单仍禁用。持仓只有一页时，另核对行数和本页最新时间。不会发柜台刷新、制造回报或打印业务行。该检查不能代替新业务回报或故障恢复验收。
 
-**仿真终端主动查询（仅离线）：** `RELAY_PREFLIGHT_PORTAL`、`RELAY_PREFLIGHT_TEST_LEDGER` 和 `RELAY_PREFLIGHT_QUERY_CONFIG` 分别指定本机已核对的主站、TEST 和[专用配置](../docs/RUNTIME_PROCESSES.md#u4b-仿真终端柜台查询候选)绝对路径后，运行 `go test -count=1 ./cmd/relay-docs -run '^TestTerminalQueryFilesOffline$' -v`。该用例仅用固定摘要的工具执行 `check`，不连接 Redis、数据库或柜台，不验证线上代理。浏览器用例 `TestTerminalAccountBrowser` 需设置 `RELAY_TERMINAL_BROWSER_PYTHON`，使用回环合成响应验证失败、重载、只查原批次、异户拒绝及实盘切换。线上只读脚本不会点击柜台查询。
+**仿真终端主动查询（离线）：** `RELAY_PREFLIGHT_PORTAL`、`RELAY_PREFLIGHT_TEST_LEDGER` 和 `RELAY_PREFLIGHT_QUERY_CONFIG` 分别指定本机已核对的主站、TEST 和[专用配置](../docs/RUNTIME_PROCESSES.md#u4b-仿真终端柜台查询候选)绝对路径后，运行 `go test -count=1 ./cmd/relay-docs -run '^TestTerminalQuery(FilesOffline|ProxyLoopback)$' -v`。前者仅用固定摘要的工具执行 `check`，后者使用临时回环代理；不连接业务 Redis、数据库或柜台。浏览器用例 `TestTerminalAccountBrowser` 需设置 `RELAY_TERMINAL_BROWSER_PYTHON`，使用回环合成响应验证失败、重载、只查原批次、异户拒绝及实盘切换。
+
+**代理验收（单独授权，仅读 GET）：** 使用上述三个变量且配置为 `access_mode=verify_only`。另设 `RELAY_PREFLIGHT_OPERATOR_SESSION` 指向临时 0400/0600 JSON 的绝对路径。文件只含匹配的 `origin`、`account_id` 和该操作者已获授权的短期 `authorization` 或 `cookie` 请求头值（二选一），不是代理到门户的令牌。不得写入仓库、参数或日志。运行 `go test -count=1 ./cmd/relay-docs -run '^TestTerminalQueryProxyPreflight$' -v`，确认 PASS 而非 SKIP。依次以匿名、已登录、再匿名核对同源默认页、仿真页和 `/access`，要求未授权没有模式标记、授权响应禁缓存、所有页面无查询按钮。拒绝重定向，不访问批次路径。现场还需核实代理自身的身份校验、按户授权和敏感头覆盖策略。
 
 ## 证券账户组隔离
 

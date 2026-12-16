@@ -151,8 +151,11 @@ func (s *portalServer) terminalSelection(r *http.Request, data map[string]string
 			data["EnvironmentClass"] = "test"
 			data["EnvironmentLabel"] = "仿真 · 只读账本"
 			if s.testQuery != nil && s.testQuery.account == id && s.testQuery.authorized(r) {
-				data["TestQuery"] = s.testQuery.origin
-				data["EnvironmentLabel"] = "仿真 · 仅查询"
+				data["TestQueryMode"] = s.testQuery.mode
+				if s.testQuery.mode == terminalAllowQuery {
+					data["TestQuery"] = s.testQuery.origin
+					data["EnvironmentLabel"] = "仿真 · 仅查询"
+				}
 			}
 			return true
 		}

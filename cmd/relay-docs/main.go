@@ -1253,7 +1253,8 @@ func (s *portalServer) handleTradeTerminal(w http.ResponseWriter, r *http.Reques
 			templateData["FuturesViewerLabel"] += " · 只读"
 		}
 	}
-	if templateData["TestQuery"] != "" {
+	if mode := templateData["TestQueryMode"]; mode != "" {
+		w.Header().Set(terminalModeHeader, mode)
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	}
 	if err := tradeTerminalTemplate.Execute(w, templateData); err != nil {

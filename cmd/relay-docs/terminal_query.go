@@ -24,8 +24,12 @@ import (
 
 const terminalProxyHeader = "X-Relay-Test-Query-Access"
 const terminalQueryPrefix = "/terminal-query/v1/accounts/"
+const terminalModeHeader = "X-Relay-Test-Query-Mode"
+const terminalVerifyOnly = "verify_only"
+const terminalAllowQuery = "query"
 
 type terminalQueryOptions struct {
+	AccessMode    string `json:"access_mode"`
 	Account       string `json:"account_id"`
 	Origin        string `json:"origin"`
 	ProxyDigest   string `json:"proxy_token_sha256"`
@@ -36,12 +40,43 @@ type terminalQueryOptions struct {
 
 type terminalQuery struct {
 	account, origin, host string
+	mode                  string
 	tokenDigest           []byte
 	run                   func(context.Context, string, string) (terminalquery.Result, error)
 	mu                    sync.Mutex
 }
 
 var errTerminalQuery = errors.New("terminal TEST query configuration or tool could not be verified")
+
+// The config is a flat, exact set of strings. Reject duplicate keys rather
+// than letting a later value override the verifier's account or mode.
+func (o *terminalQueryOptions) decode(r io.Reader) error {
+	fields := map[string]*string{
+		"access_mode": &o.AccessMode, "account_id": &o.Account, "origin": &o.Origin,
+		"proxy_token_sha256": &o.ProxyDigest, "relayctl": &o.Program,
+		"relayctl_sha256": &o.ProgramDigest, "routes": &o.Routes,
+	}
+	d := json.NewDecoder(r)
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return errTerminalQuery
+	}
+	for d.More() {
+		tok, err := d.Token()
+		key, ok := tok.(string)
+		dest := fields[key]
+		if err != nil || !ok || dest == nil || d.Decode(dest) != nil || *dest == "" {
+			return errTerminalQuery
+		}
+		delete(fields, key)
+	}
+	if tok, err := d.Token(); err != nil || tok != json.Delim('}') || len(fields) != 0 || d.Decode(new(any)) != io.EOF {
+		return errTerminalQuery
+	}
+	if o.AccessMode != terminalVerifyOnly && o.AccessMode != terminalAllowQuery {
+		return errTerminalQuery
+	}
+	return nil
+}
 
 // Only a local authenticated proxy can grant access. A bare public portal,
 // client scope flags and forwarded scheme/identity headers grant nothing.
@@ -68,13 +103,11 @@ func (s *portalServer) bindTerminalQuery(mux *http.ServeMux, path string) error 
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 8192 {
+	if err != nil || !info.Mode().IsRegular() || (info.Mode().Perm() != 0400 && info.Mode().Perm() != 0600) || info.Size() > 8192 {
 		return errTerminalQuery
 	}
 	var opt terminalQueryOptions
-	d := json.NewDecoder(file)
-	d.DisallowUnknownFields()
-	if d.Decode(&opt) != nil || d.Decode(new(any)) != io.EOF {
+	if opt.decode(file) != nil {
 		return errTerminalQuery
 	}
 	scope := s.testQueryScopes[opt.Account]
@@ -88,14 +121,17 @@ func (s *portalServer) bindTerminalQuery(mux *http.ServeMux, path string) error 
 	if err != nil || len(token) != sha256.Size {
 		return errTerminalQuery
 	}
-	q := &terminalQuery{account: opt.Account, origin: opt.Origin, host: u.Host, tokenDigest: token}
-	q.run = func(ctx context.Context, mode, batch string) (terminalquery.Result, error) {
+	q := &terminalQuery{account: opt.Account, origin: opt.Origin, host: u.Host, tokenDigest: token, mode: opt.AccessMode}
+	run := func(ctx context.Context, mode, batch string) (terminalquery.Result, error) {
 		return opt.call(ctx, terminalquery.Request{Account: opt.Account, Scope: scope, Mode: mode, Batch: batch})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if result, err := q.run(ctx, "check", ""); err != nil || result.State != "configured" {
+	if result, err := run(ctx, "check", ""); err != nil || result.State != "configured" {
 		return errTerminalQuery
+	}
+	if q.mode == terminalAllowQuery {
+		q.run = run
 	}
 	mux.Handle(terminalQueryPrefix, q)
 	s.testQuery = q
@@ -134,10 +170,18 @@ func (o terminalQueryOptions) call(ctx context.Context, req terminalquery.Reques
 
 func (q *terminalQuery) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	path := terminalQueryPrefix + q.account + "/refresh/"
-	batch, ok := strings.CutPrefix(r.URL.Path, path)
-	if !q.authorized(r) || !ok || !terminalquery.WebBatch.MatchString(batch) ||
-		r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 {
+	if !q.authorized(r) || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 {
+		http.NotFound(w, r)
+		return
+	}
+	base := terminalQueryPrefix + q.account
+	if r.Method == http.MethodGet && r.URL.Path == base+"/access" {
+		w.Header().Set(terminalModeHeader, q.mode)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	batch, ok := strings.CutPrefix(r.URL.Path, base+"/refresh/")
+	if q.mode != terminalAllowQuery || q.run == nil || !ok || !terminalquery.WebBatch.MatchString(batch) {
 		http.NotFound(w, r)
 		return
 	}
