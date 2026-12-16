@@ -231,6 +231,16 @@ LD_LIBRARY_PATH=/home/ti-relay-trader/.runtime/redis-isolated-tools/extracted/us
 
 11-21续读增量完成后，上述扩大回归`-race`通过（190.000秒），全量`go test ./...`、`go vet ./...`及CTP worker/capture构建通过；共享Redis用例仍跳过，所有容量/故障输入仅临时PG和本地Redis合成数据。
 
+## 仿真门户在线验收
+
+只在已授权访问的门户执行。使用安装 Playwright 及 Chromium 的 Python，显式指定同源门户和已显示的数字仿真账户，不传入密码：
+
+```bash
+python3 tests/integration/terminal_notifications_smoke.py --origin "$PORTAL_ORIGIN" --account "$TEST_ACCOUNT"
+```
+
+使用全新浏览器上下文直达仿真页。仅允许同源 GET，核对 TEST 账户、禁用报单、五类账本首次读取及补读、单户 SSE 连接和至少一次心跳；按 Chromium 连接 ID 区分 Meridian 行情与账本事件。不会发柜台刷新、制造回报或打印业务行。该检查不能代替新业务回报或故障恢复验收。
+
 ## 证券账户组隔离
 
 U4b `TestProfileWorkerIsolatedTestReceipts` 使用临时华鑫仿真账本验证仅收件绑定：未消费命令和错误摘要阻断，保留早期归档、非终态委托及有原文的批单拒绝。追加心跳和新资金回执后重启，核对收件位点、原错误、单写者以及命令流未变。不会访问现用账户。
