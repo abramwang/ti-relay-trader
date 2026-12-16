@@ -283,3 +283,84 @@ func TestProfileWorkerIsolatedBindingOutcomes(t *testing.T) {
 	archive("4-0", "order.cancel", "cancel", "failed", `{"origin_message_id":"cancel","status":"failed","code":"COMMAND_OUTCOME_UNKNOWN"}`)
 	check(true)
 }
+
+func TestProfileWorkerIsolatedBindingCancelEvidence(t *testing.T) {
+	pg, _ := profileTestInputs(t)
+	_, db := profilePG(t, pg, "cancel_evidence_test")
+	ctx, repo := t.Context(), ledger.NewRepository(db)
+	for _, tc := range []struct {
+		name, change string
+	}{
+		{"confirmed", ""},
+		{"no terminal event", "missing"},
+		{"unrelated attempt", "origin"},
+		{"different native order", "native"},
+		{"another trading day", "day"},
+		{"still awaiting reconciliation", "pending"},
+		{"unknown outcome", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := "demo-" + strings.ReplaceAll(tc.name, " ", "-")
+			prefix := "relay:test:v1:huaxin:" + account
+			origin := "cancel-" + account
+			common := fmt.Sprintf(`"protocol":"relay.stream.v1","produced_at":"2026-01-05T02:05:00Z",
+				"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q}`, account, account)
+			target := fmt.Sprintf(`"account_id":%q,"gateway_order_id":"one","order_id":123,"order_stream_id":"00123"`, account)
+			cmd := `{` + common + `,"message_type":"command","message_id":"` + origin + `","action":"order.cancel","payload":{` + target + `}}`
+			if err := repo.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{
+				StreamRef: ledger.StreamRef{Key: prefix + ":cmd.trade", ID: "1-0"}, Direction: "in", Role: "cmd.trade",
+				MessageType: "command", Action: "order.cancel", AccountID: account, Body: []byte(cmd), BodyText: cmd,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			apply := func(role, id, body string) {
+				t.Helper()
+				got := redisstream.ProcessLedgerEntry(ctx, repo, prefix+":"+role, id, map[string]any{"body": body})
+				if got.Archived != 1 || got.ParseErrors+got.LedgerErrors+got.Skipped != 0 {
+					t.Fatalf("invalid fixture %s: %+v", id, got.SkipReasons)
+				}
+			}
+			check := func(want bool) {
+				t.Helper()
+				view, err := ledger.BeginProfileReview(ctx, db, "cancel_evidence_test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer view.Close()
+				if open, err := view.UnresolvedCommands(ctx, prefix); err != nil || open != want {
+					t.Fatalf("unresolved=%v want %v: %v", open, want, err)
+				}
+			}
+			reply := `{` + common + `,"message_id":"receipt","message_type":"reply","origin_message_id":"` + origin + `",
+				"action":"order.cancel","status":"accepted","code":"OK","result_type":"order_action_receipt",
+				"payload":{` + target + `,"cancel_status":"accepted","code":"OK","reconciliation_required":true}}`
+			if tc.change == "unknown" {
+				reply = strings.Replace(reply, `"code":"OK"`, `"code":"COMMAND_OUTCOME_UNKNOWN"`, 1)
+			}
+			apply("reply", "2-0", reply)
+			check(true)
+			// A projected terminal order alone cannot resolve an outstanding attempt.
+			if tc.change != "missing" {
+				apply("event", "3-0", `{`+common+`,"message_type":"event","message_id":"order","event_type":"order.event",
+				"event_name":"order.event","payload":{`+target+`,"symbol":"600000","exchange":"SH","trade_side":"B",
+				"business_type":"S","order_qty":100,"limit_price":10,"cancelled_qty":100,"gateway_status":"cancelled","is_terminal":true}}`)
+			}
+			check(true)
+			event := `{` + common + `,"message_type":"event","message_id":"result","event_type":"order.cancel.event",
+				"origin_message_id":"` + origin + `","event_name":"order.cancel.accepted","action":"order.cancel",
+				"payload":{` + target + `,"cancel_status":"accepted","code":"OK","reconciliation_required":false}}`
+			switch tc.change {
+			case "origin":
+				event = strings.Replace(event, origin, "other-attempt", 1)
+			case "native":
+				event = strings.Replace(event, `"order_id":123`, `"order_id":124`, 1)
+			case "day":
+				event = strings.Replace(event, "2026-01-05", "2026-01-06", 1)
+			case "pending":
+				event = strings.Replace(event, "false", "true", 1)
+			}
+			apply("event", "4-0", event)
+			check(tc.change != "")
+		})
+	}
+}

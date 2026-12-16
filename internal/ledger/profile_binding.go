@@ -121,6 +121,31 @@ func (r *ProfileReview) UnresolvedCommands(ctx context.Context, prefix string) (
 			CASE WHEN action='order.batch.submit' THEN body->'payload'->'orders'
 				ELSE jsonb_build_array(body->'payload') END AS targets
 		FROM raw_stream_messages WHERE stream_key IN ($1||':cmd.query',$1||':cmd.trade')
+	), confirmed_cancels AS (
+		-- The first receipt may require reconciliation. A later cancel event
+		-- settles the attempt, not the order: require both event chains.
+		SELECT a.account_id,a.attempt_id,a.gateway_order_id,a.order_id,a.order_stream_id
+		FROM order_cancel_attempts a
+		JOIN raw_stream_messages e ON e.stream_key=a.stream_key AND e.stream_id=a.stream_id
+		JOIN orders o ON o.account_id=a.account_id AND o.trade_date=a.trade_date AND o.gateway_order_id=a.gateway_order_id
+		JOIN order_events t ON t.account_id=a.account_id AND t.trade_date=a.trade_date AND t.gateway_order_id=a.gateway_order_id
+		JOIN raw_stream_messages m ON m.stream_key=t.stream_key AND m.stream_id=t.stream_id
+		WHERE a.stream_key=$1||':event' AND a.attempt_id=a.origin_message_id
+		  AND a.status='accepted' AND a.code='OK' AND NOT a.reconciliation_required
+		  AND a.order_id>0 AND a.order_stream_id<>'' AND a.gateway_order_id<>''
+		  AND e.stream_role='event' AND e.direction='out' AND e.message_type='event'
+		  AND e.account_id=a.account_id AND e.origin_message_id=a.attempt_id AND e.parse_error IS NULL
+		  AND e.body->>'origin_message_id'=a.attempt_id AND e.event_type='order.cancel.event'
+		  AND e.body->>'event_name'='order.cancel.accepted' AND e.body#>>'{payload,cancel_status}'='accepted'
+		  AND e.body#>>'{payload,code}'='OK' AND e.body#>'{payload,reconciliation_required}'='false'::jsonb
+		  AND o.order_id=a.order_id AND o.order_stream_id=a.order_stream_id
+		  AND o.is_terminal AND o.status='cancelled' AND t.is_terminal AND t.status='cancelled'
+		  AND t.stream_key=a.stream_key AND m.account_id=a.account_id AND m.parse_error IS NULL
+		  AND m.stream_role='event' AND m.direction='out' AND m.message_type='event'
+		  AND m.event_type='order.event' AND m.body#>'{payload,is_terminal}'='true'::jsonb
+		  AND e.body#>>'{payload,gateway_order_id}'=a.gateway_order_id AND m.body#>>'{payload,gateway_order_id}'=a.gateway_order_id
+		  AND e.body#>>'{payload,order_id}'=a.order_id::text AND m.body#>>'{payload,order_id}'=a.order_id::text
+		  AND e.body#>>'{payload,order_stream_id}'=a.order_stream_id AND m.body#>>'{payload,order_stream_id}'=a.order_stream_id
 	)
 	SELECT EXISTS(SELECT 1 FROM commands c WHERE NOT EXISTS (
 			SELECT 1 FROM raw_stream_messages r WHERE r.stream_key=$1||':reply'
@@ -129,7 +154,14 @@ func (r *ProfileReview) UnresolvedCommands(ctx context.Context, prefix string) (
 			AND r.status=r.body->>'status'
 			AND coalesce(r.body->>'code','') NOT IN ('COMMAND_OUTCOME_UNKNOWN','CANCEL_RESPONSE_TIMEOUT')
 			AND coalesce(r.body#>>'{payload,code}','') NOT IN ('COMMAND_OUTCOME_UNKNOWN','CANCEL_RESPONSE_TIMEOUT')
-			AND coalesce(r.body#>>'{payload,reconciliation_required}','false')='false'
+			AND (coalesce(r.body#>>'{payload,reconciliation_required}','false')='false' OR (
+				c.stream_role='cmd.trade' AND c.action='order.cancel' AND r.status='accepted'
+				AND r.body->>'result_type'='order_action_receipt' AND r.code='OK'
+				AND r.body->>'code'='OK' AND r.body#>>'{payload,code}'='OK'
+				AND r.body#>>'{payload,cancel_status}'='accepted' AND r.body#>'{payload,reconciliation_required}'='true'::jsonb
+				AND EXISTS (SELECT 1 FROM confirmed_cancels a WHERE a.account_id=c.account_id AND a.attempt_id=c.message_id
+					AND a.gateway_order_id=c.targets#>>'{0,gateway_order_id}' AND a.gateway_order_id=r.body#>>'{payload,gateway_order_id}'
+					AND a.order_id::text=r.body#>>'{payload,order_id}' AND a.order_stream_id=r.body#>>'{payload,order_stream_id}')))
 			AND (r.status IN ('failed','rejected') OR
 				(c.stream_role='cmd.query' AND r.status='completed' AND r.body->'chunk'->'is_last'='true'::jsonb)
 				OR (c.stream_role='cmd.trade' AND r.status IN ('accepted','completed')
