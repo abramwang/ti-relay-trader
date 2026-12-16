@@ -29,6 +29,7 @@ const (
 
 type Config struct {
 	accountProfile  string
+	testReceiveOnly bool
 	Service         ServiceConfig         `yaml:"service"`
 	Database        DatabaseConfig        `yaml:"database"`
 	Redis           RedisConfig           `yaml:"redis"`
@@ -461,6 +462,9 @@ func (cfg Config) Validate() error {
 // A legacy YAML file cannot set accountProfile. Production registration is
 // staged internally only; the catalog does not enable it or grant trading.
 func (cfg Config) ValidSecuritiesRegistrationScope() bool {
+	if cfg.testReceiveOnly {
+		return false
+	}
 	name := cfg.Database.ExpectedName
 	if cfg.Service.Environment == EnvironmentTest {
 		return cfg.Redis.Env == "test" && strings.HasSuffix(name, "_test")

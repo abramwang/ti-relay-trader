@@ -37,6 +37,7 @@ type AccountBinding struct {
 }
 
 type RouteProfile struct {
+	TestReceiveOnly           bool           `yaml:"test_receive_only,omitempty"`
 	SourceID                  string         `yaml:"source_id" json:"-"`
 	Environment               Environment    `yaml:"environment"`
 	AssetClass                AssetClass     `yaml:"asset_class"`
@@ -109,6 +110,9 @@ func (doc routeDocument) validate() (*AccountRoutes, error) {
 		p, ok := doc.Profiles[a.RedisProfile]
 		if !ok || p.Environment != a.Environment || p.AssetClass != a.AssetClass {
 			return nil, fmt.Errorf("accounts[%d]: redis_profile must exist and match environment and asset_class", i)
+		}
+		if p.TestReceiveOnly && (a.TradingEnabled || a.BrokerID != "huaxin") {
+			return nil, fmt.Errorf("accounts[%d]: test receipt worker requires non-trading Huaxin accounts", i)
 		}
 		if a.BrokerAccountID != "" && (a.AssetClass != AssetSecurities || a.BrokerID != "huaxin" || !routeToken.MatchString(a.BrokerAccountID)) {
 			return nil, fmt.Errorf("accounts[%d]: invalid Huaxin broker_account_id", i)
@@ -221,6 +225,10 @@ func validateRouteProfiles(profiles map[string]RouteProfile) error {
 		if !routeToken.MatchString(name) || !p.Environment.Valid() || (p.AssetClass != AssetSecurities && p.AssetClass != AssetFutures) {
 			return errors.New("invalid redis_profiles key, environment or asset_class")
 		}
+		if p.TestReceiveOnly && (p.Environment != EnvironmentTest || p.AssetClass != AssetSecurities ||
+			p.CredentialAdminTokenEnv != "" || p.WorkerHealthAddr == "" || p.SourceID == "") {
+			return errors.New("test_receive_only requires a dedicated TEST securities worker without credential administration")
+		}
 		if addr := p.WorkerHealthAddr; addr != "" {
 			if p.AssetClass != AssetSecurities || !validProfileAddress(addr) || workers[addr] {
 				return fmt.Errorf("redis_profiles.%s: require a distinct securities worker loopback address", name)
@@ -320,6 +328,9 @@ func (routes *AccountRoutes) AccountIDs() []string {
 // a switch that a legacy YAML configuration can use to select another scope.
 func (cfg Config) AccountProfile() string { return cfg.accountProfile }
 
+// TestReceiveOnly cannot be selected by legacy service YAML or projected as an API.
+func (cfg Config) TestReceiveOnly() bool { return cfg.testReceiveOnly }
+
 // SecuritiesWorkerConfig projects exactly one connection and its accounts.
 // Disabled accounts remain in the receiver to collect late broker outputs.
 func (routes *AccountRoutes) SecuritiesWorkerConfig(name, healthAddr string) (Config, error) {
@@ -372,6 +383,9 @@ func (routes *AccountRoutes) SecuritiesAPIConfigs() ([]Config, error) {
 
 func (routes *AccountRoutes) securitiesConfig(name, healthAddr string, mode Mode) (Config, error) {
 	p, ok := routes.profiles[name]
+	if p.TestReceiveOnly && mode != ModeWorker {
+		return Config{}, errors.New("receipt-only profile cannot serve a securities API")
+	}
 	if !ok || p.AssetClass != AssetSecurities {
 		return Config{}, errors.New("a known securities profile is required for relay-worker")
 	}
@@ -387,12 +401,13 @@ func (routes *AccountRoutes) securitiesConfig(name, healthAddr string, mode Mode
 	}
 	// Do not inherit a default account, Redis URL, jobs or automatic queries.
 	cfg := Config{
-		accountProfile: name,
-		Service:        ServiceConfig{Mode: mode, Environment: p.Environment},
-		Redis:          RedisConfig{URL: p.URL, Env: env, ProfileSourceID: p.SourceID},
-		Database:       p.Database,
-		Worker:         WorkerConfig{HealthAddr: healthAddr, HealthURL: "http://" + healthAddr + "/readyz", EmbeddedLedgerSync: new(bool)},
-		AutoRefresh:    AutoRefreshConfig{Enabled: new(bool)},
+		accountProfile:  name,
+		testReceiveOnly: p.TestReceiveOnly,
+		Service:         ServiceConfig{Mode: mode, Environment: p.Environment},
+		Redis:           RedisConfig{URL: p.URL, Env: env, ProfileSourceID: p.SourceID},
+		Database:        p.Database,
+		Worker:          WorkerConfig{HealthAddr: healthAddr, HealthURL: "http://" + healthAddr + "/readyz", EmbeddedLedgerSync: new(bool)},
+		AutoRefresh:     AutoRefreshConfig{Enabled: new(bool)},
 	}
 	if mode == ModeAPI {
 		cfg.Performance.ProfilePublishEnabled = p.PerformancePublishEnabled

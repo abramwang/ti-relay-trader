@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"sort"
+	"strings"
 )
 
 // Always check the whole gateway, even when a legacy reader only requests
@@ -80,16 +81,57 @@ func (r *ProfileReview) IdentityDigest() string {
 // Bind only existing, clean cursors. Do not use the normal checkpoint upsert:
 // it advances time, accrues processed counts and replaces metadata.
 func (r *ProfileReview) BindCheckpoint(ctx context.Context, key, id, binding, digest string) error {
+	return r.bindCheckpoint(ctx, key, id, binding, digest, false)
+}
+
+// The legacy batch rejection remains an active error. Only the receipt-only
+// TEST binding can carry it forward, never a normal handoff or recovery.
+func (r *ProfileReview) KnownBatchRejection(ctx context.Context, cp StreamCheckpoint) bool {
+	active, _ := cp.Metadata["active_error"].(map[string]any)
+	id, _ := active["stream_id"].(string)
+	if !strings.HasSuffix(r.name, "_test") || !strings.HasPrefix(cp.StreamKey, "relay:test:v1:huaxin:") ||
+		cp.Role != "reply" || cp.LastError == "" || cp.ErrorCount <= 0 || active["code"] != "BROKER_NOT_READY" ||
+		active["action"] != "order.batch.submit" || id == "" || cp.Metadata["last_error_stream_id"] != id {
+		return false
+	}
+	var verified bool
+	err := r.tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM raw_stream_messages r JOIN raw_stream_messages c
+		ON c.stream_key=$3 AND c.account_id=r.account_id AND c.body->>'message_id'=r.origin_message_id
+		AND c.action=r.action AND c.direction='in' AND c.parse_error IS NULL
+		WHERE r.stream_key=$1 AND r.stream_id=$2 AND r.direction='out' AND r.parse_error IS NULL
+		AND r.action='order.batch.submit' AND r.status='rejected' AND r.code='BROKER_NOT_READY'
+		AND r.body->>'origin_message_id'=r.origin_message_id AND r.body->>'status'=r.status AND r.body->>'code'=r.code
+	) `, cp.StreamKey, id, strings.TrimSuffix(cp.StreamKey, ":reply")+":cmd.trade").Scan(&verified)
+	return err == nil && verified
+}
+
+func (r *ProfileReview) BindTestReceipt(ctx context.Context, key, id, binding, digest string) error {
+	if !strings.HasSuffix(r.name, "_test") || !strings.HasPrefix(key, "relay:test:v1:huaxin:") {
+		return ErrLedgerCaptureBinding
+	}
+	cp, err := NewRepository(r.tx).GetStreamCheckpoint(ctx, key)
+	if err != nil || cp.LastStreamID != id {
+		return ErrLedgerCaptureBinding
+	}
+	if _, active := cp.Metadata["active_error"]; (cp.LastError != "" || cp.ErrorCount != 0 || active) && !r.KnownBatchRejection(ctx, cp) {
+		return ErrLedgerCaptureBinding
+	}
+	return r.bindCheckpoint(ctx, key, id, binding, digest, true)
+}
+
+func (r *ProfileReview) bindCheckpoint(ctx context.Context, key, id, binding, digest string, receiveOnly bool) error {
 	if !r.locked[key] || !validHandoffToken(binding) || !validHandoffToken(digest) {
 		return ErrLedgerCaptureBinding
 	}
 	result, err := r.tx.ExecContext(ctx, `UPDATE stream_checkpoints SET metadata=metadata ||
-		jsonb_build_object('profile_binding_sha256',$3::text,'profile_body_sha256',$4::text), updated_at=clock_timestamp()
-		WHERE stream_key=$1 AND last_stream_id=$2 AND last_error='' AND error_count=0
+		jsonb_build_object('profile_binding_sha256',$3::text,'profile_body_sha256',$4::text) ||
+		CASE WHEN $5 THEN '{"receive_only":true}'::jsonb ELSE '{}'::jsonb END, updated_at=clock_timestamp()
+		WHERE stream_key=$1 AND last_stream_id=$2 AND ($5 OR (last_error='' AND error_count=0 AND NOT metadata ? 'active_error'))
 		AND jsonb_typeof(metadata)='object'
-		AND NOT (metadata ?| ARRAY['profile_binding_sha256','profile_body_sha256','active_error'])
+		AND NOT (metadata ?| ARRAY['profile_binding_sha256','profile_body_sha256','receive_only'])
 		AND EXISTS(SELECT 1 FROM raw_stream_messages WHERE stream_key=$1 AND stream_id=$2
-			AND encode(sha256(convert_to(body_text,'UTF8')), 'hex')=$4)`, key, id, binding, digest)
+			AND encode(sha256(convert_to(body_text,'UTF8')), 'hex')=$4)`, key, id, binding, digest, receiveOnly)
 	if err != nil {
 		return err
 	}

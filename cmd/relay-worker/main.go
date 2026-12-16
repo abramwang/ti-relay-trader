@@ -22,6 +22,7 @@ func main() {
 	routesPath := flag.String("account-routes", "", "account routing catalog; requires -profile and -health-addr")
 	profile := flag.String("profile", "", "one securities profile for isolated receipt only")
 	healthAddr := flag.String("health-addr", "", "worker health listen address")
+	requireTestReceipts := flag.Bool("require-test-receive-only", false, "refuse any configuration except a TEST receipt-only profile")
 	flag.Parse()
 	// Empty shell variables must not send a scoped worker down the legacy
 	// RELAY_CONFIG_PATH path.
@@ -36,6 +37,9 @@ func main() {
 	cfg, err := loadWorkerConfig(*configPath, *routesPath, *profile, *healthAddr)
 	if err != nil {
 		exitError("load config: %v", err)
+	}
+	if *requireTestReceipts && !cfg.TestReceiveOnly() {
+		exitError("explicit TEST receipt-only profile required")
 	}
 	cfg.Service.Mode = relayconfig.ModeWorker
 	if strings.TrimSpace(*healthAddr) == "" {

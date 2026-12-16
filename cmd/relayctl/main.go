@@ -33,8 +33,8 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-	case "account-handoff-check":
-		if err := runAccountHandoffCheck(os.Args[2:], os.Stdout); err != nil {
+	case "account-handoff-check", "test-receipts-prepare":
+		if err := runHandoffCommand(os.Args[1], os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -726,6 +726,7 @@ func usage() {
   account-routes-check  Validate routing offline (-config FILE or -production-config FILE -test-config FILE; no connections or changes)
   performance-scope-check  Compare API account scope to the catalog ledger read-only (-config FILE -account ID -expect-scope SHA256)
   account-handoff-check Compare existing securities receipts read-only (-config FILE -profile NAME -legacy-config FILE [-verify-history])
+  test-receipts-prepare Review TEST intake or bind existing receipts (-config FILE -profile NAME -legacy-config FILE [-bind-digest SHA256])
   account-lifecycle-record  Record evidence-backed operating dates (dry-run default; no permission or NAV change)
   checkpoint-reconcile  Audit and recover a TEST reply checkpoint with four read-only queries
   ledger-sync    Archive Redis reply/event streams into PostgreSQL ledger

@@ -233,6 +233,8 @@ LD_LIBRARY_PATH=/home/ti-relay-trader/.runtime/redis-isolated-tools/extracted/us
 
 ## 证券账户组隔离
 
+U4b `TestProfileWorkerIsolatedTestReceipts` 使用临时华鑫仿真账本验证仅收件绑定：未消费命令和错误摘要阻断，保留早期归档、非终态委托及有原文的批单拒绝。追加心跳和新资金回执后重启，核对收件位点、原错误、单写者以及命令流未变。不会访问现用账户。
+
 U3a 选户回归：`PYTHONPATH=sdk/python:src python3 -m unittest discover -s tests/unit -p '*job*.py'` 和 `PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests`。检查旧响应、范围回显、重复编号、跨环境误选、绩效开关与空选择阻断。以下双库演练另核对旧客户端默认列表、显式仿真或全量列表、两库独立别名和物理资金号不外露。
 
 U3c [绩效任务核验](../docs/TRADING_DAY_WORKFLOW.md#绩效任务核验)：另跑 `PYTHONPATH=sdk/python:src python3 -m unittest tests.unit.test_post_close_pipeline tests.unit.test_canonical_performance_script`、`node --test tests/unit/job_status.test.cjs`、`go test ./internal/api -run 'CanonicalRun|PerformanceDefaultRange'`。合成回执、账本及临时脚本覆盖试算超时、读取未知、版本不符、终止轮询、发布异常不重发和同日不同账户隔离，不执行真实复算。
@@ -262,7 +264,7 @@ RELAY_TEST_BASELINE_PATTERN='^TestNAVPublicationIsolated$' \
 ```bash
 RELAY_TEST_PG_BIN=/absolute/path/to/postgresql/bin \
 RELAY_BASELINE_LOCAL_REDIS_SERVER=/absolute/path/to/redis-server \
-RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated(Handoff|Publication|Binding|BindingOutcomes)?$' \
+RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated(Handoff|Publication|Binding|BindingOutcomes|TestReceipts)?$' \
   bash scripts/test-position-baseline-postgres.sh
 ```
 

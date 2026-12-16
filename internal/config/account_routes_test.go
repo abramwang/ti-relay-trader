@@ -42,6 +42,31 @@ accounts:
     performance_enabled: true
 `
 
+func TestTestReceiptProfileCannotBePromoted(t *testing.T) {
+	catalog := strings.NewReplacer("source_id: fixture-paper", "source_id: fixture-paper\n    worker_health_addr: 127.0.0.1:19111\n    test_receive_only: true", "broker_id: broker", "broker_id: huaxin").Replace(routingPlan)
+	routes, err := DecodeAccountRoutes(strings.NewReader(catalog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	paper, err := routes.SecuritiesReviewConfig("paper")
+	if err != nil || !paper.TestReceiveOnly() || paper.ValidSecuritiesRegistrationScope() || paper.AutoRefreshEnabled() {
+		t.Fatal("unexpected receipt-only scope", err)
+	}
+	if _, err := routes.SecuritiesAPIConfigs(); err == nil {
+		t.Fatal("receipt profile projected into API")
+	}
+	for _, bad := range []string{
+		strings.Replace(catalog, "simulated: false", "trading_enabled: true", 1),
+		strings.Replace(catalog, "source_id: fixture-live", "source_id: fixture-live\n    test_receive_only: true\n    worker_health_addr: 127.0.0.1:19112", 1),
+		strings.Replace(catalog, "source_id: fixture-paper", "source_id: fixture-paper\n    credential_admin_token_env: RELAY_PAPER_CREDENTIAL_ADMIN_TOKEN", 1),
+		strings.Replace(catalog, "broker_id: huaxin", "broker_id: other", 1),
+	} {
+		if _, err := DecodeAccountRoutes(strings.NewReader(bad)); err == nil {
+			t.Fatal("unsafe receipt profile accepted")
+		}
+	}
+}
+
 func TestAccountRoutesResolveAndIsolate(t *testing.T) {
 	if _, err := Decode(strings.NewReader(routingPlan)); err == nil {
 		t.Fatal("legacy single-connection configuration must reject the mixed catalog")

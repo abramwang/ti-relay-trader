@@ -161,6 +161,22 @@ func TestAccountHandoffCheckRequiresExplicitSecuritiesInputs(t *testing.T) {
 	}
 }
 
+func TestReceiptPreparationDoesNotApplyByDefault(t *testing.T) {
+	for _, flags := range [][]string{
+		{"-bind-digest", ""}, {"-bind-digest", "bad"}, {"-verify-history"},
+		{"-profile", "other"}, {"-bind-digest", strings.Repeat("a", 64), "-bind-digest", strings.Repeat("b", 64)},
+	} {
+		args := append([]string{"-config", "missing", "-legacy-config", "legacy", "-profile", "paper"}, flags...)
+		var out bytes.Buffer
+		if err := runHandoffCommand("test-receipts-prepare", args, &out); err == nil || out.Len() != 0 || !strings.Contains(err.Error(), "valid options") {
+			t.Fatalf("invalid flags reached configuration: %v", err)
+		}
+	}
+	if err := runAccountHandoffCheck([]string{"-bind-digest", strings.Repeat("a", 64)}, new(bytes.Buffer)); err == nil {
+		t.Fatal("read-only command accepted write option")
+	}
+}
+
 func TestPerformanceScopeCheckRejectsAmbiguousOrIneligibleSelection(t *testing.T) {
 	const catalog = "../../config/account-routes.example.yaml"
 	t.Setenv("RELAY_CONFIG_PATH", catalog)

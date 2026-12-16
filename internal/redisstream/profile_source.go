@@ -34,6 +34,10 @@ func profileBinding(cfg config.Config, db int, prefix string) string {
 		}
 	}
 	raw, _ := json.Marshal([]any{cfg.AccountProfile(), cfg.Redis.Env, cfg.Redis.ProfileSourceID, db, cfg.Database.ExpectedName, accounts})
+	// A receipt-only import must never satisfy an execution-capable reader.
+	if cfg.TestReceiveOnly() {
+		return profileDigest("test-receive-only.v1:" + string(raw))
+	}
 	return profileDigest(string(raw))
 }
 
@@ -102,7 +106,7 @@ func (p *RedisCommandPublisher) ProductionPublicationRoutes(cfg config.Config) (
 // through the same hostname. The worker exposes only a digest of its binding.
 func ProfileGuard(cfg config.Config, verify func(context.Context, string) error) (ConnectionGuard, error) {
 	opt, err := redis.ParseURL(cfg.Redis.URL)
-	if err != nil || cfg.AccountProfile() == "" || cfg.Redis.ProfileSourceID == "" || verify == nil {
+	if err != nil || cfg.AccountProfile() == "" || cfg.TestReceiveOnly() || cfg.Redis.ProfileSourceID == "" || verify == nil {
 		return nil, ledger.ErrLedgerCaptureBinding
 	}
 	binding := profileBinding(cfg, opt.DB, "")
@@ -147,6 +151,13 @@ func readProfileStreams(ctx context.Context, client *redis.Client, cfg config.Co
 		return nil, "", err
 	}
 	if proof != previous {
+		if cfg.TestReceiveOnly() {
+			for _, c := range cursors {
+				if c.lastID == "0" && historyBoundary(ctx, conn, c.name, false).Problem != "" {
+					return nil, "", ledger.ErrLedgerCaptureBinding
+				}
+			}
+		}
 		if err := checkProfileAnchors(ctx, conn, cursors); err != nil {
 			return nil, "", err
 		}

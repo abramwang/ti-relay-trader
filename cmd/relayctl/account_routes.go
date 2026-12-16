@@ -97,34 +97,63 @@ func runPerformanceScopeCheck(args []string, out io.Writer) error {
 }
 
 func runAccountHandoffCheck(args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("account-handoff-check", flag.ContinueOnError)
+	return runHandoffCommand("account-handoff-check", args, out)
+}
+
+func runHandoffCommand(command string, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	path := fs.String("config", "", "account routing catalog")
-	profile := fs.String("profile", "", "one securities group")
-	legacy := fs.String("legacy-config", "", "existing service configuration")
-	history := fs.Bool("verify-history", false, "compare full retained histories and command groups")
-	if fs.Parse(args) != nil || fs.NArg() != 0 || *path == "" || *profile == "" || *legacy == "" {
-		return errors.New("usage: relayctl account-handoff-check -config FILE -profile NAME -legacy-config FILE [-verify-history]")
+	receive := command == "test-receipts-prepare"
+	values := map[string]string{}
+	names := []string{"config", "profile", "legacy-config"}
+	var history bool
+	if receive {
+		names = append(names, "bind-digest")
+	} else {
+		fs.BoolVar(&history, "verify-history", false, "compare full retained histories and command groups")
 	}
-	routes, err := loadRouteCatalog(*path)
+	usage := errors.New("relayctl " + command + " requires -config FILE -profile NAME -legacy-config FILE and valid options")
+	for _, name := range names {
+		fs.Func(name, "", func(value string) error {
+			if strings.TrimSpace(value) == "" || values[name] != "" {
+				return usage
+			}
+			values[name] = value
+			return nil
+		})
+	}
+	if fs.Parse(args) != nil || fs.NArg() != 0 || values["config"] == "" || values["profile"] == "" || values["legacy-config"] == "" {
+		return usage
+	}
+	expected := values["bind-digest"]
+	if expected != "" {
+		if b, e := hex.DecodeString(expected); e != nil || len(b) != 32 || strings.ToLower(expected) != expected {
+			return usage
+		}
+	}
+	routes, err := loadRouteCatalog(values["config"])
 	if err != nil {
 		return err
 	}
-	next, err := routes.SecuritiesReviewConfig(*profile)
+	next, err := routes.SecuritiesReviewConfig(values["profile"])
 	if err != nil {
 		return errors.New("invalid securities profile, source or worker address")
 	}
-	old, err := config.Load(*legacy)
+	old, err := config.Load(values["legacy-config"])
 	if err != nil {
 		return errors.New("invalid legacy service configuration")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	review := redisstream.ReviewProfileHandoff
-	if *history {
-		review = redisstream.VerifyProfileHandoff
+	var report redisstream.HandoffReview
+	switch {
+	case receive:
+		report = redisstream.PrepareTestReceipts(ctx, *old, next, expected)
+	case history:
+		report = redisstream.VerifyProfileHandoff(ctx, *old, next)
+	default:
+		report = redisstream.ReviewProfileHandoff(ctx, *old, next)
 	}
-	report := review(ctx, *old, next)
 	if err := json.NewEncoder(out).Encode(report); err != nil {
 		return err
 	}

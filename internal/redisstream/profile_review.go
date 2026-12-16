@@ -22,6 +22,7 @@ type HandoffReview struct {
 	Environment       config.Environment `json:"environment"`
 	ObservedAt        time.Time          `json:"observed_at"`
 	ReadOnly          bool               `json:"read_only"`
+	TestReceiveOnly   bool               `json:"test_receive_only,omitempty"`
 	CutoverAuthorized bool               `json:"cutover_authorized"`
 	Decision          string             `json:"decision"`
 	Problems          []string           `json:"problems,omitempty"`
@@ -33,14 +34,16 @@ type HandoffReview struct {
 }
 
 type AccountReview struct {
-	AccountID     string   `json:"account_id"`
-	AssetEntryID  string   `json:"asset_entry_id,omitempty"`
-	NativeMapping bool     `json:"native_mapping_configured"`
-	Unpublished   *int     `json:"unpublished_registered_commands,omitempty"`
-	Problems      []string `json:"problems,omitempty"`
+	OpenOrdersRetained bool     `json:"open_orders_retained,omitempty"`
+	AccountID          string   `json:"account_id"`
+	AssetEntryID       string   `json:"asset_entry_id,omitempty"`
+	NativeMapping      bool     `json:"native_mapping_configured"`
+	Unpublished        *int     `json:"unpublished_registered_commands,omitempty"`
+	Problems           []string `json:"problems,omitempty"`
 }
 
 type StreamReview struct {
+	RetainedError string   `json:"retained_error_sha256,omitempty"`
 	Stream        string   `json:"stream"`
 	State         string   `json:"state"`
 	Cursor        string   `json:"cursor,omitempty"`
@@ -89,13 +92,13 @@ func (r *HandoffReview) compareAccounts(old, next config.Config) {
 // ReviewProfileHandoff reads the named old and new endpoints. It is not an
 // activation token: PostgreSQL and Redis are not one atomic snapshot.
 func ReviewProfileHandoff(ctx context.Context, old, next config.Config) HandoffReview {
-	return reviewProfile(ctx, old, next, false, "")
+	return reviewProfile(ctx, old, next, inspectProfile, "")
 }
 
 // VerifyProfileHandoff additionally walks both command streams and all four
 // output histories. Like ReviewProfileHandoff it does not acquire a lease.
 func VerifyProfileHandoff(ctx context.Context, old, next config.Config) HandoffReview {
-	return reviewProfile(ctx, old, next, true, "")
+	return reviewProfile(ctx, old, next, verifyProfile, "")
 }
 
 // BindReviewedProfile is for the isolated cutover rehearsal. No service or
@@ -104,11 +107,32 @@ func BindReviewedProfile(ctx context.Context, old, next config.Config, expected 
 	if len(expected) != 64 {
 		return HandoffReview{Decision: "blocked", ReadOnly: true, Problems: []string{"review_required"}}
 	}
-	return reviewProfile(ctx, old, next, true, expected)
+	return reviewProfile(ctx, old, next, verifyProfile, expected)
 }
 
-func reviewProfile(ctx context.Context, old, next config.Config, strict bool, expected string) HandoffReview {
+type reviewPurpose int
+
+const (
+	inspectProfile reviewPurpose = iota
+	verifyProfile
+	prepareTestReceipts
+)
+
+// PrepareTestReceipts cannot issue a normal profile proof. It retains the old
+// business blockers while moving only the TEST output reader to new ownership.
+func PrepareTestReceipts(ctx context.Context, old, next config.Config, expected string) HandoffReview {
+	return reviewProfile(ctx, old, next, prepareTestReceipts, expected)
+}
+
+func reviewProfile(ctx context.Context, old, next config.Config, purpose reviewPurpose, expected string) HandoffReview {
 	r := HandoffReview{Profile: next.AccountProfile(), Environment: next.Service.Environment, ObservedAt: time.Now().UTC(), ReadOnly: expected == "", Decision: "blocked"}
+	r.TestReceiveOnly = purpose == prepareTestReceipts
+	if next.TestReceiveOnly() != r.TestReceiveOnly || (r.TestReceiveOnly &&
+		(next.Service.Environment != config.EnvironmentTest || next.Service.Mode != config.ModeWorker ||
+			next.AutoRefreshEnabled() || next.Redis.Env != "test" || !strings.HasSuffix(next.Database.ExpectedName, "_test"))) {
+		r.block("receipt_scope_mismatch")
+		return r
+	}
 	if old.AccountProfile() != "" || next.AccountProfile() == "" || len(next.Accounts) == 0 ||
 		old.Service.Environment != next.Service.Environment || old.Redis.Env != next.Redis.Env ||
 		old.Worker.LedgerReceiptManifest != "" {
@@ -189,9 +213,11 @@ func reviewProfile(ctx context.Context, old, next config.Config, strict bool, ex
 	}
 	for i, a := range next.Accounts {
 		r.Accounts[i].inspect(ctx, view, next, a, targetRedis.DB)
-		if strict {
-			if open, err := view.HasOpenOrders(ctx, a.AccountID); err != nil || open {
+		if purpose != inspectProfile {
+			if open, err := view.HasOpenOrders(ctx, a.AccountID); err != nil || (open && !r.TestReceiveOnly) {
 				r.Accounts[i].Problems = append(r.Accounts[i].Problems, "open_orders_or_state_unverified")
+			} else {
+				r.Accounts[i].OpenOrdersRetained = open
 			}
 		}
 	}
@@ -204,7 +230,7 @@ func reviewProfile(ctx context.Context, old, next config.Config, strict bool, ex
 		}
 	}
 	r.finish()
-	if strict && r.Decision != "blocked" {
+	if purpose != inspectProfile && r.Decision != "blocked" {
 		r.verifyHistory(ctx, view, current, next, targetRedis.DB, run, expected)
 	}
 	after, value, err := readProfileInstance(ctx, current)
@@ -223,6 +249,9 @@ func reviewProfile(ctx context.Context, old, next config.Config, strict bool, ex
 			}
 			r.Decision = "binding_verified"
 		}
+	}
+	if r.TestReceiveOnly && r.Decision != "blocked" {
+		r.Decision = "receipt_" + r.Decision
 	}
 	return r
 }
@@ -247,7 +276,7 @@ func (r *HandoffReview) finish() {
 		switch s.State {
 		case "legacy":
 			decision = "binding_required"
-		case "bound", "unused":
+		case "bound", "unused", "heartbeat_backlog":
 		default:
 			r.block("stream_state_unverified")
 			return
@@ -347,8 +376,16 @@ func (s *StreamReview) inspect(ctx context.Context, view *ledger.ProfileReview, 
 			return
 		}
 		s.Cursor = cp.LastStreamID
-		if _, active := cp.Metadata["active_error"]; cp.Role != role || cp.LastError != "" || cp.ErrorCount != 0 || active {
+		if cp.Role != role {
 			fail("checkpoint_not_clean")
+		}
+		if active, exists := cp.Metadata["active_error"]; cp.LastError != "" || cp.ErrorCount != 0 || exists {
+			if !cfg.TestReceiveOnly() || role != SuffixReply || !view.KnownBatchRejection(ctx, *cp) {
+				fail("checkpoint_not_clean")
+			} else {
+				raw, _ := json.Marshal([]any{active, cp.LastError, cp.ErrorCount, cp.LastStreamID})
+				s.RetainedError = profileDigest(string(raw))
+			}
 		}
 		if s.Cursor != s.ArchiveID {
 			fail("archive_cursor_mismatch")
@@ -386,6 +423,12 @@ func (s *StreamReview) inspect(ctx context.Context, view *ledger.ProfileReview, 
 	}
 	s.RedisTail = info.LastGeneratedID
 	if s.Cursor == "" {
+		if cfg.TestReceiveOnly() && role == SuffixHB && s.State == "unused" && info.Length > 0 &&
+			info.Length == info.EntriesAdded && info.MaxDeletedEntryID == "0-0" {
+			// No archive and no checkpoint. The worker must start at 0, not at the tail.
+			s.State = "heartbeat_backlog"
+			return
+		}
 		if info.Length != 0 || info.LastGeneratedID != "0-0" {
 			fail("redis_history_without_cursor")
 		}

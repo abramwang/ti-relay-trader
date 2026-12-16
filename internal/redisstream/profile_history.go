@@ -18,12 +18,15 @@ import (
 // Digests only. Raw envelopes, group names and broker account numbers never
 // become part of a CLI report.
 type ProfileHistory struct {
-	Stream      string `json:"stream"`
-	Rows        int64  `json:"rows"`
-	Tail        string `json:"tail,omitempty"`
-	GroupDigest string `json:"groups_sha256,omitempty"`
-	Digest      string `json:"history_sha256,omitempty"`
-	Problem     string `json:"problem,omitempty"`
+	Stream          string `json:"stream"`
+	RetainedFrom    string `json:"retained_from,omitempty"`
+	EarlierArchived int64  `json:"earlier_archived,omitempty"`
+	FromHead        bool   `json:"read_from_head,omitempty"`
+	Rows            int64  `json:"rows"`
+	Tail            string `json:"tail,omitempty"`
+	GroupDigest     string `json:"groups_sha256,omitempty"`
+	Digest          string `json:"history_sha256,omitempty"`
+	Problem         string `json:"problem,omitempty"`
 }
 
 func historyBoundary(ctx context.Context, conn *redis.Conn, key string, command bool) ProfileHistory {
@@ -105,11 +108,24 @@ func (h *ProfileHistory) compare(ctx context.Context, view *ledger.ProfileReview
 	if command {
 		direction = "in"
 	}
-	const batch = 16
+	const batch = 64
 	var page []ledger.LedgerStreamInput
 	cursor := "0-0"
 	digest := sha256.New()
 	count, err := view.CompareHistory(ctx, h.Stream, role, direction, func(id, account, hash string) error {
+		if cfg.TestReceiveOnly() && h.RetainedFrom != "" {
+			cmp, e := ledger.CompareCurrentBaselineStreamIDs(id, h.RetainedFrom)
+			if e != nil {
+				return e
+			}
+			if cmp < 0 {
+				// The DB predates this Redis stream. Pin the earlier archive
+				// separately, without claiming it was verified against Redis.
+				fmt.Fprintf(digest, "archive-only:%s:%s\n", id, hash)
+				h.EarlierArchived++
+				return nil
+			}
+		}
 		if len(page) == 0 {
 			response, e := conn.Do(ctx, "XREAD", "COUNT", batch, "STREAMS", h.Stream, cursor).Result()
 			if e != nil {
@@ -128,30 +144,70 @@ func (h *ProfileHistory) compare(ctx context.Context, view *ledger.ProfileReview
 		cursor, page = id, page[1:]
 		return nil
 	})
-	if err != nil || count != h.Rows || len(page) != 0 || (h.Rows > 0 && cursor != h.Tail) {
+	if err != nil || count-h.EarlierArchived != h.Rows || len(page) != 0 || (h.Rows > 0 && cursor != h.Tail) {
 		h.Problem = "history_archive_mismatch"
 		return
 	}
 	h.Digest = hex.EncodeToString(digest.Sum(nil))
 }
 
+// With a live OC, heartbeats keep arriving during review. Anchor only the
+// intact head when neither PG archive nor checkpoint exists. Appends are OK;
+// a different head, truncation or deletion invalidates the digest.
+func receiptBoundary(ctx context.Context, conn *redis.Conn, cfg config.Config, key string, command, fromHead bool) ProfileHistory {
+	h := historyBoundary(ctx, conn, key, command)
+	if !cfg.TestReceiveOnly() || h.Problem != "" {
+		return h
+	}
+	if h.Rows == 0 {
+		if fromHead {
+			h.Problem = "heartbeat_head_missing"
+		}
+		return h
+	}
+	info, err := conn.XInfoStream(ctx, key).Result()
+	if err != nil || info.Length != info.EntriesAdded || info.MaxDeletedEntryID != "0-0" || info.FirstEntry.ID == "" {
+		h.Problem = "history_removed_or_unproven"
+		return h
+	}
+	h.RetainedFrom = info.FirstEntry.ID
+	if fromHead {
+		_, err := validateProfileMessage(cfg, ledgerStreamCursor{name: key, role: SuffixHB}, info.FirstEntry)
+		if err != nil {
+			h.Problem = "heartbeat_head_invalid"
+			return h
+		}
+		body, _ := bodyString(info.FirstEntry.Values["body"])
+		h.Rows, h.Tail, h.FromHead, h.Digest = 0, "", true, profileDigest(body)
+	}
+	return h
+}
+
 func (r *HandoffReview) verifyHistory(ctx context.Context, view *ledger.ProfileReview, conn *redis.Conn, cfg config.Config, db int, run, expected string) {
 	outputTails := make(map[string]string, len(r.Streams))
+	fromHead := make(map[string]bool)
+	retainedErrors := make(map[string]string)
 	for _, s := range r.Streams {
 		outputTails[s.Stream] = s.RedisTail
+		fromHead[s.Stream] = s.State == "heartbeat_backlog"
+		if s.RetainedError != "" {
+			retainedErrors[s.Stream] = s.RetainedError
+		}
 	}
 	var boundaries []ProfileHistory
 	for _, prefix := range PrefixesFromConfig(cfg) {
 		for _, role := range []string{SuffixCmdTrade, SuffixCmdQuery, SuffixReply, SuffixEvent, SuffixHB, SuffixDLQ} {
 			key := prefix + ":" + role
 			command := role == SuffixCmdTrade || role == SuffixCmdQuery
-			h := historyBoundary(ctx, conn, key, command)
-			if !command && h.Problem == "" && h.Tail != outputTails[key] {
+			h := receiptBoundary(ctx, conn, cfg, key, command, fromHead[key])
+			if !command && !h.FromHead && h.Problem == "" && h.Tail != outputTails[key] {
 				r.block("history_changed_during_review")
 				return
 			}
 			boundaries = append(boundaries, h)
-			h.compare(ctx, view, conn, cfg, role, command)
+			if !h.FromHead {
+				h.compare(ctx, view, conn, cfg, role, command)
+			}
 			r.History = append(r.History, h)
 			if h.Problem != "" {
 				r.block("history_not_verified")
@@ -164,7 +220,11 @@ func (r *HandoffReview) verifyHistory(ctx context.Context, view *ledger.ProfileR
 		}
 	}
 	// Only the addition of the binding metadata may differ on replay.
-	raw, _ := json.Marshal([]any{"profile-review.v1", view.IdentityDigest(), run, profileBinding(cfg, db, ""), cfg.Accounts, r.Accounts, r.History})
+	evidence := []any{"profile-review.v1", view.IdentityDigest(), run, profileBinding(cfg, db, ""), cfg.Accounts, r.Accounts, r.History}
+	if cfg.TestReceiveOnly() {
+		evidence = append(evidence, retainedErrors)
+	}
+	raw, _ := json.Marshal(evidence)
 	digest := profileDigest(string(raw))
 	if expected != "" {
 		if expected != digest {
@@ -176,14 +236,18 @@ func (r *HandoffReview) verifyHistory(ctx context.Context, view *ledger.ProfileR
 				continue
 			}
 			prefix := s.Stream[:strings.LastIndexByte(s.Stream, ':')]
-			if err := view.BindCheckpoint(ctx, s.Stream, s.Cursor, profileBinding(cfg, db, prefix), s.ArchiveDigest); err != nil {
+			bind := view.BindCheckpoint
+			if cfg.TestReceiveOnly() {
+				bind = view.BindTestReceipt
+			}
+			if err := bind(ctx, s.Stream, s.Cursor, profileBinding(cfg, db, prefix), s.ArchiveDigest); err != nil {
 				r.block("checkpoint_bind_failed")
 				return
 			}
 		}
 	}
 	for _, b := range boundaries {
-		if historyBoundary(ctx, conn, b.Stream, b.GroupDigest != "") != b {
+		if receiptBoundary(ctx, conn, cfg, b.Stream, b.GroupDigest != "", b.FromHead) != b {
 			r.block("history_changed_during_review")
 			return
 		}

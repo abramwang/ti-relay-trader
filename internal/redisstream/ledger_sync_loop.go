@@ -70,6 +70,9 @@ type ledgerStreamCursor struct {
 
 func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWriter, opts LedgerSyncLoopOptions, logger *slog.Logger) error {
 	scoped := cfg.AccountProfile() != ""
+	if cfg.TestReceiveOnly() {
+		opts.Roles = []string{SuffixReply, SuffixEvent, SuffixHB, SuffixDLQ}
+	}
 	if scoped && (len(opts.Prefixes) != 0 || opts.Checkpoints == nil || (opts.StartID != "" && opts.StartID != "0")) {
 		return errors.New("profile worker requires configured streams and persistent checkpoints without cursor overrides")
 	}
@@ -150,6 +153,9 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 			}
 			if opts.Checkpoints != nil {
 				checkpoint, err := opts.Checkpoints.GetStreamCheckpoint(ctx, name)
+				if cfg.TestReceiveOnly() && role == SuffixReply && (err != nil || checkpoint.Metadata["receive_only"] != true) {
+					return fmt.Errorf("receipt-only import not verified for %s: %w", name, ledger.ErrLedgerCaptureBinding)
+				}
 				switch {
 				case err == nil && scoped:
 					cursor.lastID = checkpoint.LastStreamID
