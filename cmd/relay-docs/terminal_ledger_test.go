@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"log/slog"
@@ -250,18 +251,24 @@ func TestTerminalAccountBrowser(t *testing.T) {
 	live.Service.FuturesTestTradingEnabled = true
 	serviceEnvironment = "production"
 	defer func() { serviceEnvironment = old }()
-	start := func(notifications bool) string {
+	start := func(notifications, query bool) string {
 		s := &portalServer{cfg: live, testAccounts: cfg.Accounts, testLedgerEvents: notifications, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 		mux := http.NewServeMux()
 		s.bindPublicFiles(mux)
 		mux.HandleFunc("/", s.handleHome)
-		server := httptest.NewServer(mux)
+		server := httptest.NewUnstartedServer(mux)
+		if query {
+			digest := sha256.Sum256([]byte(proxyFixture()))
+			host := server.Listener.Addr().String()
+			s.testQuery = &terminalQuery{account: "paper", origin: "http://" + host, host: host, tokenDigest: digest[:]}
+		}
+		server.Start()
 		t.Cleanup(server.Close)
 		return server.URL
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, python, "../../tests/integration/terminal_account_scope.py", start(false), start(true))
+	cmd := exec.CommandContext(ctx, python, "../../tests/integration/terminal_account_scope.py", start(false, false), start(true, false), start(true, true))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, output)
 	}

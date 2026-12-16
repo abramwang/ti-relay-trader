@@ -1,6 +1,7 @@
 """Offline browser exercise driven by TestTerminalAccountBrowser's loopback server."""
 
 import os
+import re
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -8,11 +9,12 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 
-def verify(browser, base, width, height, *, notifications=False):
+def verify(browser, base, width, height, *, notifications=False, authorized=False):
     page = browser.new_page(viewport={"width": width, "height": height})
     page.set_default_timeout(6000)
     errors = []
     calls = []
+    refreshes = []
     page.on("pageerror", lambda err: errors.append(str(err)))
     paper_prefix = "/terminal-ledger"
     mismatch = False
@@ -41,9 +43,33 @@ def verify(browser, base, width, height, *, notifications=False):
     def serve(route):
         url = urlsplit(route.request.url)
         path = url.path
+        if authorized and url.netloc == urlsplit(base).netloc and path.startswith("/terminal-query/"):
+            method = route.request.method
+            assert re.fullmatch(r"/terminal-query/v1/accounts/paper/refresh/web-[a-f0-9]{32}", path)
+            assert not url.query and not route.request.post_data
+            if method == "POST":
+                assert route.request.headers["x-relay-intent"] == "refresh-test-asset-positions"
+            refreshes.append((method, path))
+            batch = path.split("/")[-1]
+            reply = {"batch": batch, "account_id": "paper", "state": "completed",
+                     "asset": {"state": "completed", "rows": 1},
+                     "positions": {"state": "completed", "rows": 0}}
+            if len(refreshes) == 1:
+                return route.abort()
+            if len(refreshes) == 2:
+                reply.update(state="pending", positions={"state": "pending"})
+            if len(refreshes) == 4:
+                reply["account_id"] = "live"
+            if len(refreshes) == 5:
+                reply.update(state="failed", positions={"state": "failed"})
+            if len(refreshes) == 6:
+                reply.update(state="blocked", positions={"state": "blocked", "problem": "batch_asset_superseded_or_stale"})
+            return route.fulfill(json=reply)
         if url.netloc != urlsplit(base).netloc or route.request.method != "GET":
             errors.append(f"unexpected {route.request.method} {path}")
             return route.abort()
+        if path == "/trade" and authorized:
+            return route.continue_(headers={**route.request.headers, "X-Relay-Test-Query-Access": "fixture-" * 5})
         if path == "/trade" or path.startswith("/assets/") or path == "/":
             return route.continue_()
         if path == "/favicon.ico":
@@ -102,6 +128,7 @@ def verify(browser, base, width, height, *, notifications=False):
         expect(page.locator("#environmentBadge")).to_have_text("实盘")
         expect(page.locator("#availableCash")).to_have_text("111.00")
         expect(page.locator(".ledger-times")).to_have_count(0)
+        expect(page.locator("#testQueryButton")).to_have_count(0)
         for kind, label in [("Asset", "资金"), ("Positions", "持仓"), ("Orders", "委托"), ("Fills", "成交")]:
             expect(page.locator(f"#refresh{kind}Button")).to_have_text("刷新" + label)
         check_frame()
@@ -109,7 +136,8 @@ def verify(browser, base, width, height, *, notifications=False):
         page.fill("#priceInput", "99.99")
         with page.expect_navigation():
             page.click('[data-scope="test"]')
-        expect(page.locator("#environmentBadge")).to_have_text("仿真 · 只读账本")
+        expect(page.locator("#environmentBadge")).to_have_text("仿真 · 仅查询" if authorized else "仿真 · 只读账本")
+        expect(page.locator("#testQueryButton")).to_have_count(1 if authorized else 0)
         expect(page.locator("#submitOrderButton")).to_be_disabled()
         expect(page.locator("#orderAccount")).to_have_value("paper")
         expect(page.locator("#availableCash")).to_have_text("222.00")
@@ -140,6 +168,11 @@ def verify(browser, base, width, height, *, notifications=False):
         assert "terminal_scope=test" in page.url
         expect(page.locator("#ledgerWarning")).to_be_hidden()
         assert "terminal_scope=test" in page.locator('[data-view-link="trade"]').get_attribute("href")
+        assert page.evaluate("""() => ['.metric-strip', '.asset-detail-strip', '#assetPanel .section-toolbar']
+            .every(s => {
+                const el = document.querySelector(s);
+                return el.scrollHeight <= el.clientHeight + 1;
+            })""")
         check_frame()
         screenshot("paper-asset")
         paper_positions = None
@@ -205,6 +238,44 @@ def verify(browser, base, width, height, *, notifications=False):
             expect(page.locator("#cashAvailable")).to_have_text("222.00")
         else:
             expect(page.locator("#footerRedis")).to_contain_text("手动刷新")
+        if authorized:
+            button = page.locator("#testQueryButton")
+            status = page.locator("#testQueryStatus")
+            expect(button).to_be_enabled()
+            original = page.input_value("#assetTradeDate")
+            page.fill("#assetTradeDate", "20200101")
+            expect(button).to_be_disabled()
+            page.fill("#assetTradeDate", original)
+            expect(button).to_be_enabled()
+            assert refreshes == []
+            page.evaluate("() => { const b = document.querySelector('#testQueryButton'); b.click(); b.click(); }")
+            expect(status).to_have_text("查询结果待核对")
+            expect(button).to_have_text("核对结果")
+            page.reload()
+            page.click('[data-view-link="asset"]')
+            expect(button).to_have_text("核对结果")
+            assert len(refreshes) == 1
+            button.click()
+            expect(status).to_have_text("持仓回执待核对")
+            paper_cash = 226
+            button.click()
+            expect(status).to_have_text("柜台已回 · 资金 1 条 · 持仓 0 条")
+            expect(page.locator("#cashAvailable")).to_have_text("226.00")
+            expect(button).to_have_text("查询柜台")
+            expect(page.locator("#submitOrderButton")).to_be_disabled()
+            check_frame()
+            screenshot("paper-query")
+            assert button.evaluate("b => b.getBoundingClientRect().right <= innerWidth+1")
+            button.click()
+            expect(status).to_have_text("查询结果待核对")
+            button.click()
+            expect(status).to_have_text("持仓查询失败")
+            button.click()
+            expect(status).to_have_text("仅资金完成 · 持仓未发")
+            expect(button).to_have_text("查询柜台")
+            assert [method for method, _ in refreshes] == ["POST", "GET", "GET", "POST", "GET", "POST"]
+            assert refreshes[0][1] == refreshes[1][1] == refreshes[2][1] != refreshes[3][1] == refreshes[4][1]
+            paper_cash = 222
         mismatch = True
         page.click("#refreshPositionsButton")
         expect(page.locator("#ledgerWarning")).to_be_visible()
@@ -219,6 +290,7 @@ def verify(browser, base, width, height, *, notifications=False):
             page.click('[data-scope="production"]')
         expect(page.locator("#environmentBadge")).to_have_text("实盘")
         expect(page.locator("#cashAvailable")).to_have_text("111.00")
+        expect(page.locator("#testQueryButton")).to_have_count(0)
         assert not errors, errors
     except Exception:
         screenshot("error")
@@ -234,4 +306,6 @@ if __name__ == "__main__":
         for viewport in ((1440, 900), (390, 844)):
             verify(browser, sys.argv[1], *viewport)
         verify(browser, sys.argv[2], 1440, 900, notifications=True)
+        for viewport in ((1440, 900), (390, 844)):
+            verify(browser, sys.argv[3], *viewport, notifications=True, authorized=True)
         browser.close()

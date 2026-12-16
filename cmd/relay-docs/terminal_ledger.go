@@ -14,6 +14,7 @@ import (
 	"ti-relay-trader/internal/events"
 	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/orderflow"
+	"ti-relay-trader/internal/terminalquery"
 )
 
 const terminalLedgerPrefix = "/terminal-ledger"
@@ -95,6 +96,10 @@ func (s *portalServer) bindTerminalLedger(mux *http.ServeMux, path string, notif
 	mux.Handle(terminalLedgerPrefix+"/", http.StripPrefix(terminalLedgerPrefix, handler))
 	s.testAccounts = cfg.Accounts
 	s.testLedgerEvents = notifications
+	s.testQueryScopes = make(map[string]string)
+	for _, a := range cfg.Accounts {
+		s.testQueryScopes[a.AccountID] = terminalquery.Scope(*test, a.AccountID)
+	}
 	return cleanup, nil
 }
 
@@ -145,6 +150,10 @@ func (s *portalServer) terminalSelection(r *http.Request, data map[string]string
 			data["Environment"] = "test"
 			data["EnvironmentClass"] = "test"
 			data["EnvironmentLabel"] = "仿真 · 只读账本"
+			if s.testQuery != nil && s.testQuery.account == id && s.testQuery.authorized(r) {
+				data["TestQuery"] = s.testQuery.origin
+				data["EnvironmentLabel"] = "仿真 · 仅查询"
+			}
 			return true
 		}
 	}

@@ -60,6 +60,7 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			p.Out.Host = target.Host
 			p.Out.Header.Del("Cookie")
 			p.Out.Header.Del("Authorization")
+			p.Out.Header.Del(terminalProxyHeader)
 			p.Out.Header.Del(futuresViewerHeader)
 			if p.In.Method == http.MethodPost && p.In.Header.Get("Origin") != "" {
 				p.Out.Header.Set("Origin", target.String())

@@ -20,6 +20,7 @@ import (
 	"ti-relay-trader/internal/events"
 	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/redisstream"
+	"ti-relay-trader/internal/terminalquery"
 	"ti-relay-trader/internal/worker"
 )
 
@@ -131,7 +132,7 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	if err := busy.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	next, get := testQueryPortal(t, cfg)
+	next, get, portal := testQueryPortal(t, cfg)
 	consume := func(batch, kind string) redisstream.TestQueryReport {
 		t.Helper()
 		var r redisstream.TestQueryReport
@@ -315,6 +316,35 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	if client.XLen(ctx, s.CmdQuery).Val() != 9 || client.XLen(ctx, s.CmdTrade).Val() != 1 {
 		t.Fatal("paired refresh resent a command")
 	}
+	pulse(time.Now())
+	if r := portal("GET"); r.State != "ready" || client.XLen(ctx, s.CmdQuery).Val() != 9 {
+		t.Fatal("inspection dispatched", r)
+	}
+	finished := make(chan terminalquery.Result, 1)
+	go func() { finished <- portal("POST") }()
+	asset = readQuery(terminalBatch, "asset")
+	waitProfile(t, "portal asset archived", func() bool {
+		return refresh(terminalBatch, false).State == "pending"
+	})
+	reply(asset, "web-a", "completed", "asset_page", funds)
+	ack(asset)
+	pos = readQuery(terminalBatch, "positions")
+	waitProfile(t, "portal positions archived", func() bool {
+		return refresh(terminalBatch, false).State == "pending"
+	})
+	reply(pos, "web-p1", "partial", "position_page", `{"items":[{"account_id":"demo","symbol":"600003","exchange":"SH","quantity":45,"sellable_qty":40}]}`)
+	reply(pos, "web-p2", "completed", "position_page", `{"items":[]}`)
+	ack(pos)
+	for i, r := range []terminalquery.Result{<-finished, portal("GET"), portal("POST")} {
+		if r.State != "completed" || r.Asset.Published != (i == 0) || r.Positions == nil || r.Positions.Published != (i == 0) ||
+			r.Positions.Rows == nil || *r.Positions.Rows != 1 || r.Batch != terminalBatch || r.Account != "demo" {
+			t.Fatal("portal pair", i, r)
+		}
+	}
+	get("positions?enrich=false", `"symbol":"600003"`)
+	if client.XLen(ctx, s.CmdQuery).Val() != 11 || client.XLen(ctx, s.CmdTrade).Val() != 1 {
+		t.Fatal("unexpected portal publication")
+	}
 	// A delivery without an archive, even when acknowledged, cannot be
 	// bypassed by choosing a new request key.
 	lost, e := client.XAdd(ctx, &redis.XAddArgs{Stream: s.CmdQuery, Values: map[string]any{"body": "{}"}}).Result()
@@ -330,17 +360,17 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	}
 }
 
-func testQueryPortal(t *testing.T, cfg config.Config) (func(string, string, string) string, func(string, string)) {
+func testQueryPortal(t *testing.T, cfg config.Config) (func(string, string, string) string, func(string, string), func(string) terminalquery.Result) {
 	t.Helper()
 	live, _ := terminalConfigs()
 	portal := &portalServer{cfg: live, logger: slog.Default()}
 	path := filepath.Join(t.TempDir(), "reader.yaml")
 	raw := fmt.Sprintf(`service: {environment: test, mode: docs}
 database: {dsn: %q, expected_name: hx_intake_test}
-redis: {env: test}
+redis: {env: test, url: %q}
 accounts:
   - {account_id: demo, broker_id: huaxin, gateway_id: group, enabled: true, stream_prefix: "relay:test:v1:huaxin:group"}
-`, cfg.Database.DSN)
+`, cfg.Database.DSN, cfg.Redis.URL)
 	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -350,6 +380,7 @@ accounts:
 		t.Fatal(err)
 	}
 	t.Cleanup(cleanup)
+	refresh := bindTestTerminalQuery(t, portal, mux, cfg)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	read := func(key, want string) {
@@ -360,5 +391,5 @@ accounts:
 			t.Fatalf("terminal %s: %d %s", key, out.Code, out.Body.String())
 		}
 	}
-	return accountSSE(t, server.URL+terminalLedgerPrefix, "demo", ""), read
+	return accountSSE(t, server.URL+terminalLedgerPrefix, "demo", ""), read, refresh
 }

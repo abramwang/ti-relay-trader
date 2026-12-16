@@ -422,6 +422,9 @@ func runDocsPortal(absRoot string, cfg relayconfig.Config, flagAddr string, addr
 		logger.Error("terminal_test_ledger_disabled", "error", err)
 	} else {
 		defer closeLedger()
+		if err := server.bindTerminalQuery(mux, os.Getenv("RELAY_TERMINAL_TEST_QUERY_CONFIG")); err != nil {
+			logger.Error("terminal_test_query_disabled", "error", err)
+		}
 	}
 	mux.HandleFunc("/", server.handleHome)
 	mux.HandleFunc("/healthz", server.handleHealthz)
@@ -777,6 +780,8 @@ func exitError(format string, args ...any) {
 type portalServer struct {
 	testAccounts             []relayconfig.AccountRouteConfig
 	testLedgerEvents         bool
+	testQueryScopes          map[string]string
+	testQuery                *terminalQuery
 	publicFiles              map[string][]byte
 	root                     string
 	logger                   *slog.Logger
@@ -1247,6 +1252,9 @@ func (s *portalServer) handleTradeTerminal(w http.ResponseWriter, r *http.Reques
 	if !s.terminalSelection(r, templateData) {
 		http.NotFound(w, r)
 		return
+	}
+	if templateData["TestQuery"] != "" {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	}
 	if err := tradeTerminalTemplate.Execute(w, templateData); err != nil {
 		s.logger.Error("render_trade_terminal_failed", "error", err)

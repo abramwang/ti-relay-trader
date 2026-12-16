@@ -28,6 +28,11 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "terminal-test-refresh":
+		if err := runTerminalTestRefresh(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "test-receipts-query":
 		if err := runTestReceiptsQuery(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)

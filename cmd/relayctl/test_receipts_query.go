@@ -10,8 +10,53 @@ import (
 	"time"
 
 	"ti-relay-trader/internal/redisstream"
+	"ti-relay-trader/internal/terminalquery"
 	"ti-relay-trader/internal/worker"
 )
+
+// Private portal adapter. Unlike the operator CLI it cannot select individual
+// steps, override the bound account's profile, or resume an interrupted pair.
+func runTerminalTestRefresh(args []string, in io.Reader, out io.Writer) error {
+	invalid := errors.New("invalid terminal TEST refresh scope")
+	var req terminalquery.Request
+	d := json.NewDecoder(in)
+	d.DisallowUnknownFields()
+	if len(args) != 1 || d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF || req.Scope == "" {
+		return invalid
+	}
+	routes, err := loadRouteCatalog(args[0])
+	if err != nil {
+		return invalid
+	}
+	a, _, ok := routes.Resolve(req.Account)
+	if !ok {
+		return invalid
+	}
+	cfg, err := routes.SecuritiesReviewConfig(a.RedisProfile)
+	if err != nil || !cfg.TestReceiveOnly() || len(cfg.Accounts) != 1 || a.TradingEnabled ||
+		terminalquery.Scope(cfg, req.Account) != req.Scope {
+		return invalid
+	}
+	result := terminalquery.Result{Account: req.Account, Batch: req.Batch}
+	if req.Mode == "check" && req.Batch == "" {
+		result.State = "configured"
+		return json.NewEncoder(out).Encode(result)
+	}
+	if !terminalquery.WebBatch.MatchString(req.Batch) || (req.Mode != "execute" && req.Mode != "inspect") {
+		return invalid
+	}
+	verify := worker.ProfileBindingCheckURL(cfg.Worker.HealthURL, string(cfg.Service.Environment), cfg.AccountProfile())
+	r := redisstream.RefreshTestReceipts(context.Background(), cfg, req.Account, req.Batch, req.Mode == "execute", verify)
+	step := func(q redisstream.TestQueryReport) terminalquery.Step {
+		return terminalquery.Step{State: q.State, Problem: q.Problem, Rows: q.Rows, Published: q.Published}
+	}
+	result.State, result.Asset = r.State, step(r.Asset)
+	if r.Positions != nil {
+		p := step(*r.Positions)
+		result.Positions = &p
+	}
+	return json.NewEncoder(out).Encode(result)
+}
 
 func runTestReceiptsQuery(args []string, out io.Writer) error {
 	usage := errors.New("usage: relayctl test-receipts-query -config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh [-execute]")

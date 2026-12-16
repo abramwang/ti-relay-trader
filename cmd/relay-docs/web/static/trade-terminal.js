@@ -4,6 +4,7 @@
   const scopedTerminal = !futuresOnly && Boolean(document.body.dataset.testDirectory);
   const testLedger = scopedTerminal && document.body.dataset.testLedger === "true";
   const ledgerNotifications = testLedger && document.body.dataset.ledgerEvents === "true";
+  const testQueryButton = ledgerNotifications && byID("testQueryButton");
   const selectedID = scopedTerminal ? document.body.dataset.selectedAccount : "";
   const ledgerViews = ["trade", "asset", "orders", "logs"];
   let switchingAccount = false;
@@ -1521,8 +1522,8 @@
       ? "当前服务连接生产环境"
       : normalized === "test" ? "当前服务连接测试环境" : "尚未确认服务环境";
     if (scopedTerminal) {
-      els.environmentBadge.textContent = testLedger ? "仿真 · 只读账本" : normalized === "production" ? "实盘" : "账户未核验";
-      els.environmentBadge.title = testLedger ? "华鑫仿真账本 · 非实时柜台" : "当前证券账户为实盘";
+      els.environmentBadge.textContent = testQueryButton ? "仿真 · 仅查询" : testLedger ? "仿真 · 只读账本" : normalized === "production" ? "实盘" : "账户未核验";
+      els.environmentBadge.title = testLedger ? "华鑫仿真账本 · 未开放交易" : "当前证券账户为实盘";
     }
     updateBatchGuard();
   }
@@ -3109,7 +3110,7 @@
       parts.push(accountBrokerLabel(account));
     }
     if (account && account.trading_enabled === false) {
-      parts.push("只读");
+      parts.push(testQueryButton && account.account_id === selectedID ? "仅查询" : "只读");
     }
     if (account && account.simulated) {
       parts.push("模拟");
@@ -7749,8 +7750,8 @@
     updateBatchGuard();
     if (testLedger) {
       els.submitOrderButton.disabled = true;
-      els.submitOrderButton.textContent = "仿真账本 · 只读";
-      els.riskAlert.textContent = "仅展示已入账的仿真数据";
+      els.submitOrderButton.textContent = testQueryButton ? "仿真 · 未开放交易" : "仿真账本 · 只读";
+      els.riskAlert.textContent = testQueryButton ? "仅可查询资金与持仓" : "仅展示已入账的仿真数据";
       return;
     }
     renderFuturesContext();
@@ -7985,6 +7986,117 @@
       pushLog("error", "撤单失败", err.message);
       showToast("撤单失败：" + err.message, "error");
     }
+  }
+
+  // The regular TEST ledger transport stays GET-only. Only this explicit
+  // gesture can send the fixed pair; notifications never invoke it.
+  function bindTestQuery() {
+    if (!testQueryButton || selectedID !== state.activeAccount ||
+        testQueryButton.dataset.origin !== location.origin || !window.isSecureContext) return;
+    const status = byID("testQueryStatus");
+    const key = "relay.huaxin.test.refresh:" + selectedID;
+    let busy = false;
+    let batch = "";
+    function report(message, warn = false, detail = "") {
+      status.textContent = message;
+      status.dataset.warn = String(warn);
+      status.title = [batch, detail].filter(Boolean).join(" · ");
+      pushLog(warn ? "warn" : "info", message, status.title);
+    }
+    function sync() {
+      const historical = !isCurrentPositionLedgerDate(els.assetTradeDate.value);
+      testQueryButton.disabled = busy || (!batch && historical);
+      testQueryButton.textContent = busy ? "核对中…" : batch ? "核对结果" : "查询柜台";
+      testQueryButton.title = batch ? "只核对原批次 " + batch :
+        historical ? "历史日期不发柜台查询" : "查询仿真柜台当前资金与持仓";
+    }
+    try {
+      batch = sessionStorage.getItem(key) || "";
+      if (batch && !/^web-[0-9a-f]{32}$/.test(batch)) throw new Error();
+    } catch {
+      report("查询批次不可读", true);
+      return;
+    }
+    if (batch) report("上次柜台查询待核对", true);
+    els.assetTradeDate.addEventListener("input", sync);
+    sync();
+    testQueryButton.addEventListener("click", async () => {
+      if (busy || switchingAccount || state.activeAccount !== selectedID ||
+          (!batch && !isCurrentPositionLedgerDate(els.assetTradeDate.value))) return;
+      const inspect = Boolean(batch);
+      if (!inspect) {
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        const id = "web-" + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+        try {
+          sessionStorage.setItem(key, id);
+        } catch {
+          report("无法保存批次，未发查询", true);
+          return;
+        }
+        batch = id;
+      }
+      busy = true;
+      sync();
+      report(inspect ? "核对原批次…" : "查询资金和持仓…");
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 45000);
+      try {
+        const url = "/terminal-query/v1/accounts/" + encodeURIComponent(selectedID) + "/refresh/" + batch;
+        const response = await fetch(url, {
+          method: inspect ? "GET" : "POST", mode: "same-origin", redirect: "error",
+          cache: "no-store", signal: controller.signal,
+          headers: inspect ? {} : { "X-Relay-Intent": "refresh-test-asset-positions" }
+        });
+        if (switchingAccount || state.activeAccount !== selectedID) return;
+        if (response.status === 409) {
+          report("已有查询进行中", true);
+          if (!inspect) {
+            sessionStorage.removeItem(key);
+            batch = "";
+          }
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const result = await response.json();
+        if (switchingAccount || state.activeAccount !== selectedID) return;
+        if (result.account_id !== selectedID || result.batch !== batch) throw new Error();
+        const step = result.positions || result.asset;
+        const prefix = result.positions ? "持仓" : "资金";
+        if (result.state === "completed" && result.asset?.state === "completed" && result.asset.rows === 1 &&
+            result.positions?.state === "completed" && Number.isSafeInteger(result.positions.rows) && result.positions.rows >= 0) {
+          report("柜台已回 · 资金 1 条 · 持仓 " + result.positions.rows + " 条");
+        } else if (result.state === "pending" || result.state === "unknown") {
+          report(prefix + (result.state === "pending" ? "回执待核对" : "查询结果未知"), true, step.problem);
+          return;
+        } else if (result.state === "incomplete" || (result.state === "blocked" &&
+                   result.asset?.state === "completed" && result.positions?.problem === "batch_asset_superseded_or_stale")) {
+          // The archive and query stream were reconciled without a positions command.
+          report("仅资金完成 · 持仓未发", true, step.problem);
+        } else if (result.state === "blocked") {
+          report(prefix + "查询受阻", true, step.problem);
+          if (inspect || step.published || result.asset.published) return;
+        } else if (result.state === "failed") {
+          report(prefix + "查询失败", true, step.problem);
+        } else if (inspect && result.state === "ready") {
+          report("未查到原批次，未补发", true);
+        } else {
+          throw new Error();
+        }
+        sessionStorage.removeItem(key);
+        batch = "";
+        if (result.asset?.state === "completed" && isCurrentPositionLedgerDate(els.assetTradeDate.value)) {
+          resetPage(state.positionsPage);
+          resetPositionStats();
+          await loadAccountData().catch(() => report("回执已到 · 账本读取失败", true));
+        }
+      } catch {
+        report("查询结果待核对", true);
+      } finally {
+        clearTimeout(timeout);
+        busy = false;
+        sync();
+      }
+    });
   }
 
   async function refreshAccountResource(kind) {
@@ -8617,6 +8729,7 @@
       }
       ensurePerformanceDefaults();
       if (state.activeView !== "research") await loadAccountData();
+      bindTestQuery();
       state.initialized = true;
       if (state.activeView === "performance" || state.activeView === "snapshots") {
         await loadPerformance();

@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../../cmd/relay-docs/web/static/trade-terminal.js"), "utf8");
 function context(names, overrides = {}) {
-  const ctx = vm.createContext({ URLSearchParams, Map, Set, ...overrides });
+  const ctx = vm.createContext({ URLSearchParams, Map, Set, testLedger: false, switchingAccount: false, ...overrides });
   for (const name of names) {
     const match = new RegExp(`^  (?:async )?function ${name}\\(`, "m").exec(source);
     assert.ok(match, name);
@@ -269,6 +269,20 @@ test("futures source timestamps display Shanghai time rather than slicing UTC", 
   assert.equal(ctx.futuresDateTime("2026-11-18T23:33:14Z"),"2026-11-19 07:33:14");
   assert.equal(ctx.futuresDateTime("2026-11-19T07:33:14+08:00"),"2026-11-19 07:33:14");
   assert.equal(ctx.futuresDateTime("2026-11-19 07:33:14"),"--");
+});
+test("a query-enabled TEST ledger or account switch cannot submit even via the form handler", async () => {
+  for (const switchingAccount of [false, true]) {
+    let writes = 0;
+    const ctx = context(["submitOrder"], {
+      testLedger: !switchingAccount, switchingAccount, testQueryButton: {},
+      els: { orderAccount: { value: "paper" } }, state: {},
+      futuresMarketSelected: () => true, rejectFuturesPrice: () => false, futuresPreviewIntent: () => ({}),
+      window: { RelayFuturesExecution: { submit: () => writes++ } }, updateRisk: () => {},
+      request: async () => { writes++; },
+    });
+    await ctx.submitOrder({ preventDefault() {} });
+    assert.equal(writes, 0);
+  }
 });
 test("manual futures submission cannot fall through to the stock endpoint", async () => {
   let writes = 0;

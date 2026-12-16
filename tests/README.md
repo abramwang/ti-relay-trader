@@ -241,11 +241,15 @@ python3 tests/integration/terminal_notifications_smoke.py --origin "$PORTAL_ORIG
 
 使用全新浏览器上下文直达仿真页。仅允许同源 GET，核对 TEST 账户、禁用报单、五类账本首次读取及补读、单户 SSE 连接和至少一次心跳；按 Chromium 连接 ID 区分 Meridian 行情与账本事件。随后点击“重读账本”，核对五类 GET、资金时间及报单仍禁用。持仓只有一页时，另核对行数和本页最新时间。不会发柜台刷新、制造回报或打印业务行。该检查不能代替新业务回报或故障恢复验收。
 
+**仿真终端主动查询（仅离线）：** `RELAY_PREFLIGHT_PORTAL`、`RELAY_PREFLIGHT_TEST_LEDGER` 和 `RELAY_PREFLIGHT_QUERY_CONFIG` 分别指定本机已核对的主站、TEST 和[专用配置](../docs/RUNTIME_PROCESSES.md#u4b-仿真终端柜台查询候选)绝对路径后，运行 `go test -count=1 ./cmd/relay-docs -run '^TestTerminalQueryFilesOffline$' -v`。该用例仅用固定摘要的工具执行 `check`，不连接 Redis、数据库或柜台，不验证线上代理。浏览器用例 `TestTerminalAccountBrowser` 需设置 `RELAY_TERMINAL_BROWSER_PYTHON`，使用回环合成响应验证失败、重载、只查原批次、异户拒绝及实盘切换。线上只读脚本不会点击柜台查询。
+
 ## 证券账户组隔离
 
 U4b `TestProfileWorkerIsolatedTestReceipts` 使用临时华鑫仿真账本验证仅收件绑定：未消费命令和错误摘要阻断，保留早期归档、非终态委托及有原文的批单拒绝。追加心跳和新资金回执后重启，核对收件位点、原错误、单写者以及命令流未变。不会访问现用账户。
 
 子用例 `explicit_queries` 在同一临时库使用合成 OC 消费查询，验证旧心跳、错接收器、来源变化、并发、未 ACK、查询失败与缺归档阻断；资金、分页持仓、空末页和下一批完整空仓经实际 worker、PG 通知、门户 SSE 和 HTTP 回读，核对交易流、账户设置及原拒单不变。浏览器用例 `TestTerminalAccountBrowser` 另用模拟通知验证新行出现和清除；两者均不替代现场验收。
+
+该子用例还编译真实 `relayctl`，从门户处理器调用专用入口，对照已绑定账户和路由。覆盖工具摘要错误、路由被替换、GET 零发送、POST 资金后持仓、重复原批次 GET/POST 不重发，以及空末页合并和交易流未动。`TestTerminalQueryAccess` 单测覆盖来源、代理凭证、额外参数、并发与意图头拒绝。
 
 同一用例对成对刷新额外验证：快照建立后强制推进账户版本或占用版本锁时，发布前拒绝且查询流长度不变；资金回包后再 ACK，未 ACK 时不发持仓。覆盖并发重复批次、持仓空末页、失败回包、两步间会话变化和只完成第一步后再查。`go test ./internal/redisstream -run TestRefresh` 另测归档不可核实、等待到期和只读预检冲突，不连接业务 Redis。
 

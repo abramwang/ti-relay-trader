@@ -3063,6 +3063,26 @@ body[data-test-ledger="true"] #positionsPager button { white-space: nowrap; }
 }
 .ledger-times span { white-space: nowrap; }
 .ledger-times strong { color: #d4e2ee; font-weight: 500; }
+@media (min-width: 1101px) {
+  body[data-test-ledger="true"] .view-asset .portfolio-panel {
+    grid-template-rows: 92px 72px auto minmax(0, 1fr) auto;
+  }
+}
+.portfolio-panel .section-toolbar:has(#testQueryButton) .toolbar-actions {
+  flex-wrap: wrap;
+  padding-block: 4px;
+}
+#testQueryButton {
+  min-width: 76px;
+  white-space: nowrap;
+  border-color: #318572;
+  color: #8ce9d6;
+  background: #12493f;
+}
+#testQueryButton:disabled { opacity: .6; }
+#testQueryButton:enabled:hover { background: #186253; }
+#testQueryStatus { color: #8ce9d6; overflow-wrap: anywhere; }
+#testQueryStatus[data-warn="true"] { color: #ffc784; }
 body[data-test-ledger="true"] .terminal-nav [hidden],
 body[data-test-ledger="true"] .status-strip { display: none; }
 body[data-test-directory] .account-tabs { min-width: 0; }
