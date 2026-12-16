@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -21,6 +23,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"ti-relay-trader/internal/terminalquery"
 )
 
 // No background daemon or public listener. Only the operator running this
@@ -328,5 +332,108 @@ func TestTerminalLocalRestrictions(t *testing.T) {
 	h.ServeHTTP(out, req)
 	if count.Load() != 1 || out.Code != http.StatusBadGateway || strings.Contains(out.Body.String(), proxyFixture()) {
 		t.Fatal("upstream response leaked")
+	}
+}
+
+func TestTerminalLocalBrowser(t *testing.T) {
+	python := os.Getenv("RELAY_TERMINAL_BROWSER_PYTHON")
+	if python == "" {
+		t.Skip("requires local Playwright")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	dir := filepath.Join(root, "operator")
+	tool := filepath.Join(root, "dummy")
+	data := []byte("not executable by the mock")
+	if err := os.WriteFile(tool, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	cmd := exec.CommandContext(ctx, python, "../../scripts/prepare-terminal-local.py",
+		"--prepare-query", "--directory", dir, "--account", "0001", "--routes", tool,
+		"--relayctl", tool, "--sha256", hex.EncodeToString(sum[:]))
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	opts, err := os.Open(filepath.Join(dir, "query.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opts.Close()
+	var opt terminalQueryOptions
+	if opt.decode(opts) != nil || opt.AccessMode != terminalAllowQuery || opt.Account != "0001" || opt.Origin != "http://127.0.0.1:9092" {
+		t.Fatal("bad local query binding")
+	}
+	live, paper := terminalConfigs()
+	paper.Accounts[0].AccountID = opt.Account
+	paper.Accounts[0].TradingEnabled = false
+	s := &portalServer{cfg: live, testAccounts: paper.Accounts, testLedgerEvents: true,
+		logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	mux := http.NewServeMux()
+	s.bindPublicFiles(mux)
+	mux.HandleFunc("/", s.handleHome)
+	up := httptest.NewUnstartedServer(mux)
+	defer up.Close()
+	host := up.Listener.Addr().String()
+	digest, _ := hex.DecodeString(opt.ProxyDigest)
+	var executed, inspected atomic.Int32
+	var batch atomic.Value
+	s.testQuery = &terminalQuery{account: opt.Account, origin: "http://" + host, host: host,
+		mode: terminalAllowQuery, tokenDigest: digest,
+		run: func(_ context.Context, mode, id string) (terminalquery.Result, error) {
+			switch mode {
+			case "execute":
+				executed.Add(1)
+				batch.Store(id)
+			case "inspect":
+				if batch.Load() != id {
+					t.Error("unexpected batch")
+				}
+				inspected.Add(1)
+			default:
+				t.Error("unexpected action")
+			}
+			one, zero := 1, 0
+			return terminalquery.Result{Account: opt.Account, Batch: id, State: "completed",
+				Asset:     terminalquery.Step{State: "completed", Rows: &one},
+				Positions: &terminalquery.Step{State: "completed", Rows: &zero}}, nil
+		}}
+	mux.Handle(terminalQueryPrefix, s.testQuery)
+	mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get(terminalProxyHeader) != "" {
+			t.Error("unexpected credentials or write")
+		}
+		if r.URL.Path == "/v1/accounts" {
+			io.WriteString(w, `{"ok":true,"data":{"accounts":[{"account_id":"live","environment":"production","broker_id":"huaxin","enabled":true}]}}`)
+			return
+		}
+		io.WriteString(w, `{"ok":true,"data":{"environment":"production","status":"ok","dependencies":{}}}`)
+	})
+	mux.HandleFunc("/terminal-ledger/v1/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get(terminalProxyHeader) != "" {
+			t.Error("unexpected ledger request")
+		}
+		if strings.HasSuffix(r.URL.Path, "/events/stream") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "event: relay.connected\ndata: {\"type\":\"relay.connected\",\"account_ids\":[\"0001\"]}\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		key := filepath.Base(r.URL.Path)
+		var rows any = []any{}
+		if key == "asset" {
+			rows = map[string]any{"account_id": "0001", "cash_available": 22}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": map[string]any{key: rows}})
+	})
+	up.Start()
+	cmd = exec.CommandContext(ctx, python, "-B", "../../tests/integration/terminal_local_refresh.py", dir, up.URL)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	if executed.Load() != 1 || inspected.Load() != 1 {
+		t.Fatalf("executed %d, inspected %d", executed.Load(), inspected.Load())
 	}
 }

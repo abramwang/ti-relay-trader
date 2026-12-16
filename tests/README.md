@@ -275,6 +275,20 @@ RELAY_PREFLIGHT_LOCAL_VERIFY=installed go test -count=1 ./cmd/relay-docs -run '^
 
 仅临时绑定 `127.0.0.1:19196`，端口占用即停。每次生成独立内存会话，按匿名、授权、匿名复验。只向 `127.0.0.1:9092` 转发选定仿真页和该户 `/access` 两次 GET，不转发默认实盘页、批次、写请求或客户端凭据。检查授权标记、禁缓存、选户及无执行按钮，结束关闭监听。此检查不代替公网未授权访问复验，也不是柜台授权或查询。常规回归 `go test -race ./cmd/relay-docs -run '^TestTerminalLocal'` 只使用临时文件和合成门户。
 
+## 本机单批仿真查询
+
+仅供[本机操作](../docs/RUNTIME_PROCESSES.md#本机单批查询候选)，不安装代理或自动任务。`RELAY_TERMINAL_BROWSER_PYTHON` 指向已安装 Playwright 和 Chromium 的 Python。先运行使用合成门户的 `go test -race -count=1 ./cmd/relay-docs -run '^TestTerminalLocalBrowser$' -v`，确认未跳过。覆盖默认只读、单批提交、完整空仓、重执行拒绝、GET 核对原批次、错来源和响应丢失时保留批次。
+
+离线准备时仅在全新受限目录按上节生成命令额外指定 `--prepare-query`，`RELAY_PREFLIGHT_QUERY_CONFIG` 指向 `$BINDING/query.json`。保留上节两个本地配置路径变量，运行 `go test -count=1 ./cmd/relay-docs -run '^TestTerminalQueryFilesOffline$' -v`。已有候选不再生成。验收密钥和查询密钥必须不同。
+
+**以下仅在获准挂载查询配置后执行**，先不加选项，检查门户仅本机可访问的授权页面、选户、账本通知、禁报单和查询按钮，无 POST：
+
+```bash
+"$RELAY_TERMINAL_BROWSER_PYTHON" scripts/terminal_local_refresh.py --directory "$BINDING" --account "$TEST_ACCOUNT"
+```
+
+只有单独明确授权一批真实仿真查询后，才在同一命令追加 `--execute`。工具仅对 `http://127.0.0.1:9092` 的指定账户使用专用请求头，不继承代理、不跟随授权请求的重定向。按终端生成的批次号独占创建并同步 `refresh.batch` 后至多提交一次。资金和持仓均返回完整成功且终端行数一致才报告完成。未完成、超时或失联不重试。追加 `--inspect` 仅 GET 已存批次，不启动浏览器；标记缺失、损坏或门户已停用时用原始证据另行核对，不能推断未执行。
+
 ## 证券账户组隔离
 
 U4b `TestProfileWorkerIsolatedTestReceipts` 使用临时华鑫仿真账本验证仅收件绑定：未消费命令和错误摘要阻断，保留早期归档、非终态委托及有原文的批单拒绝。追加心跳和新资金回执后重启，核对收件位点、原错误、单写者以及命令流未变。不会访问现用账户。
