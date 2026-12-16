@@ -1,0 +1,170 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/redis/go-redis/v9"
+
+	"ti-relay-trader/internal/db/migrations"
+	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/orderflow"
+	"ti-relay-trader/internal/redisstream"
+	"ti-relay-trader/internal/trading"
+)
+
+// Only the scratch Postgres harness and a private socket. No endpoints,
+// accounts, prices or grants are read from an installed service.
+func TestHuaxinTrialIsolated(t *testing.T) {
+	dsn, bin := os.Getenv("RELAY_POSITION_BASELINE_ISOLATED_DATABASE_URL"), os.Getenv("RELAY_BASELINE_LOCAL_REDIS_SERVER")
+	if dsn == "" || bin == "" {
+		t.Skip("requires isolated PostgreSQL and Redis")
+	}
+	ctx := t.Context()
+	pg, err := pgx.ParseConfig(dsn)
+	if err != nil || !strings.HasPrefix(pg.Host, "/tmp/relay-position-baseline-pg.") || pg.User != "relay_baseline_test" || len(pg.Fallbacks) != 0 || !filepath.IsAbs(bin) {
+		t.Fatal("non-isolated test inputs")
+	}
+	admin := stdlib.OpenDB(*pg)
+	defer admin.Close()
+	if _, err = admin.ExecContext(ctx, "CREATE DATABASE hx_trial_test"); err != nil {
+		t.Fatal(err)
+	}
+	local := fmt.Sprintf("postgres://relay_baseline_test@localhost:%d/hx_trial_test?host=%s&sslmode=disable", pg.Port, url.QueryEscape(pg.Host))
+	db, err := sql.Open("pgx", local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ms, err := migrations.LoadDir("../../migrations/postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = migrations.NewRunner(db).Up(ctx, ms); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "trial.sock")
+	proc := exec.Command(bin, "--port", "0", "--unixsocket", sock, "--dir", dir, "--save", "", "--appendonly", "no", "--daemonize", "no")
+	if err = proc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { proc.Process.Kill(); proc.Wait() }()
+	c := redis.NewClient(&redis.Options{Network: "unix", Addr: sock, MaxRetries: -1})
+	defer c.Close()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		info, err := c.Info(ctx, "server").Result()
+		if err == nil && strings.Contains(info, fmt.Sprintf("process_id:%d\r\n", proc.Process.Pid)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("private Redis unavailable", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	receiver, raw := trialFixture(t, local)
+	sender, err := trialSender(trialPrivateFile(t, raw), receiver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender.Redis.URL = "unix://" + sock
+	route := sender.Accounts[0]
+	streams := redisstream.NewStreams(route.StreamPrefix)
+	repo := ledger.NewRepository(db)
+	if _, err = db.ExecContext(ctx, `INSERT INTO accounts(account_id,broker_id,status,enabled,trading_enabled,tags)
+		VALUES('demo','huaxin','enabled',true,false,'{"marker":"original"}')`); err != nil {
+		t.Fatal(err)
+	}
+	change := false
+	pub, err := redisstream.OpenTestTrialPublisher(sender, func(ctx context.Context, _ *redis.Conn) error {
+		if change {
+			return c.Set(ctx, redisstream.ProfileSourceKey, "changed", 0).Err()
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Close()
+	if _, err := pub.PublishCommandBodyOnce(ctx, streams.CmdTrade, []byte("{}")); err == nil || c.Exists(ctx, streams.CmdTrade).Val() != 0 {
+		t.Fatal("recreated missing command stream")
+	}
+	if err := c.XGroupCreateMkStream(ctx, streams.CmdTrade, "demo", "0").Err(); err != nil {
+		t.Fatal(err)
+	}
+	change = true
+	if _, err := pub.PublishCommandBodyOnce(ctx, streams.CmdTrade, []byte("{}")); err == nil || c.XLen(ctx, streams.CmdTrade).Val() != 0 {
+		t.Fatal("WATCH conflict did not block publication")
+	}
+	change = false
+	writer := trialLedger{repo}
+	service, err := orderflow.New(orderflow.Options{Config: sender, Ledger: writer, Publisher: pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := trading.SubmitOrderRequest{AccountID: "demo", GatewayOrderID: "trial", ClientOrderID: "trial", IdempotencyKey: "order:demo:trial",
+		TradeDate: "2026-12-16", Symbol: "600000", Exchange: "SH", TradeSide: "B", BusinessType: "S", Qty: 100, Price: 10.01}
+	submit, err := service.SubmitOrder(ctx, req, orderflow.SubmitOptions{RequestID: "trial-buy"})
+	if err != nil || submit.Replayed || submit.StreamID == "" {
+		t.Fatal("submit", err)
+	}
+	if err = verifyWorkingEvent(ctx, db, req, submit.MessageID, "current"); err == nil {
+		t.Fatal("draft qualified for cancellation")
+	}
+	body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"event","message_id":"event-1","event_type":"order.event",
+		"origin_message_id":%q,"request_id":"trial-buy","idempotency_key":"order:demo:trial","gateway_order_id":"trial",
+		"produced_at":"2026-12-16T10:00:00+08:00","routing":{"env":"test","broker_id":"huaxin","gateway_id":"demo","account_id":"demo"},
+		"payload":{"gateway_order_id":"trial","order_id":42,"order_stream_id":"exchange","counter_session_id":"current",
+		"account_id":"demo","symbol":"600000","exchange":"SH","trade_side":"B","business_type":"S","order_qty":100,
+		"cum_filled_qty":0,"leaves_qty":100,"limit_price":10.01,"gateway_status":"working","is_terminal":false,"trade_date":"2026-12-16"}}`, submit.MessageID)
+	res := redisstream.ProcessLedgerEntry(ctx, writer, streams.Event, "123-0", map[string]any{"body": body})
+	if res.OrderEvents != 1 || res.LedgerErrors != 0 || res.Archived != 1 {
+		t.Fatal(res)
+	}
+	if err = verifyWorkingEvent(ctx, db, req, submit.MessageID, "current"); err != nil {
+		t.Fatal("real projection", err)
+	}
+	if err = verifyWorkingEvent(ctx, db, req, submit.MessageID, "other"); err == nil {
+		t.Fatal("prior session qualified")
+	}
+	o, err := repo.GetOrder(ctx, "demo", "trial")
+	if err != nil || o.OriginMessageID != submit.MessageID || o.CounterSessionID != "current" || o.TradeDate != req.TradeDate || o.OrderID != 42 || o.OrderStreamID != "exchange" || o.Status != "working" {
+		t.Fatal(o, err)
+	}
+	cancel := trading.CancelOrderRequest{AccountID: "demo", GatewayOrderID: "trial", CancelID: "trial-cancel", IdempotencyKey: "cancel:demo:trial-cancel"}
+	cr, err := service.CancelOrder(ctx, cancel, orderflow.CancelOptions{RequestID: "trial-cancel"})
+	if err != nil || cr.StreamID == "" || cr.Replayed {
+		t.Fatal("cancel", err)
+	}
+	if again, err := service.CancelOrder(ctx, cancel, orderflow.CancelOptions{RequestID: "trial-cancel"}); err != nil || !again.Replayed {
+		t.Fatal("replay", err)
+	}
+	rows, err := c.XRange(ctx, streams.CmdTrade, "-", "+").Result()
+	if err != nil || len(rows) != 2 {
+		t.Fatal("unexpected publications", len(rows), err)
+	}
+	store, err := repo.SecuritiesCommandStore("hx_trial_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{submit.MessageID, cr.MessageID} {
+		r, err := store.GetByMessage(ctx, "demo", id)
+		if err != nil || r.State != "published" || r.StreamID == nil || *r.StreamID != rows[i].ID || rows[i].Values["body"] != r.Body {
+			t.Fatal("journal mismatch", i, err)
+		}
+	}
+	var preserved bool
+	if err = db.QueryRowContext(ctx, `SELECT NOT trading_enabled AND tags->>'marker'='original' FROM accounts WHERE account_id='demo'`).Scan(&preserved); err != nil || !preserved {
+		t.Fatal("account mutated", err)
+	}
+}
