@@ -44,6 +44,21 @@ func TestAccountRoutesCheckExample(t *testing.T) {
 	}
 }
 
+func TestReceiptQueryRejectsInvalidArgumentsAndOrdinaryProfiles(t *testing.T) {
+	base := []string{"-config", "../../config/account-routes.example.yaml", "-profile", "securities-live", "-account", "live-001", "-batch", "demo"}
+	for _, extra := range [][]string{
+		nil, {"-kind", "asset"}, {"-kind", "order.cancel", "-execute"},
+		{"-kind", "asset", "-execute", "-execute"}, {"-kind", "asset", "-account", "paper-001"},
+		{"-kind", "positions", "-execute=false"}, {"-kind", "asset", "-redis", "redacted"},
+	} {
+		var out bytes.Buffer
+		err := runTestReceiptsQuery(append(base, extra...), &out)
+		if err == nil || out.Len() != 0 || strings.Contains(err.Error(), "redacted") {
+			t.Fatal(extra, err, out.String())
+		}
+	}
+}
+
 func TestAccountRoutesCheckNoFallbackOrPartialOutput(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "invalid.yaml")
 	if err := os.WriteFile(path, []byte("redis_profiles: redacted\n"), 0600); err != nil {

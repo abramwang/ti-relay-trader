@@ -245,6 +245,8 @@ python3 tests/integration/terminal_notifications_smoke.py --origin "$PORTAL_ORIG
 
 U4b `TestProfileWorkerIsolatedTestReceipts` 使用临时华鑫仿真账本验证仅收件绑定：未消费命令和错误摘要阻断，保留早期归档、非终态委托及有原文的批单拒绝。追加心跳和新资金回执后重启，核对收件位点、原错误、单写者以及命令流未变。不会访问现用账户。
 
+子用例 `explicit_queries` 在同一临时库使用合成 OC 消费查询，验证旧心跳、错接收器、来源变化、并发、未 ACK、查询失败与缺归档阻断；资金、分页持仓、空末页和下一批完整空仓经实际 worker、PG 通知、门户 SSE 和 HTTP 回读，核对交易流、账户设置及原拒单不变。浏览器用例 `TestTerminalAccountBrowser` 另用模拟通知验证新行出现和清除；两者均不替代现场验收。
+
 U3a 选户回归：`PYTHONPATH=sdk/python:src python3 -m unittest discover -s tests/unit -p '*job*.py'` 和 `PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests`。检查旧响应、范围回显、重复编号、跨环境误选、绩效开关与空选择阻断。以下双库演练另核对旧客户端默认列表、显式仿真或全量列表、两库独立别名和物理资金号不外露。
 
 U3c [绩效任务核验](../docs/TRADING_DAY_WORKFLOW.md#绩效任务核验)：另跑 `PYTHONPATH=sdk/python:src python3 -m unittest tests.unit.test_post_close_pipeline tests.unit.test_canonical_performance_script`、`node --test tests/unit/job_status.test.cjs`、`go test ./internal/api -run 'CanonicalRun|PerformanceDefaultRange'`。合成回执、账本及临时脚本覆盖试算超时、读取未知、版本不符、终止轮询、发布异常不重发和同日不同账户隔离，不执行真实复算。
@@ -274,7 +276,7 @@ RELAY_TEST_BASELINE_PATTERN='^TestNAVPublicationIsolated$' \
 ```bash
 RELAY_TEST_PG_BIN=/absolute/path/to/postgresql/bin \
 RELAY_BASELINE_LOCAL_REDIS_SERVER=/absolute/path/to/redis-server \
-RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated(Handoff|Publication|Binding|BindingOutcomes|TestReceipts)?$' \
+RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated' \
   bash scripts/test-position-baseline-postgres.sh
 ```
 

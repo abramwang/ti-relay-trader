@@ -44,6 +44,7 @@ type LedgerTradeChange struct {
 }
 
 type LedgerChange struct {
+	PositionRefresh    bool
 	Stream             string
 	Role               string
 	AccountIDs         []string
@@ -332,7 +333,7 @@ func notifyLedgerChanges(ctx context.Context, opts LedgerSyncLoopOptions, report
 			})
 		}
 	}
-	if opts.OnLedgerChange != nil && (report.Totals.Orders > 0 || report.Totals.OrderEvents > 0 || report.Totals.CancelAttempts > 0 || report.Totals.Fills > 0 || report.Totals.Transfers > 0 || report.Totals.Assets > 0 || report.Totals.Positions > 0) {
+	if opts.OnLedgerChange != nil && (report.Totals.Orders > 0 || report.Totals.OrderEvents > 0 || report.Totals.CancelAttempts > 0 || report.Totals.Fills > 0 || report.Totals.Transfers > 0 || report.Totals.Assets > 0 || report.Totals.Positions > 0 || report.Totals.positionRefresh) {
 		accountIDs := accountIDsFromLedgerResult(report.Totals)
 		if len(accountIDs) > 0 {
 			opts.OnLedgerChange(ctx, LedgerChange{
@@ -349,6 +350,7 @@ func notifyLedgerChanges(ctx context.Context, opts LedgerSyncLoopOptions, report
 				Transfers:          report.Totals.Transfers,
 				Assets:             report.Totals.Assets,
 				Positions:          report.Totals.Positions,
+				PositionRefresh:    report.Totals.positionRefresh,
 				LastStreamID:       report.Totals.LastStreamID,
 			})
 		}

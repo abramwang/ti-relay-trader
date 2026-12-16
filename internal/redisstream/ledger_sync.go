@@ -72,6 +72,7 @@ type LedgerEntryError struct {
 }
 
 type LedgerProcessResult struct {
+	positionRefresh         bool
 	Seen                    int                         `json:"seen"`
 	Archived                int                         `json:"archived"`
 	Accounts                int                         `json:"accounts"`
@@ -2630,6 +2631,8 @@ func (result *LedgerProcessResult) add(other LedgerProcessResult) {
 	result.Fees += other.Fees
 	result.Assets += other.Assets
 	result.Positions += other.Positions
+	result.StalePositions += other.StalePositions
+	result.positionRefresh = result.positionRefresh || other.positionRefresh
 	result.Replies += other.Replies
 	result.Skipped += other.Skipped
 	result.ParseErrors += other.ParseErrors

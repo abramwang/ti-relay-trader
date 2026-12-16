@@ -17,6 +17,7 @@ def verify(browser, base, width, height, *, notifications=False):
     paper_prefix = "/terminal-ledger"
     mismatch = False
     paper_cash = 222
+    paper_positions = []
 
     if notifications:
         page.add_init_script("""
@@ -70,7 +71,7 @@ def verify(browser, base, width, height, *, notifications=False):
             elif path.endswith("/positions") or path.endswith("/positions/history"):
                 if f"/{account}/positions" not in path:
                     errors.append(f"crossed positions {path}")
-                data = {"positions": []}
+                data = {"positions": paper_positions if paper else []}
             elif path.endswith(("/orders", "/transfers", "/fills")):
                 if query.get("account_id") != [account]:
                     errors.append(f"crossed query {path}")
@@ -141,6 +142,15 @@ def verify(browser, base, width, height, *, notifications=False):
             }""")
             expect(page.locator("#cashAvailable")).to_have_text("224.00")
             assert sum(p.endswith("/asset") for p in calls) == 1
+            paper_positions = [{"account_id": "paper", "symbol": "600001", "exchange": "SH",
+                                "quantity": 120, "sellable_qty": 100}]
+            page.evaluate("emitLedger('positions.changed', ['paper'])")
+            expect(page.locator("#positionsBody .position-row")).to_contain_text("600001")
+            paper_positions = []
+            page.evaluate("emitLedger('positions.changed', ['paper'])")
+            expect(page.locator("#positionsBody .empty-state")).to_be_visible()
+            expect(page.locator("#positionsBody .position-row")).to_have_count(0)
+            expect(page.locator("#submitOrderButton")).to_be_disabled()
             page.evaluate("emitLedger('relay.gap', ['paper'], 'event_bridge_disconnected')")
             page.evaluate("emitLedger('relay.heartbeat', ['paper'])")
             expect(page.locator("#footerRedis")).to_contain_text("通知未连接")

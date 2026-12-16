@@ -165,4 +165,7 @@ accounts:
 	if client.XLen(ctx, trade).Val() != 1 || client.XLen(ctx, prefix+":cmd.query").Val() != 0 {
 		t.Fatal("unexpected publication")
 	}
+	t.Run("explicit_queries", func(t *testing.T) {
+		checkTestReceiptQueries(t, next, db, client)
+	})
 }

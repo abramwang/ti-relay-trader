@@ -52,7 +52,7 @@ func FromLedgerChange(change redisstream.LedgerChange) []Event {
 		event.Type = TypeAssetChanged
 		events = append(events, event)
 	}
-	if change.Positions > 0 {
+	if change.Positions > 0 || change.PositionRefresh {
 		event := base
 		event.Type = TypePositionsChanged
 		events = append(events, event)

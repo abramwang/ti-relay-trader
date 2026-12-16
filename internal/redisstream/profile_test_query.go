@@ -1,0 +1,212 @@
+package redisstream
+
+import (
+	"context"
+	"encoding/json"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/redis/go-redis/v9"
+
+	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/ledger"
+)
+
+// This one-shot tool does not expose a general CommandPublisher. The running
+// TEST worker continues to own all receipt processing and projections.
+type TestQueryReport struct {
+	Account     string `json:"account_id"`
+	Profile     string `json:"profile"`
+	Action      string `json:"action"`
+	RequestID   string `json:"request_id"`
+	MessageID   string `json:"message_id,omitempty"`
+	State       string `json:"state"`
+	Problem     string `json:"problem,omitempty"`
+	CommandID   string `json:"command_entry_id,omitempty"`
+	ReplyID     string `json:"last_reply_entry_id,omitempty"`
+	HeartbeatID string `json:"heartbeat_entry_id,omitempty"`
+	Pages       int    `json:"reply_pages"`
+	Rows        *int   `json:"completed_rows,omitempty"`
+	Published   bool   `json:"published_this_call"`
+}
+
+var testBatch = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+
+func testQueryCommand(account, batch, kind string, at time.Time) CommandEnvelope {
+	action := ActionAccountAsset
+	if kind == "positions" {
+		action = ActionAccountPositions
+	}
+	request := "hx-" + batch + "-" + kind
+	key := kind + ":query:" + account + ":" + request
+	// Position cleanup uses the query's original dispatch timestamp, including
+	// on an empty final page. Never derive that timestamp from caller input.
+	id := "msg-" + kind + "-query-" + strconv.FormatInt(at.UnixNano(), 10) + "-" + profileDigest(key)[:16]
+	return NewCommandEnvelope(action, id, request, request, key, map[string]string{"account_id": account}, at)
+}
+
+func (r *TestQueryReport) block(reason string) TestQueryReport {
+	r.State, r.Problem = "blocked", reason
+	return *r
+}
+
+// ProbeTestQuery defaults to inspecting an existing request or validating the
+// next one. A batch has exactly one asset key and one subsequent positions key.
+func ProbeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error) TestQueryReport {
+	r := TestQueryReport{Account: account, Profile: cfg.AccountProfile()}
+	a, ok := cfg.AccountRoute(account)
+	if !cfg.TestReceiveOnly() || cfg.Service.Mode != config.ModeWorker || cfg.Service.Environment != config.EnvironmentTest ||
+		cfg.Redis.Env != "test" || cfg.AccountProfile() == "" || cfg.AutoRefreshEnabled() || verify == nil ||
+		len(cfg.Accounts) != 1 || !ok || account != a.AccountID || !a.Enabled || a.TradingEnabled || a.BrokerID != "huaxin" ||
+		a.StreamPrefix != "relay:test:v1:huaxin:"+a.GatewayID || !testBatch.MatchString(batch) || (kind != "asset" && kind != "positions") {
+		return r.block("invalid_test_query_scope")
+	}
+	cmd := testQueryCommand(account, batch, kind, time.Now())
+	r.Action, r.RequestID = cmd.Action, cmd.RequestID
+	pg, err := pgx.ParseConfig(cfg.Database.DSN)
+	opt, redisErr := redis.ParseURL(cfg.Redis.URL)
+	if cfg.Database.DSN == "" || err != nil || pg.Database != cfg.Database.ExpectedName || !strings.HasSuffix(pg.Database, "_test") || redisErr != nil {
+		return r.block("invalid_test_endpoints")
+	}
+	db := stdlib.OpenDB(*pg)
+	defer db.Close()
+	binding := profileBinding(cfg, opt.DB, a.StreamPrefix)
+	q, err := ledger.BeginTestReceiptQuery(ctx, db, pg.Database, a.StreamPrefix, account, binding, execute)
+	if err != nil {
+		return r.block("receipt_ledger_unverified")
+	}
+	defer q.Close()
+	streams := NewStreams(a.StreamPrefix)
+	if inspectTestQuery(ctx, q, cfg, streams, batch, kind, &r) {
+		return r
+	}
+	var prior TestQueryReport
+	if kind == "positions" {
+		if !inspectTestQuery(ctx, q, cfg, streams, batch, "asset", &prior) || prior.State != "completed" {
+			return r.block("batch_asset_not_completed")
+		}
+	}
+	if busy, err := q.UnresolvedCommands(ctx, a.StreamPrefix); err != nil || busy {
+		return r.block("command_result_unresolved")
+	}
+	if bound, held, err := q.Publisher(ctx, account); err != nil || held || bound.StreamKey != "" {
+		return r.block("publisher_not_isolated")
+	}
+	if n, err := q.Unpublished(ctx, account); err != nil || n != 0 {
+		return r.block("registered_publication_unresolved")
+	}
+	opt.MaxRetries, opt.Protocol = -1, 2
+	opt.ContextTimeoutEnabled = true
+	client := redis.NewClient(opt)
+	defer client.Close()
+	conn := client.Conn()
+	defer conn.Close()
+	proof, err := readProfileProof(ctx, conn, cfg, profileBinding(cfg, opt.DB, ""))
+	if err != nil || verify(ctx, proof) != nil {
+		return r.block("receiver_binding_unverified")
+	}
+	// Reconcile *all* retained queries before sending, including the window
+	// between a successful XADD and loss of the local command archive write.
+	history := receiptBoundary(ctx, conn, cfg, streams.CmdQuery, true, false)
+	history.compare(ctx, q.ProfileReview, conn, cfg, SuffixCmdQuery, true)
+	if history.Problem != "" {
+		return r.block(history.Problem)
+	}
+	if n, err := conn.XInfoGroups(ctx, streams.CmdQuery).Result(); err != nil || len(n) != 1 {
+		return r.block("ambiguous_query_group")
+	}
+	if kind == "positions" {
+		stamp, _, _ := strings.Cut(prior.CommandID, "-")
+		ms, err := strconv.ParseInt(stamp, 10, 64)
+		age := time.Since(time.UnixMilli(ms))
+		if err != nil || age < -time.Second || age > 5*time.Minute || history.Tail != prior.CommandID {
+			return r.block("batch_asset_superseded_or_stale")
+		}
+	}
+	if execute {
+		// Conn is pinned for WATCH, verification and EXEC. Never retry a
+		// transaction conflict or create a missing command stream.
+		if conn.Do(ctx, "WATCH", ProfileSourceKey, streams.CmdQuery, streams.Reply, streams.HB).Err() != nil {
+			return r.block("query_watch_failed")
+		}
+	}
+	current, err := readProfileProof(ctx, conn, cfg, profileBinding(cfg, opt.DB, ""))
+	if err != nil || current != proof || verify(ctx, current) != nil {
+		return r.block("receiver_binding_changed")
+	}
+	before := receiptBoundary(ctx, conn, cfg, streams.CmdQuery, true, false)
+	if before.Problem != "" || before.Tail != history.Tail || before.Rows != history.Rows || before.GroupDigest != history.GroupDigest ||
+		conn.PTTL(ctx, streams.CmdQuery).Val() != -1 {
+		return r.block("command_boundary_changed")
+	}
+	if problem := r.verifyIntake(ctx, cfg, q, conn, binding); problem != "" {
+		return r.block(problem)
+	}
+	if !execute {
+		r.State = "ready"
+		return r
+	}
+	return r.publish(ctx, q, conn, streams, testQueryCommand(account, batch, kind, time.Now()))
+}
+
+func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, conn *redis.Conn, binding string) string {
+	a := cfg.Accounts[0]
+	for _, role := range []string{SuffixReply, SuffixHB} {
+		key := a.StreamPrefix + ":" + role
+		b, err := q.Boundary(ctx, key)
+		if err != nil || !b.WriterActive || b.Dedicated || b.ParseFailed || b.Checkpoint == nil ||
+			b.Role != role || b.Direction != "out" || b.AccountID != a.AccountID || b.ArchiveID == "" || b.ArchiveID != b.Checkpoint.LastStreamID ||
+			b.Checkpoint.Metadata["profile_binding_sha256"] != binding || b.Checkpoint.Metadata["profile_body_sha256"] != profileDigest(b.Body) {
+			return role + "_checkpoint_unverified"
+		}
+		rows, err := conn.XRevRangeN(ctx, key, "+", "-", 1).Result()
+		if err != nil || len(rows) != 1 || len(rows[0].Values) != 1 || rows[0].ID != b.ArchiveID || rows[0].Values["body"] != b.Body {
+			return role + "_not_caught_up"
+		}
+		if role == SuffixHB {
+			now := time.Now()
+			hb, at, err := profileHeartbeat(cfg, a, rows, now)
+			if err != nil || now.Sub(at) > time.Duration(cfg.Operations.HeartbeatStaleSeconds)*time.Second ||
+				strings.Contains(strings.ToLower(hb.StateText), "reconnect") || hb.StateText == "broker_not_ready" ||
+				hb.StateText == "credential_not_ready" || (hb.CredentialStatus != "" && hb.CredentialStatus != "loaded") ||
+				hb.State != "UP" || strings.TrimSpace(hb.CounterSessionID) == "" || hb.PendingQueryCount != 0 ||
+				hb.RedisReady == nil || !*hb.RedisReady || hb.BrokerReady == nil || !*hb.BrokerReady {
+				return "gateway_not_query_ready"
+			}
+			r.HeartbeatID = b.ArchiveID
+		}
+	}
+	return ""
+}
+
+func (r TestQueryReport) publish(ctx context.Context, q *ledger.TestReceiptQuery, conn *redis.Conn, streams Streams, cmd CommandEnvelope) TestQueryReport {
+	r.MessageID = cmd.MessageID
+	body, err := json.Marshal(cmd)
+	if err != nil {
+		return r.block("command_encoding_failed")
+	}
+	var added *redis.StringCmd
+	_, err = conn.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		added = p.XAdd(ctx, &redis.XAddArgs{Stream: streams.CmdQuery, NoMkStream: true, Values: map[string]any{"body": string(body)}})
+		return nil
+	})
+	if err == redis.TxFailedErr {
+		return r.block("query_boundary_changed")
+	}
+	if err != nil || added == nil || added.Val() == "" {
+		r.State, r.Problem = "unknown", "publication_unverified"
+		return r
+	}
+	r.Published, r.CommandID = true, added.Val()
+	ref := ledger.SourceRef{OriginMessageID: cmd.MessageID, RequestID: cmd.RequestID, CorrelationID: cmd.CorrelationID, IdempotencyKey: cmd.IdempotencyKey}
+	if q.Record(ctx, r.CommandID, cmd.Action, ref, string(body)) != nil {
+		r.State, r.Problem = "unknown", "command_archive_unverified"
+		return r
+	}
+	r.State = "published"
+	return r
+}

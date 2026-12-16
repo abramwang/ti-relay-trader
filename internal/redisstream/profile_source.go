@@ -49,6 +49,12 @@ func readProfileProof(ctx context.Context, conn *redis.Conn, cfg config.Config, 
 	if cfg.Redis.ProfileSourceID == "" || marker != cfg.Redis.Env+":"+cfg.Redis.ProfileSourceID {
 		return "", ledger.ErrLedgerCaptureBinding
 	}
+	// A legacy intake worker can consume the same checkpoints, but does not
+	// yet preserve the account flags or notify on empty final position pages.
+	// Version only the live proof, never the durable cursor identity.
+	if cfg.TestReceiveOnly() {
+		binding = "test-receipt-query.v1:" + binding
+	}
 	return profileDigest(binding + ":" + run), nil
 }
 

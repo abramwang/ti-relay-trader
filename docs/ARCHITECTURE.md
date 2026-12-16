@@ -140,6 +140,12 @@ relayctl account-handoff-check -config /private/account-routes.yaml \
 
 仅在 `receipt_binding_required` 且获授权后，给同一命令追加 `-bind-digest <review_sha256>`。锁内重验后同事务追加已有位点的绑定、末条摘要和 `receive_only` 标识，不移动游标。启动前应只读复核 `receipt_binding_verified`；结果未知先核查，禁止改摘要盲重试。收件启动需要已绑定的回执位点；`cutover_authorized` 始终为 false。本命令不是运行时健康检查，也不接管旧发送器。
 
+### 华鑫 TEST 查询边界
+
+[独立工具](RUNTIME_PROCESSES.md#u4b-华鑫仿真显式查询)只支持已交接的单账户 TEST 收件组，不能从旧 YAML 或生产组获得发送资格。工具固定构造资金或持仓命令，既不复用会写入账户配置的常规刷新入口，也不向门户提供命令发布器。worker 仍仅收件，核对既有账户归属，不用回报默认值改写账户设置。持仓完整空页要求显式 `items: []`、`completed` 和 `chunk.is_last=true`，末页可独立触发原有 `positions.changed` 通知。
+
+执行前核对来源和新版 worker 的运行证明、收件锁、回执和心跳原文、查询历史与唯一消费组。发送持有该户发布互斥锁，固定 Redis 连接，以 `WATCH` 复核来源、查询、回执和心跳，`EXEC` 只向既有 `cmd.query` 追加一条，不建流或重试。PG 只插入已返回 entry ID 的原命令。两端不是分布式事务：命令超时或归档失败需人工核对，Redis 有记录而 PG 缺失时后续预检拒绝继续。重复批次只读已归档结果，不触发新命令，也不证明当前会话可用。
+
 ### 证券发布交接
 
 [迁移 000070](../migrations/postgres/000070_securities_publication_binding.up.sql) 仅增加数据库约束，不写入任何账户绑定。实盘登记实现目前只在隔离演练中启用；旧 YAML 不能借 `securities_command_registration` 开启实盘登记，分组入口仍不开放实盘报撤。来源核对通过、数据库存在绑定、交易授权是不同条件。

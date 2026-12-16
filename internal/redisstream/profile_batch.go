@@ -10,7 +10,14 @@ import (
 
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/trading"
 )
+
+type testReceiptWriter struct{ *ledger.Repository }
+
+func (w testReceiptWriter) UpsertAccount(ctx context.Context, a trading.Account) error {
+	return w.RequireReceiptAccount(ctx, a.AccountID, a.BrokerID)
+}
 
 func validateProfileMessage(cfg config.Config, cursor ledgerStreamCursor, message redis.XMessage) (config.AccountRouteConfig, error) {
 	body, ok := bodyString(message.Values["body"])
@@ -49,9 +56,26 @@ func applyProfileBatch(ctx context.Context, cfg config.Config, lease *ledger.Led
 	report := LedgerStreamReport{Name: cursor.name, Role: cursor.role, StartID: cursor.lastID}
 	next := *cursor
 	err := lease.ApplyBatch(ctx, func(repo *ledger.Repository) error {
+		var writer LedgerWriter = repo
+		if cfg.TestReceiveOnly() {
+			writer = testReceiptWriter{repo}
+		}
 		for i, m := range messages {
 			a := accounts[i]
-			result := processLedgerEntry(ctx, repo, cursor.name, m.ID, m.Values, a.NativeAccountID)
+			var refresh bool
+			if cfg.TestReceiveOnly() && cursor.role == SuffixReply {
+				body, _ := bodyString(m.Values["body"])
+				var err error
+				refresh, err = testReceiptPage([]byte(body))
+				if err != nil {
+					return err
+				}
+			}
+			result := processLedgerEntry(ctx, writer, cursor.name, m.ID, m.Values, a.NativeAccountID)
+			if refresh && result.Skipped != 0 {
+				return ledger.ErrLedgerCaptureBinding
+			}
+			result.positionRefresh = refresh
 			if len(result.AccountIDs) != 1 || result.AccountIDs[0] != a.AccountID {
 				return ledger.ErrLedgerCaptureBinding
 			}

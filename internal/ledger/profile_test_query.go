@@ -1,0 +1,118 @@
+package ledger
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+)
+
+// Intake of broker facts must not overwrite enablement, trading flags or
+// simulation tags with defaults from a wire envelope.
+func (repo *Repository) RequireReceiptAccount(ctx context.Context, account, broker string) error {
+	reader, ok := repo.exec.(currentBaselineReader)
+	if !ok {
+		return ErrLedgerCaptureBinding
+	}
+	var matches bool
+	if err := reader.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM accounts
+		WHERE account_id=$1 AND broker_id=$2)`, account, broker).Scan(&matches); err != nil || !matches {
+		return ErrLedgerCaptureBinding
+	}
+	return nil
+}
+
+// TestReceiptQuery is a scoped command archive, not a trade publisher or a
+// checkpoint handoff. Only an explicit dispatch gets a writable transaction.
+type TestReceiptQuery struct {
+	*ProfileReview
+	stream, account string
+	writable        bool
+}
+
+func BeginTestReceiptQuery(ctx context.Context, db *sql.DB, expected, prefix, account, binding string, execute bool) (*TestReceiptQuery, error) {
+	if !strings.HasSuffix(expected, "_test") || !strings.HasPrefix(prefix, "relay:test:v1:huaxin:") ||
+		account == "" || !validHandoffToken(binding) {
+		return nil, ErrLedgerCaptureBinding
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: !execute, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	var locks map[string]bool
+	if execute {
+		locks = map[string]bool{} // no checkpoint mutation authorized
+	}
+	v, err := openProfileReview(ctx, tx, expected, locks)
+	if err != nil {
+		return nil, err
+	}
+	if execute {
+		var held bool
+		if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('relay.securities-publisher:' || $1,0))`, account).Scan(&held); err != nil || !held {
+			v.Close()
+			return nil, ErrLedgerWriterBusy
+		}
+	}
+	reply := prefix + ":reply"
+	cp, err := NewRepository(tx).GetStreamCheckpoint(ctx, reply)
+	if err != nil || cp.Metadata["receive_only"] != true || v.verifyProfileReply(ctx, reply, binding) != nil ||
+		NewRepository(tx).RequireReceiptAccount(ctx, account, "huaxin") != nil {
+		v.Close()
+		return nil, ErrLedgerCaptureBinding
+	}
+	return &TestReceiptQuery{v, prefix + ":cmd.query", account, execute}, nil
+}
+
+func (q *TestReceiptQuery) Status(ctx context.Context, messageID string) (CommandStatus, error) {
+	return NewRepository(q.tx).GetCommandStatus(ctx, messageID)
+}
+
+// Validate against the archived wire bytes, not a re-serialization of JSONB.
+func (q *TestReceiptQuery) Reply(ctx context.Context, id string) ([]byte, error) {
+	var body []byte
+	err := q.tx.QueryRowContext(ctx, `SELECT body_text FROM raw_stream_messages
+		WHERE stream_key=$1 AND stream_id=$2 AND direction='out' AND stream_role='reply'
+		AND account_id=$3 AND parse_error IS NULL AND body=body_text::jsonb`,
+		strings.TrimSuffix(q.stream, ":cmd.query")+":reply", id, q.account).Scan(&body)
+	return body, err
+}
+
+// Look up the original bytes, including prior uses of a key with a different
+// message ID. The normal command idempotency lookup covers cmd.trade only.
+func (q *TestReceiptQuery) Find(ctx context.Context, request, key string) (id, body string, err error) {
+	var valid bool
+	err = q.tx.QueryRowContext(ctx, `SELECT stream_id,body_text,
+		count(*) OVER ()=1 AND request_id=$2 AND idempotency_key=$3 AND direction='in'
+		AND stream_role='cmd.query' AND message_type='command' AND account_id=$4
+		AND parse_error IS NULL AND body=body_text::jsonb AND action=body->>'action'
+		AND origin_message_id=body->>'message_id' AND request_id=body->>'request_id'
+		AND idempotency_key=body->>'idempotency_key'
+		FROM raw_stream_messages WHERE stream_key=$1 AND (request_id=$2 OR idempotency_key=$3) LIMIT 1`,
+		q.stream, request, key, q.account).Scan(&id, &body, &valid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	if err == nil && !valid {
+		return "", "", ErrLedgerCaptureConflict
+	}
+	return
+}
+
+// Commit only an actual XADD receipt, never a provisional row or an upsert.
+// A lost response leaves Redis ahead of the archive and stops the next probe.
+func (q *TestReceiptQuery) Record(ctx context.Context, id, action string, ref SourceRef, body string) error {
+	if !q.writable || (action != "account.asset.query" && action != "account.positions.query") ||
+		ref.OriginMessageID == "" || ref.RequestID == "" || ref.IdempotencyKey == "" {
+		return ErrInvalidLedgerInput
+	}
+	_, err := q.tx.ExecContext(ctx, `INSERT INTO raw_stream_messages
+		(stream_key,stream_id,direction,stream_role,message_type,action,account_id,
+		origin_message_id,request_id,correlation_id,idempotency_key,body,body_text,received_at)
+		VALUES ($1,$2,'in','cmd.query','command',$3,$4,$5,$6,$7,$8,$9::text::jsonb,$9,clock_timestamp())`,
+		q.stream, id, action, q.account, ref.OriginMessageID, ref.RequestID, ref.CorrelationID, ref.IdempotencyKey, body)
+	if err != nil {
+		return err
+	}
+	return q.tx.Commit()
+}
