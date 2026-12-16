@@ -28,6 +28,7 @@ type TestReceiptQuery struct {
 	*ProfileReview
 	stream, account string
 	writable        bool
+	reserved        bool
 }
 
 func BeginTestReceiptQuery(ctx context.Context, db *sql.DB, expected, prefix, account, binding string, execute bool) (*TestReceiptQuery, error) {
@@ -61,7 +62,28 @@ func BeginTestReceiptQuery(ctx context.Context, db *sql.DB, expected, prefix, ac
 		v.Close()
 		return nil, ErrLedgerCaptureBinding
 	}
-	return &TestReceiptQuery{v, prefix + ":cmd.query", account, execute}, nil
+	return &TestReceiptQuery{ProfileReview: v, stream: prefix + ":cmd.query", account: account, writable: execute}, nil
+}
+
+// ReserveArchive takes the same transaction lock as the raw message revision
+// trigger. Under repeatable read, locking a row modified since the snapshot
+// fails with 40001. Detect that *before* XADD and hold through the archive
+// commit so a fast reply cannot advance this account's revision first.
+func (q *TestReceiptQuery) ReserveArchive(ctx context.Context) error {
+	if !q.writable || q.reserved {
+		return ErrInvalidLedgerInput
+	}
+	var held bool
+	if err := q.tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('relay.account-baseline:' || $1,0))`, q.account).Scan(&held); err != nil || !held {
+		return ErrLedgerWriterBusy
+	}
+	var revision int64
+	if err := q.tx.QueryRowContext(ctx, `SELECT revision FROM account_baseline_revisions
+		WHERE account_id=$1 FOR UPDATE NOWAIT`, q.account).Scan(&revision); err != nil {
+		return err
+	}
+	q.reserved = true
+	return nil
 }
 
 func (q *TestReceiptQuery) Status(ctx context.Context, messageID string) (CommandStatus, error) {
@@ -102,7 +124,7 @@ func (q *TestReceiptQuery) Find(ctx context.Context, request, key string) (id, b
 // Commit only an actual XADD receipt, never a provisional row or an upsert.
 // A lost response leaves Redis ahead of the archive and stops the next probe.
 func (q *TestReceiptQuery) Record(ctx context.Context, id, action string, ref SourceRef, body string) error {
-	if !q.writable || (action != "account.asset.query" && action != "account.positions.query") ||
+	if !q.writable || !q.reserved || (action != "account.asset.query" && action != "account.positions.query") ||
 		ref.OriginMessageID == "" || ref.RequestID == "" || ref.IdempotencyKey == "" {
 		return ErrInvalidLedgerInput
 	}

@@ -224,6 +224,20 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 2. 资金 `completed` 且 `completed_rows=1` 后核对门户资金更新。五分钟内，将 `-kind` 改为 `positions`，先预检再单独执行一次。要求上条资金命令仍为查询流尾、OC 已确认、收件追平。核对各页和唯一成功末页、累计行数与终端持仓；空末页不清零前页行数。核对两次的 `command_entry_id`、`last_reply_entry_id` 和单户事件；服务通知可合并同批更新。
 3. `blocked`、`failed` 或 `unknown` 停止追加。保留原批次和位点，不清历史；发布或归档结果不明先核查两端，不能换批次绕过。不要把预检、HTTP 200、心跳或旧回执当作本次成功。收尾核验命令组、交易流未变、原拒单及非终态订单仍在。回退只在核对在途查询后按授权恢复原收件程序，不能倒退账本、Redis 或位点。
 
+## U4b 华鑫仿真成对刷新
+
+**候选工具，未部署。** 不影响上面的两笔现场查询。升级只需要替换独立收件目录内的 `relayctl`，保留原程序，不停启 worker、门户或 OC，不迁移账本。部署及发送新批次分别需要授权。现场已用候选工具对上述同一批次只读回查，资金、持仓均 `completed`，两步 `published_this_call=false`。
+
+`test-receipts-query` 支持 `-kind refresh` 时，以下命令仅预检新批次的资金查询，或回查原批次两步结果：
+
+```bash
+"$release/relayctl" test-receipts-query -config "$release/routes.yaml" -profile hx-paper-receipts -account "$ACCOUNT" -batch "$BATCH" -kind refresh
+```
+
+- 仅在确认是新批次、预检 `ready` 且已获两笔查询授权后，追加一次 `-execute`。资金回执完整且只有一条、查询组已确认、来源及当前 OC 会话仍匹配，才发持仓。总等待预算 30 秒；等待期间只重读，不重试发布。
+- 任一步 `pending`、`blocked`、`failed` 或 `unknown`，先按原批次去掉执行参数核查。若只完成资金，且持仓可发但未发，显示 `incomplete`。重复调用成对刷新不会补发已有批次的第二步；需要后续处理先核对原记录，再另行授权。`completed` 表示两份完整回包已核实，不是原子快照，也不证明当前登录状态。
+- `command_archive_busy` 表示发布前无法锁定该户账本版本，本步未发出。若收到 `command_archive_unverified` 或 `command_archive_serialization_failure`，应核对 Redis 和账本，不换批次重发。工具更新不向门户提供发布能力。
+
 ## 环境切换
 
 下列脚本切换整个旧服务，不用于查看或管理华鑫仿真。华鑫仿真已独立收件，禁止再并行启动指向同一账本的旧 TEST 内嵌同步。

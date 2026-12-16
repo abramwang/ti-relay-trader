@@ -48,6 +48,7 @@ func TestReceiptQueryRejectsInvalidArgumentsAndOrdinaryProfiles(t *testing.T) {
 	base := []string{"-config", "../../config/account-routes.example.yaml", "-profile", "securities-live", "-account", "live-001", "-batch", "demo"}
 	for _, extra := range [][]string{
 		nil, {"-kind", "asset"}, {"-kind", "order.cancel", "-execute"},
+		{"-kind", "refresh"}, {"-kind", "refresh", "-execute"}, {"-kind", "refresh", "-kind", "asset"},
 		{"-kind", "asset", "-execute", "-execute"}, {"-kind", "asset", "-account", "paper-001"},
 		{"-kind", "positions", "-execute=false"}, {"-kind", "asset", "-redis", "redacted"},
 	} {

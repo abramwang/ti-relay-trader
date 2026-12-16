@@ -14,7 +14,7 @@ import (
 )
 
 func runTestReceiptsQuery(args []string, out io.Writer) error {
-	usage := errors.New("usage: relayctl test-receipts-query -config FILE -profile NAME -account ID -batch KEY -kind asset|positions [-execute]")
+	usage := errors.New("usage: relayctl test-receipts-query -config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh [-execute]")
 	fs := flag.NewFlagSet("test-receipts-query", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	values := map[string]string{}
@@ -35,7 +35,7 @@ func runTestReceiptsQuery(args []string, out io.Writer) error {
 		execute = true
 		return nil
 	})
-	if fs.Parse(args) != nil || fs.NArg() != 0 || len(values) != 5 || (values["kind"] != "asset" && values["kind"] != "positions") {
+	if fs.Parse(args) != nil || fs.NArg() != 0 || len(values) != 5 || (values["kind"] != "asset" && values["kind"] != "positions" && values["kind"] != "refresh") {
 		return usage
 	}
 	routes, err := loadRouteCatalog(values["config"])
@@ -46,9 +46,19 @@ func runTestReceiptsQuery(args []string, out io.Writer) error {
 	if err != nil || !cfg.TestReceiveOnly() {
 		return errors.New("an isolated TEST receipt profile is required")
 	}
+	verify := worker.ProfileBindingCheckURL(cfg.Worker.HealthURL, string(cfg.Service.Environment), cfg.AccountProfile())
+	if values["kind"] == "refresh" {
+		report := redisstream.RefreshTestReceipts(context.Background(), cfg, values["account"], values["batch"], execute, verify)
+		if err := json.NewEncoder(out).Encode(report); err != nil {
+			return err
+		}
+		if report.State == "completed" || (!execute && report.State == "ready") {
+			return nil
+		}
+		return errors.New("refresh incomplete; inspect the same batch without -execute, do not resend")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	verify := worker.ProfileBindingCheckURL(cfg.Worker.HealthURL, string(cfg.Service.Environment), cfg.AccountProfile())
 	report := redisstream.ProbeTestQuery(ctx, cfg, values["account"], values["batch"], values["kind"], execute, verify)
 	if err := json.NewEncoder(out).Encode(report); err != nil {
 		return err

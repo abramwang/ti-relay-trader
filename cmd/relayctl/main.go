@@ -732,7 +732,7 @@ func usage() {
   performance-scope-check  Compare API account scope to the catalog ledger read-only (-config FILE -account ID -expect-scope SHA256)
   account-handoff-check Compare existing securities receipts read-only (-config FILE -profile NAME -legacy-config FILE [-verify-history])
   test-receipts-prepare Review TEST intake or bind existing receipts (-config FILE -profile NAME -legacy-config FILE [-bind-digest SHA256])
-  test-receipts-query   Inspect one Huaxin TEST query (-config FILE -profile NAME -account ID -batch KEY -kind asset|positions [-execute])
+  test-receipts-query   Inspect a Huaxin TEST query or pair (-config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh [-execute])
   account-lifecycle-record  Record evidence-backed operating dates (dry-run default; no permission or NAV change)
   checkpoint-reconcile  Audit and recover a TEST reply checkpoint with four read-only queries
   ledger-sync    Archive Redis reply/event streams into PostgreSQL ledger

@@ -61,9 +61,10 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 		})
 		return id
 	}
+	ocSession := "test-session"
 	pulse := func(at time.Time) {
 		t.Helper()
-		add(s.HB, fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"heartbeat","message_id":"hb-%d","produced_at":%q,%s,"payload":{"state":"UP","counter_session_id":"test-session","broker_ready":true,"redis_ready":true,"accepting_trade_commands":false,"managed_account_id":"demo","pending_query_count":0}}`, at.UnixNano(), at.Format(time.RFC3339Nano), routing))
+		add(s.HB, fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"heartbeat","message_id":"hb-%d","produced_at":%q,%s,"payload":{"state":"UP","counter_session_id":%q,"broker_ready":true,"redis_ready":true,"accepting_trade_commands":false,"managed_account_id":"demo","pending_query_count":0}}`, at.UnixNano(), at.Format(time.RFC3339Nano), routing, ocSession))
 	}
 	pulse(time.Now().Add(-time.Minute))
 	if run("round1", "asset", true, "blocked").Problem != "gateway_not_query_ready" {
@@ -100,6 +101,35 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	}
 	if client.XLen(ctx, s.CmdQuery).Val() != 0 {
 		t.Fatal("preflight published a command")
+	}
+	// A business update after the repeatable-read snapshot would cause
+	// the archive insert's revision trigger to fail *after* XADD.
+	checks = 0
+	advance := func(ctx context.Context, proof string) error {
+		checks++
+		if checks == 2 {
+			if _, err := db.ExecContext(ctx, "SELECT advance_account_baseline_revision('demo','raw_stream_messages','INSERT')"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return verify(ctx, proof)
+	}
+	if r := redisstream.ProbeTestQuery(ctx, cfg, "demo", "stale", "asset", true, advance); r.Problem != "command_archive_busy" || r.Published || client.XLen(ctx, s.CmdQuery).Val() != 0 {
+		t.Fatal("dispatched with stale command archive", r)
+	}
+	busy, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Rollback()
+	if _, err := busy.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('relay.account-baseline:demo',0))`); err != nil {
+		t.Fatal(err)
+	}
+	if r := run("busy", "asset", true, "blocked"); r.Problem != "command_archive_busy" || client.XLen(ctx, s.CmdQuery).Val() != 0 {
+		t.Fatal(r)
+	}
+	if err := busy.Rollback(); err != nil {
+		t.Fatal(err)
 	}
 	next, get := testQueryPortal(t, cfg)
 	consume := func(batch, kind string) redisstream.TestQueryReport {
@@ -201,6 +231,89 @@ func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client
 	run("concurrent", "positions", true, "blocked")
 	if client.XLen(ctx, s.CmdQuery).Val() != 5 || client.XLen(ctx, s.CmdTrade).Val() != 1 {
 		t.Fatal("failed query was resent")
+	}
+	refresh := func(batch string, execute bool) redisstream.TestRefreshReport {
+		return redisstream.RefreshTestReceipts(ctx, cfg, "demo", batch, execute, verify)
+	}
+	readQuery := func(batch, kind string) redisstream.TestQueryReport {
+		t.Helper()
+		got, err := client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: "oc", Consumer: "owner", Streams: []string{s.CmdQuery, ">"}, Count: 1, Block: 4 * time.Second}).Result()
+		if err != nil || len(got) != 1 || len(got[0].Messages) != 1 {
+			t.Fatal("paired command missing", kind, err)
+		}
+		m := got[0].Messages[0]
+		var cmd redisstream.CommandEnvelope
+		if json.Unmarshal([]byte(m.Values["body"].(string)), &cmd) != nil || cmd.RequestID != "hx-"+batch+"-"+kind || cmd.Action != "account."+kind+".query" {
+			t.Fatal("wrong paired query", cmd)
+		}
+		return redisstream.TestQueryReport{CommandID: m.ID, MessageID: cmd.MessageID, RequestID: cmd.RequestID, Action: cmd.Action}
+	}
+	pulse(time.Now())
+	if r := refresh("pair", false); r.State != "ready" || r.Positions != nil || client.XLen(ctx, s.CmdQuery).Val() != 5 {
+		t.Fatal(r)
+	}
+	results := make(chan redisstream.TestRefreshReport, 1)
+	go func() { results <- refresh("pair", true) }()
+	asset = readQuery("pair", "asset")
+	// XREADGROUP may return before the publisher has committed its archive.
+	// In that gap the outstanding delivery must prevent another publication.
+	r := refresh("pair", true)
+	if r.Asset.Published || r.Positions != nil || (r.State != "pending" && !(r.State == "blocked" && r.Asset.Problem == "command_group_not_drained")) {
+		t.Fatal(r)
+	}
+	waitProfile(t, "paired command committed", func() bool {
+		seen := refresh("pair", false)
+		return seen.State == "pending" && seen.Asset.CommandID == asset.CommandID && !seen.Asset.Published
+	})
+	if r := refresh("pair", true); r.State != "pending" || r.Asset.Published || r.Positions != nil {
+		t.Fatal(r)
+	}
+	reply(asset, "paired-asset", "completed", "asset_page", funds)
+	// A completed asset reply without an ACK must not release positions.
+	run("pair", "positions", false, "blocked")
+	if client.XLen(ctx, s.CmdQuery).Val() != 6 {
+		t.Fatal("position query preceded asset ACK")
+	}
+	ack(asset)
+	pos = readQuery("pair", "positions")
+	reply(pos, "paired-p1", "partial", "position_page", `{"items":[{"account_id":"demo","symbol":"600001","exchange":"SH","quantity":12,"sellable_qty":10}]}`)
+	final := reply(pos, "paired-p2", "completed", "position_page", `{"items":[]}`)
+	ack(pos)
+	validate := func(r redisstream.TestRefreshReport, published bool) {
+		t.Helper()
+		p := r.Positions
+		if r.State != "completed" || r.Asset.Published != published || r.Asset.CommandID != asset.CommandID ||
+			p == nil || p.Published != published || p.CommandID != pos.CommandID || p.ReplyID != final || p.Pages != 2 || p.Rows == nil || *p.Rows != 1 {
+			t.Fatal(r, p)
+		}
+	}
+	validate(<-results, true)
+	validate(refresh("pair", true), false)
+	if r := refresh("concurrent", true); r.State != "failed" || r.Positions != nil {
+		t.Fatal(r)
+	}
+	// A new healthy OC session must not silently complete a prior session's pair.
+	go func() { results <- refresh("changed", true) }()
+	asset = readQuery("changed", "asset")
+	ocSession = "another-session"
+	pulse(time.Now())
+	reply(asset, "changed-a", "completed", "asset_page", funds)
+	ack(asset)
+	if r := <-results; r.State != "blocked" || r.Positions == nil || r.Positions.Problem != "batch_gateway_session_changed" {
+		t.Fatal(r, r.Positions)
+	}
+	if r := refresh("changed", true); r.State != "incomplete" || r.Asset.Published {
+		t.Fatal(r)
+	}
+	go func() { results <- refresh("declined", true) }()
+	asset = readQuery("declined", "asset")
+	reply(asset, "declined-a", "failed", "error_result", `{"code":"QUERY_FAILED"}`)
+	ack(asset)
+	if r := <-results; r.State != "failed" || !r.Asset.Published || r.Positions != nil {
+		t.Fatal("declined asset did not stop paired query", r)
+	}
+	if client.XLen(ctx, s.CmdQuery).Val() != 9 || client.XLen(ctx, s.CmdTrade).Val() != 1 {
+		t.Fatal("paired refresh resent a command")
 	}
 	// A delivery without an archive, even when acknowledged, cannot be
 	// bypassed by choosing a new request key.

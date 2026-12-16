@@ -3,6 +3,7 @@ package redisstream
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ type TestQueryReport struct {
 	Pages       int    `json:"reply_pages"`
 	Rows        *int   `json:"completed_rows,omitempty"`
 	Published   bool   `json:"published_this_call"`
+	session     string // verified live intake, never reconstructed from an archived command
 }
 
 var testBatch = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
@@ -57,6 +59,10 @@ func (r *TestQueryReport) block(reason string) TestQueryReport {
 // ProbeTestQuery defaults to inspecting an existing request or validating the
 // next one. A batch has exactly one asset key and one subsequent positions key.
 func ProbeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error) TestQueryReport {
+	return probeTestQuery(ctx, cfg, account, batch, kind, execute, verify, "")
+}
+
+func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error, expectedSession string) TestQueryReport {
 	r := TestQueryReport{Account: account, Profile: cfg.AccountProfile()}
 	a, ok := cfg.AccountRoute(account)
 	if !cfg.TestReceiveOnly() || cfg.Service.Mode != config.ModeWorker || cfg.Service.Environment != config.EnvironmentTest ||
@@ -146,6 +152,9 @@ func ProbeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind
 	if problem := r.verifyIntake(ctx, cfg, q, conn, binding); problem != "" {
 		return r.block(problem)
 	}
+	if expectedSession != "" && r.session != expectedSession {
+		return r.block("batch_gateway_session_changed")
+	}
 	if !execute {
 		r.State = "ready"
 		return r
@@ -178,6 +187,7 @@ func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q
 				return "gateway_not_query_ready"
 			}
 			r.HeartbeatID = b.ArchiveID
+			r.session = hb.CounterSessionID
 		}
 	}
 	return ""
@@ -188,6 +198,9 @@ func (r TestQueryReport) publish(ctx context.Context, q *ledger.TestReceiptQuery
 	body, err := json.Marshal(cmd)
 	if err != nil {
 		return r.block("command_encoding_failed")
+	}
+	if err := q.ReserveArchive(ctx); err != nil {
+		return r.block("command_archive_busy")
 	}
 	var added *redis.StringCmd
 	_, err = conn.TxPipelined(ctx, func(p redis.Pipeliner) error {
@@ -203,8 +216,12 @@ func (r TestQueryReport) publish(ctx context.Context, q *ledger.TestReceiptQuery
 	}
 	r.Published, r.CommandID = true, added.Val()
 	ref := ledger.SourceRef{OriginMessageID: cmd.MessageID, RequestID: cmd.RequestID, CorrelationID: cmd.CorrelationID, IdempotencyKey: cmd.IdempotencyKey}
-	if q.Record(ctx, r.CommandID, cmd.Action, ref, string(body)) != nil {
+	if err := q.Record(ctx, r.CommandID, cmd.Action, ref, string(body)); err != nil {
 		r.State, r.Problem = "unknown", "command_archive_unverified"
+		var dbErr interface{ SQLState() string }
+		if errors.As(err, &dbErr) && dbErr.SQLState() == "40001" {
+			r.Problem = "command_archive_serialization_failure"
+		}
 		return r
 	}
 	r.State = "published"
