@@ -58,6 +58,7 @@
 }
 
 .operations-actions select,
+#checkpointFilter,
 .operations-actions button,
 .stream-role-tabs button,
 .dlq-filters select,
@@ -320,6 +321,8 @@
 }
 
 .status-warning,
+.status-historical_pending,
+.status-unverified,
 .status-not_ready,
 .status-unavailable,
 .status-broker_not_ready,
@@ -329,6 +332,7 @@
 }
 
 .status-critical,
+.status-observed_today,
 .status-error,
 .status-stale,
 .status-degraded,
@@ -341,6 +345,7 @@
 }
 
 .status-off_hours,
+.status-paused_login,
 .status-trading_paused,
 .status-stopped,
 .status-waiting,
@@ -350,9 +355,43 @@
   color: #9297a5;
 }
 
+.stream-panel .operations-panel-head {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.stream-panel .operations-panel-head > div:first-child {
+  flex: 1 1 200px;
+}
+
+#checkpointFilter {
+  padding: 0 8px;
+  cursor: pointer;
+}
+
+.operations-status td.checkpoint-error {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 188px;
+  max-width: 320px;
+  line-height: 1.5;
+}
+
+.checkpoint-error summary {
+  cursor: pointer;
+  color: var(--muted-2);
+  font-size: 11px;
+}
+
+.checkpoint-error details > div {
+  margin-top: 5px;
+  font-size: 12px;
+}
+
 .stream-role-tabs {
   display: flex;
   gap: 4px;
+  flex-wrap: wrap;
 }
 
 .operations-status td.gateway-route,
@@ -662,6 +701,73 @@
 }
 
 @media (max-width: 620px) {
+  .stream-panel .operations-panel-head > div:first-child {
+    flex-basis: auto;
+  }
+
+  .stream-panel table,
+  .stream-panel tbody {
+    display: block;
+  }
+
+  .stream-panel thead {
+    display: none;
+  }
+
+  .stream-panel tbody tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px 12px;
+    align-items: center;
+    padding: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .operations-status .stream-panel td {
+    height: auto;
+    min-width: 0;
+    max-width: none;
+    border: 0;
+    padding: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .stream-panel td.checkpoint-error,
+  .stream-panel td:nth-child(4),
+  .stream-panel td[data-label]:nth-child(n+7) {
+    grid-column: 1 / -1;
+  }
+
+  .stream-panel td.checkpoint-error {
+    grid-row: 3;
+  }
+
+  .stream-panel td[data-label]::before {
+    display: inline-block;
+    min-width: 78px;
+    color: var(--muted);
+    font: 11px system-ui, sans-serif;
+    content: attr(data-label);
+  }
+
+  .stream-panel td[data-label]:nth-child(-n+6)::before {
+    min-width: 0;
+    margin-right: 8px;
+  }
+
+  .stream-role-tabs {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+
+  .stream-role-tabs button {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    font-size: 12px;
+  }
+
   .operations-status {
     padding: 12px 10px 24px;
   }

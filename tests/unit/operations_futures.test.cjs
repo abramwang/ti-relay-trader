@@ -7,7 +7,8 @@ const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../../cmd/relay-docs/web/static/operations-status.js"), "utf8");
 function context(snapshot) {
   const ctx = vm.createContext({ state: { snapshot, accountID: "" }, elements: { gatewayCount: {}, gatewayBody: {} } });
-  for (const name of ["escapeHTML", "formatNumber", "formatTime", "renderOverview", "allGateways", "futuresStatusDetails", "futuresIssue", "filteredGateways", "renderGateways"]) {
+  for (const name of ["escapeHTML", "formatNumber", "formatTime", "renderOverview", "allGateways", "futuresStatusDetails", "futuresIssue", "filteredGateways", "renderGateways",
+    "filteredStreams", "checkpointState", "checkpointDetail", "renderStreams"]) {
     const match = new RegExp(`^  function ${name}\\(`, "m").exec(source);
     const rest = source.slice(match.index + match[0].length);
     const end = /^  (?:async )?function /m.exec(rest);
@@ -16,6 +17,37 @@ function context(snapshot) {
   ctx.statusBadge = (status) => status;
   return ctx;
 }
+
+test("checkpoint filters compose, keep expanded evidence by observation and never treat last_error as active", () => {
+  const error = {code: "CHECKPOINT_ERROR", stream_id: "123-9", observed_at: "2026-12-15T15:00:00Z"};
+  const past = {stream_key: "demo:event", account_id: "demo", role:"event", status:"error",
+    checkpoint_error_state: "historical_pending", active_error: error, last_error: "<b>original</b>"};
+  const ctx = context({streams: [
+    past, {...past, role: "reply", stream_key:"demo:reply", checkpoint_error_state: "observed_today"},
+    {...past, account_id:"other", stream_key:"other:event"},
+    {...past, active_error:null, last_recovered_error: {message:past.last_error}},
+  ]});
+  ctx.statusLabels = {historical_pending:"历史未决", observed_today:"当日错误"};
+  ctx.elements.streamBody = {querySelectorAll: () => []};
+  ctx.elements.streamCounts = {};
+  ctx.state.accountID = "demo";
+  ctx.state.checkpointFilter = "historical_pending";
+  ctx.renderStreams();
+  assert.equal(ctx.elements.streamCounts.textContent, "1 / 3 条流 · 历史未决 1 · 当日错误 1");
+  const body = ctx.elements.streamBody;
+  assert.match(body.innerHTML, /CHECKPOINT_ERROR 123-9/);
+  assert.match(body.innerHTML, /&lt;b&gt;original/);
+  assert.doesNotMatch(body.innerHTML, /<b>|recovered|other:event/);
+  body.querySelectorAll = () => [{dataset:{checkpoint:JSON.stringify(["demo:event", error.stream_id, error.observed_at])}}];
+  ctx.renderStreams();
+  assert.match(body.innerHTML, / open>/);
+  past.active_error = {...error, stream_id:"124-0"};
+  ctx.renderStreams();
+  assert.doesNotMatch(body.innerHTML, / open>/);
+  ctx.state.streamRole = "reply";
+  ctx.renderStreams();
+  assert.match(body.innerHTML, /没有匹配/);
+});
 
 test("futures shares account table and filter; missing PEL is not zero", () => {
   const ctx = context({gateways: [{account_id: "00030484"}], futures_accounts: [{account_id: "300052141", alias: "CTP", route: {broker_id: "ctp_4900", gateway_id: "test"}, connection_state: "unavailable", connection_error: "epoch_missing_or_changed"}]});

@@ -75,6 +75,8 @@ type RuntimeSummary struct {
 	StreamsAttention   int   `json:"streams_attention"`
 	TotalLag           int64 `json:"total_lag"`
 	PendingDeadLetters int64 `json:"pending_dead_letters"`
+
+	CheckpointErrors CheckpointErrorSummary `json:"checkpoint_errors"`
 }
 
 type GatewayRuntimeStatus struct {
@@ -137,6 +139,8 @@ type StreamRuntimeStatus struct {
 	ProcessedCount     int64          `json:"processed_count"`
 	ErrorCount         int64          `json:"error_count"`
 	CheckpointMeta     map[string]any `json:"checkpoint_metadata,omitempty"`
+
+	CheckpointErrorState string `json:"checkpoint_error_state,omitempty"`
 }
 
 type heartbeatPayload struct {
@@ -368,6 +372,7 @@ func (service *RuntimeObservability) buildSnapshot(ctx context.Context, now time
 	}
 	snapshot.Summary.PendingDeadLetters = snapshot.DeadLetters["pending"]
 	service.recoverCheckpointErrors(ctx, &snapshot)
+	snapshot.describeCheckpointErrors()
 	return snapshot
 }
 
@@ -574,6 +579,7 @@ func (service *RuntimeObservability) streamStatus(monitoringActive bool, command
 	case command.tradingPaused && status.Lag == 0 && status.readOnlyLoginFailure():
 		// Keep the checkpoint intact; a pause is not evidence of recovery.
 		status.Status = "trading_paused"
+		status.CheckpointErrorState = "paused_login"
 	case status.ActiveError != nil:
 		status.Status = "error"
 	case status.Lag < 0:

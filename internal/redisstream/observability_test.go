@@ -232,6 +232,12 @@ func TestPausedLoginErrorRemainsAuditable(t *testing.T) {
 	cmd := streamProbeCommands{tradingPaused: true, role: SuffixReply, info: info,
 		checkpoint: ledger.StreamCheckpoint{LastStreamID: "1-0", LastError: "original error", Metadata: map[string]any{"active_error": active}}}
 	got := service.streamStatus(true, cmd)
+	afterHours := service.streamStatus(false, cmd)
+	snapshot := RuntimeSnapshot{Streams: []StreamRuntimeStatus{afterHours}}
+	snapshot.describeCheckpointErrors()
+	if afterHours.Status != "off_hours" || snapshot.Summary.CheckpointErrors.PausedLogin != 1 {
+		t.Fatalf("pause lost outside monitoring hours: %+v", snapshot)
+	}
 	if got.Status != "trading_paused" || got.ActiveError["code"] != "BROKER_NOT_READY" || got.LastError != "original error" {
 		t.Fatalf("pause must not clear the checkpoint: %+v", got)
 	}

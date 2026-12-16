@@ -384,6 +384,19 @@ DLQ 读取始终可用。审核动作使用以下接口，并写入不可变 `st
 
 `QUERY_INTERRUPTED` 有一个严格的自动恢复分支：同一查询命令的 `origin_message_id` 后续收到与 action 匹配的 `completed/is_last=true` 终态，并且成功终态晚于中断回报时，命令状态返回 `state=completed`、`success=true`、`recovered=true`，对应未人工审核的 DLQ 显示为 `recovered`，不计入 `pending_dead_letters`。该逻辑不删除或覆盖中断回报和 DLQ 原文；非 `QUERY_INTERRUPTED`、错误结果类型、缺失末页、成功后又中断等情况仍按矛盾终态告警。
 
+### 检查点异常分类
+
+源码已实现，待发布 API。`GET /v1/operations/status` 的 `streams[].checkpoint_error_state` 只标注仍有 `active_error` 的流。`summary.checkpoint_errors` 与 `/v1/status.runtime.summary.checkpoint_errors` 按流计数，不是订单数，也不与 `streams_attention` 相加。运维页按账户、流和异常分类筛选，展开可核对观测时间、原错误和 entry ID。
+
+| 值 | 含义 |
+| --- | --- |
+| `historical_pending` | 历史未决。单一 `CHECKPOINT_ERROR` 在上海自然日之前观测，错误身份一致，位点已严格越过该 ID 并与非空流最新 ID 一致，无积压，后续最近批次解析、入账、死信及质量异常计数都为零。不是原业务已处理的证明。 |
+| `observed_today` | 当日错误。单一错误身份及观测时间明确，即使后续已追平也保留当日标记。 |
+| `paused_login` | 已按原规则识别为暂停账户的只读登录错误，积压为零；不据此抑制其他错误。 |
+| `unverified` | 待核实。包括多错误、信息冲突、缺少观测时间或历史位点未证明追平等，先核对原始证据。 |
+
+分类在原恢复判定之后计算，不写检查点、不豁免死信、不改变监控状态或交易准入。监控期的历史未决仍可引起整体降级，盘外 `off_hours` 也不表示未决问题消失。
+
 ## Cron 任务管理
 
 后台批处理可以优先采用 cron 管理，适合以下任务：

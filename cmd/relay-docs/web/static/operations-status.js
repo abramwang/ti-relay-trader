@@ -6,6 +6,7 @@
     accountRoutes: [],
     accountID: "",
     streamRole: "",
+    checkpointFilter: "",
     dlqStatus: "",
     dlqPage: 1,
     dlqPageSize: 20,
@@ -32,6 +33,8 @@
     gatewayCount: document.getElementById("gatewayCount"),
     gatewayBody: document.getElementById("gatewayBody"),
     streamBody: document.getElementById("streamBody"),
+    checkpointFilter: document.getElementById("checkpointFilter"),
+    streamCounts: document.getElementById("streamCounts"),
     dlqStatusFilter: document.getElementById("dlqStatusFilter"),
     dlqWriteMode: document.getElementById("dlqWriteMode"),
     refreshDLQ: document.getElementById("refreshDLQ"),
@@ -80,6 +83,10 @@
     warning: "Lag 警告",
     critical: "Lag 严重",
     error: "消费错误",
+    observed_today: "当日错误",
+    historical_pending: "历史未决",
+    unverified: "待核实",
+    paused_login: "暂停户登录",
     idle: "暂无数据",
     unknown: "未知",
     read_only: "只读就绪",
@@ -204,7 +211,9 @@
     const securitiesAttention = active ? `${formatNumber(summary.gateways_attention)} 个需关注` : `${formatNumber(summary.gateways_off_hours)} 个休市`;
     elements.gatewayAttention.textContent = securitiesAttention + (paused ? ` · ${formatNumber(paused)} 个暂停交易` : "") + (futures.length ? ` · 期货 ${futures.length - futuresOnline} 个未就绪` : "") + (snapshot?.futures_error ? " · 期货观察器不可用" : "");
     elements.streamLag.textContent = formatNumber(summary.total_lag);
-    elements.streamAttention.textContent = `${formatNumber(summary.streams_attention)} 条流需关注`;
+    const errors = summary.checkpoint_errors;
+    elements.streamAttention.textContent = (active || summary.streams_attention ? `${formatNumber(summary.streams_attention)} 条流需关注` : elements.monitoringWindow.textContent)
+      + (errors?.historical_pending ? ` · 历史未决 ${formatNumber(errors.historical_pending)}` : "");
     elements.pendingDLQ.textContent = formatNumber(summary.pending_dead_letters);
     const recoveredDLQ = Number(snapshot?.dead_letters?.recovered || 0);
     elements.updatedAt.textContent = recoveredDLQ > 0
@@ -326,8 +335,35 @@
     });
   }
 
+  function checkpointState(stream) {
+    return stream.active_error ? stream.checkpoint_error_state || "unverified" : "";
+  }
+
+  function checkpointDetail(stream, expanded) {
+    const error = stream.active_error;
+    const message = stream.last_error || error?.message;
+    if (!error && !message) return "--";
+    const label = checkpointState(stream) || (stream.last_recovered_error?.message === message ? "recovered" : "unknown");
+    const key = JSON.stringify([stream.stream_key, error?.stream_id, error?.observed_at]);
+    const time = error?.observed_at ? formatTime(error.observed_at, true) : "";
+    return `<details data-checkpoint="${escapeHTML(key)}"${expanded.has(key) ? " open" : ""}>
+      <summary>${statusBadge(label)} <time>${escapeHTML(time)}</time></summary>
+      <div>${escapeHTML(error?.code)} ${escapeHTML(error?.stream_id)}</div>
+      <div>${escapeHTML(message || "--")}</div>
+    </details>`;
+  }
+
   function renderStreams() {
-    const streams = filteredStreams();
+    const candidates = filteredStreams();
+    const counts = new Map();
+    for (const stream of candidates) {
+      const key = checkpointState(stream);
+      if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const streams = candidates.filter(stream => !state.checkpointFilter || checkpointState(stream) === state.checkpointFilter);
+    elements.streamCounts.textContent = [`${streams.length} / ${candidates.length} 条流`,
+      ...Array.from(counts, ([key, count]) => `${statusLabels[key] || "待核实"} ${count}`)].join(" · ");
+    const expanded = new Set(Array.from(elements.streamBody.querySelectorAll("details[open]"), d => d.dataset.checkpoint));
     if (!streams.length) {
       elements.streamBody.innerHTML = `<tr><td colspan="9">没有匹配的 Stream</td></tr>`;
       return;
@@ -336,13 +372,13 @@
       <tr>
         <td class="mono-cell">${escapeHTML(stream.account_id)}</td>
         <td>${escapeHTML(stream.role)}</td>
+        <td class="checkpoint-error">${checkpointDetail(stream, expanded)}</td>
         <td>${statusBadge(stream.status)}</td>
-        <td class="mono-cell">${formatNumber(stream.length)}</td>
-        <td class="mono-cell">${stream.lag >= 0 ? `${formatNumber(stream.lag)}${stream.lag_capped ? "+" : ""}` : "--"}</td>
-        <td class="mono-cell" title="${escapeHTML(stream.stream_key)}">${escapeHTML(stream.latest_stream_id || "--")}</td>
-        <td class="mono-cell">${escapeHTML(stream.checkpoint_id || "--")}</td>
-        <td>${formatTime(stream.last_consumed_at, true)}</td>
-        <td title="${escapeHTML(stream.last_error || "")}">${escapeHTML(stream.last_error || "--")}</td>
+        <td class="mono-cell" data-label="长度">${formatNumber(stream.length)}</td>
+        <td class="mono-cell" data-label="Lag">${stream.lag >= 0 ? `${formatNumber(stream.lag)}${stream.lag_capped ? "+" : ""}` : "--"}</td>
+        <td class="mono-cell" data-label="Redis 最新" title="${escapeHTML(stream.stream_key)}">${escapeHTML(stream.latest_stream_id || "--")}</td>
+        <td class="mono-cell" data-label="Checkpoint">${escapeHTML(stream.checkpoint_id || "--")}</td>
+        <td data-label="最后消费">${formatTime(stream.last_consumed_at, true)}</td>
       </tr>`).join("");
   }
 
@@ -607,6 +643,10 @@
     state.dlqStatus = elements.dlqStatusFilter.value;
     state.dlqPage = 1;
     loadDeadLetters().catch((error) => showToast(error.message, true));
+  });
+  elements.checkpointFilter.addEventListener("change", () => {
+    state.checkpointFilter = elements.checkpointFilter.value;
+    renderStreams();
   });
   document.querySelectorAll("[data-stream-role]").forEach((button) => {
     button.addEventListener("click", () => {
