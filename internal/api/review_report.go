@@ -57,13 +57,14 @@ type DailyReviewJobView struct {
 }
 
 type DailyReviewAccount struct {
-	AccountID string                       `json:"account_id"`
-	Alias     string                       `json:"alias,omitempty"`
-	Status    string                       `json:"status"`
-	Open      *DailyReviewSnapshot         `json:"open,omitempty"`
-	Close     *DailyReviewSnapshot         `json:"close,omitempty"`
-	Breaks    []ledger.ReconciliationBreak `json:"breaks,omitempty"`
-	Issues    []DailyReviewIssue           `json:"issues,omitempty"`
+	AccountID     string                       `json:"account_id"`
+	Alias         string                       `json:"alias,omitempty"`
+	Status        string                       `json:"status"`
+	Open          *DailyReviewSnapshot         `json:"open,omitempty"`
+	Close         *DailyReviewSnapshot         `json:"close,omitempty"`
+	CloseCoverage *ledger.CloseCoverage        `json:"close_coverage,omitempty"`
+	Breaks        []ledger.ReconciliationBreak `json:"breaks,omitempty"`
+	Issues        []DailyReviewIssue           `json:"issues,omitempty"`
 }
 
 type DailyReviewSnapshot struct {
@@ -157,7 +158,7 @@ func (s *Server) buildDailyReviewReport(ctx context.Context, requested string) (
 	}
 
 	runs, err := s.jobs.ListJobRuns(ctx, ledger.JobRunQuery{
-		JobNames:  []string{"pre_open_init", "post_close_settlement"},
+		JobNames:  []string{"pre_open_init", "post_close_capture", "post_close_settlement"},
 		TradeDate: tradeDate,
 		Limit:     20,
 	})
@@ -193,6 +194,8 @@ func (s *Server) buildDailyReviewReport(ctx context.Context, requested string) (
 	aliases, _ := s.accountAliasOverrides(ctx)
 	accountIDs := dailyReviewAccountIDs(s.cfg.Accounts, latest, breaks)
 	report.Summary.ConfiguredAccounts = len(accountIDs)
+	coverageCtx, cancelCoverage := context.WithTimeout(ctx, 3*time.Second)
+	defer cancelCoverage()
 	for _, accountID := range accountIDs {
 		account := DailyReviewAccount{
 			AccountID: accountID,
@@ -233,6 +236,7 @@ func (s *Server) buildDailyReviewReport(ctx context.Context, requested string) (
 		}
 		account.Issues = append(account.Issues, snapshotIssues("pre_open", account.Open)...)
 		account.Issues = append(account.Issues, snapshotIssues("post_close", account.Close)...)
+		s.reviewCloseCoverage(coverageCtx, tradeDate, latest["post_close_capture"], &account)
 		account.Status = dailyReviewAccountStatus(account, latest["post_close_settlement"] != nil)
 		switch account.Status {
 		case "passed":
@@ -309,7 +313,7 @@ func dailyReviewAccountIDs(configured []config.AccountRouteConfig, runs map[stri
 		seen[value] = struct{}{}
 		ids = append(ids, value)
 	}
-	for _, jobName := range []string{"pre_open_init", "post_close_settlement"} {
+	for _, jobName := range []string{"pre_open_init", "post_close_settlement", "post_close_capture"} {
 		if run := runs[jobName]; run != nil {
 			for _, account := range reviewMapSlice(run.Report["accounts"]) {
 				add(stringFromAny(account["account_id"]))

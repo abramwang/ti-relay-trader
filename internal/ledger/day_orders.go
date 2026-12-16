@@ -79,12 +79,11 @@ func (c DayOrderCapture) readPages(ctx context.Context, tx *sql.Tx, route Broker
 // Legacy Huaxin uses the logical account on the envelope but the native
 // securities account in each row. Only the same capture's routed asset
 // receipt can establish this alias; never guess it from an account suffix.
-func (c DayOrderCapture) nativeAccount(ctx context.Context, tx *sql.Tx, route BrokerCloseRoute, day, observed string, t baselineQueryTerminal) (string, error) {
-	at, err := time.Parse(time.RFC3339Nano, observed)
+func (c DayOrderCapture) nativeAccount(ctx context.Context, tx *sql.Tx, route BrokerCloseRoute, day string, at time.Time, t baselineQueryTerminal) (string, error) {
 	// Use the same two-second clock allowance as the legacy refresh job
 	// only for OC's observation timestamp. Local command/receipt times stay
 	// inside the batch, and the broker_close timestamp must match exactly.
-	if err != nil || !captureBusinessTime("broker_close", day, at) ||
+	if !captureBusinessTime("broker_close", day, at) ||
 		at.Before(c.StartedAt.Add(-2*time.Second)) || at.After(c.CapturedAt) || t.ReplyCount != 1 {
 		return "", nil
 	}
@@ -103,23 +102,21 @@ func (c DayOrderCapture) nativeAccount(ctx context.Context, tx *sql.Tx, route Br
 	return e.Payload.Account.AccountID, nil
 }
 
-func (repo *Repository) DayOrderEvidence(ctx context.Context, route BrokerCloseRoute, day string, ids []string) (DayOrderCapture, error) {
-	var empty DayOrderCapture
-	db, ok := repo.exec.(*sql.DB)
-	if !ok || !route.valid() || route.BrokerID != "huaxin" || len(ids) == 0 {
-		return empty, ErrInvalidLedgerInput
-	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return empty, err
-	}
-	defer tx.Rollback()
-	var c DayOrderCapture
+type publishedCapture struct {
+	DayOrderCapture
+	cashAt time.Time
+	terms  captureQueryTerminals
+}
+
+// Both day-order expiry and the read-only close review must use the
+// published capture, not the latest successful refresh for this account.
+func (repo *Repository) publishedDayCapture(ctx context.Context, tx *sql.Tx, route BrokerCloseRoute, day string) (publishedCapture, error) {
+	var c, empty publishedCapture
 	var observed string
 	var raw []byte
 	// Only the published account/day capture, never a newer ad-hoc query or
 	// a report from a different account group, can expire a legacy order.
-	err = tx.QueryRowContext(ctx, `SELECT a.raw_payload->>'run_id',a.captured_at,j.report_json,COALESCE(a.raw_payload#>>'{broker_asset,updated_at}','')
+	err := tx.QueryRowContext(ctx, `SELECT a.raw_payload->>'run_id',a.captured_at,j.report_json,COALESCE(a.raw_payload#>>'{broker_asset,updated_at}','')
 	FROM asset_snapshots a JOIN job_runs j ON j.trade_date=a.trade_date
 	AND j.report_json->'broker_close_snapshot'->'result'->>'run_id'=a.raw_payload->>'run_id'
 	WHERE a.account_id=$1 AND a.trade_date=$2::date AND a.snapshot_type='broker_close'
@@ -175,18 +172,45 @@ func (repo *Repository) DayOrderEvidence(ctx context.Context, route BrokerCloseR
 		if !f.AssetFresh {
 			return empty, nil
 		}
-		c.NativeAccountID, err = c.nativeAccount(ctx, tx, route, day, observed, f.Terminals.Asset)
+		c.cashAt, err = time.Parse(time.RFC3339Nano, observed)
+		if err != nil {
+			return empty, nil
+		}
+		c.NativeAccountID, err = c.nativeAccount(ctx, tx, route, day, c.cashAt, f.Terminals.Asset)
 		if err != nil || c.NativeAccountID == "" || (route.NativeAccountID != "" && route.NativeAccountID != c.NativeAccountID) {
 			return empty, err
 		}
-		c.Orders, err = c.readPages(ctx, tx, route, day, "order.list.query", f.Terminals.Orders)
-		if err != nil {
-			return empty, err
-		}
-		c.Fills, err = c.readPages(ctx, tx, route, day, "fill.list.query", f.Terminals.Fills)
-		if err != nil {
-			return empty, err
-		}
+		c.terms = f.Terminals
+	}
+	if c.NativeAccountID == "" {
+		return empty, nil
+	}
+	return c, nil
+}
+
+func (repo *Repository) DayOrderEvidence(ctx context.Context, route BrokerCloseRoute, day string, ids []string) (DayOrderCapture, error) {
+	var empty DayOrderCapture
+	db, ok := repo.exec.(*sql.DB)
+	if !ok || !route.valid() || route.BrokerID != "huaxin" || len(ids) == 0 {
+		return empty, ErrInvalidLedgerInput
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return empty, err
+	}
+	defer tx.Rollback()
+	src, err := repo.publishedDayCapture(ctx, tx, route, day)
+	if err != nil || src.RunID == "" {
+		return empty, err
+	}
+	c := src.DayOrderCapture
+	c.Orders, err = c.readPages(ctx, tx, route, day, "order.list.query", src.terms.Orders)
+	if err != nil {
+		return empty, err
+	}
+	c.Fills, err = c.readPages(ctx, tx, route, day, "fill.list.query", src.terms.Fills)
+	if err != nil {
+		return empty, err
 	}
 	if c.Orders.MessageID == "" || c.Fills.MessageID == "" || c.Orders.MessageID == c.Fills.MessageID {
 		return empty, nil

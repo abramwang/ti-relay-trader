@@ -40,7 +40,7 @@ func TestDayOrdersPostgres(t *testing.T) {
 	must(repo.UpsertAccount(ctx, trading.Account{AccountID: account, BrokerID: "huaxin", GatewayID: "fixture", StreamPrefix: prefix, Status: "enabled", Enabled: true, TradingEnabled: true}))
 	s, err := orderflow.New(orderflow.Options{Config: cfg, Ledger: repo, Publisher: forbiddenDayPublisher{t}})
 	must(err)
-	h := api.NewWithDependencies(cfg, nil, api.Dependencies{Orders: s})
+	h := api.NewWithDependencies(cfg, nil, api.Dependencies{Orders: s, Jobs: repo, Settlements: repo})
 	get := func(filter string) orderflow.ListOrdersResult {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -114,6 +114,10 @@ func TestDayOrdersPostgres(t *testing.T) {
 	nativeFill := fill
 	nativeFill.AccountID = native
 	archive(2, "fills", "fill.list.query", "fill_page", []trading.Fill{nativeFill})
+	archive(3, "fees", "fee.list.query", "fee_page", []ledger.OrderFeeRecord{{
+		AccountID: native, TradeDate: day, GatewayOrderID: "partial", FeeRecordID: "fee-partial",
+		FeeSource: "broker", RecordScope: "order", AssociationComplete: true, FeeComplete: true, FeeAsOf: start.Add(time.Second),
+	}})
 	const run = "post_close_capture-fixture"
 	must(repo.UpsertAssetSnapshotForDate(ctx, trading.Asset{AccountID: account, UpdatedAt: observed}, day, "broker_close", "post_close_capture", map[string]any{"run_id": run, "source": "post_close_capture", "broker_asset": map[string]any{"updated_at": observed}}, start.Add(3*time.Second)))
 	if rows := get("&status=cancelled"); rows.Count != 0 {
@@ -131,6 +135,24 @@ func TestDayOrdersPostgres(t *testing.T) {
 	}
 	_, err = repo.UpsertJobRun(ctx, ledger.JobRun{JobName: "post_close_capture", RunID: run, TargetTradeDate: day, Status: "succeeded", StartedAt: start, FinishedAt: start.Add(5 * time.Second), Report: report})
 	must(err)
+	review := func() *ledger.CloseCoverage {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/reconciliations/review-report?trade_date="+day, nil))
+		var reply struct {
+			Data api.DailyReviewReport `json:"data"`
+		}
+		must(json.Unmarshal(rec.Body.Bytes(), &reply))
+		if rec.Code != 200 || len(reply.Data.Accounts) != 1 || reply.Data.Accounts[0].AccountID != account {
+			t.Fatalf("daily review: %d %s", rec.Code, rec.Body.String())
+		}
+		return reply.Data.Accounts[0].CloseCoverage
+	}
+	if c := review(); c == nil || c.CaptureRunID != run || c.FillCount != 1 || c.FilledOrderCount != 1 ||
+		c.Cash.LaterFills != 0 || c.FillReply == nil || c.FillReply.LedgerOnly != 0 || c.FillReply.ReplyOnly != 0 ||
+		c.Fees == nil || c.Fees.OrdersWithoutCompleteFee != 0 {
+		t.Fatalf("initial coverage: %+v", c)
+	}
 	rows := get("")
 	if rows.Count != 4 {
 		t.Fatalf("expected 4 orders: %+v", rows)
@@ -174,9 +196,44 @@ func TestDayOrdersPostgres(t *testing.T) {
 		t.Fatal("broker order was modified", original)
 	}
 	fill.FillID = "late"
+	fill.MatchTimestamp = fill.MatchedAt.UnixMilli()
 	must(repo.InsertFill(ctx, fill, ledger.StreamRef{Key: prefix + ":event", ID: "12-0"}, ledger.SourceRef{}))
 	if r := get("&gateway_order_id=partial"); r.Count != 1 || r.Orders[0].DayEnd.Reason != "pending_review" {
 		t.Fatal("late fill must invalidate decision", r)
+	}
+	// Fourteen fills of one order, including one before the snapshot write.
+	// The earlier unreported fill above must also be visible by identity.
+	for i := 0; i < 14; i++ {
+		fill.GatewayOrderID = "missing"
+		fill.FillID = fmt.Sprintf("post-%d", i)
+		fill.MatchedAt = start.Add(time.Duration(i+2) * time.Second)
+		fill.MatchTimestamp = fill.MatchedAt.UnixMilli()
+		fill.Qty = 1
+		must(repo.InsertFill(ctx, fill, ledger.StreamRef{Key: prefix + ":event", ID: fmt.Sprintf("13-%d", i)}, ledger.SourceRef{}))
+	}
+	must(repo.UpsertOrderFeeRecord(ctx, ledger.OrderFeeRecord{AccountID: account, TradeDate: day,
+		GatewayOrderID: "missing", FeeRecordID: "newer", FeeSource: "broker", RecordScope: "order", AssociationComplete: true,
+		FeeComplete: true, FeeAsOf: start.Add(time.Minute)}))
+	if c := review(); c == nil || c.Cash.LaterFills != 14 || c.Cash.LaterOrders != 1 ||
+		c.FillReply == nil || c.FillReply.LaterFills != 14 || c.FillReply.LedgerOnly != 15 || c.FillReply.ReplyOnly != 0 ||
+		c.Fees == nil || c.Fees.LaterFills != 14 || c.Fees.OrdersWithoutCompleteFee != 1 {
+		t.Fatalf("late fills: %+v", c)
+	}
+	// In the absence of a match timestamp the projection time alone
+	// cannot distinguish an execution from a delayed notification.
+	_, err = db.ExecContext(ctx, `UPDATE fills SET match_timestamp=NULL WHERE fill_id='post-0'`)
+	must(err)
+	if c := review(); c == nil || c.Cash.LaterFills != 13 || c.UnverifiedRows != 1 || c.FillReply == nil || c.FillReply.LedgerOnly != 15 {
+		t.Fatalf("fallback clock accepted as execution: %+v", c)
+	}
+	must(repo.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{
+		StreamRef: ledger.StreamRef{Key: prefix + ":event", ID: "13-0"}, Direction: "out", Role: "event", MessageType: "event",
+		AccountID: account, ReceivedAt: start.Add(time.Minute), Body: map[string]any{"payload": map[string]any{
+			"fill_id": "post-0", "gateway_order_id": "missing", "matched_at": start.Add(2 * time.Second),
+		}},
+	}))
+	if c := review(); c == nil || c.Cash.LaterFills != 14 || c.UnverifiedRows != 0 {
+		t.Fatalf("missing event time: %+v", c)
 	}
 	// A filtered fill request cannot prove the absence of other fills.
 	_, err = db.ExecContext(ctx, `UPDATE raw_stream_messages SET body=jsonb_set(body,'{payload,symbol}','"600000"') WHERE direction='in' AND action='fill.list.query'`)
@@ -184,11 +241,22 @@ func TestDayOrdersPostgres(t *testing.T) {
 	if r := get("&gateway_order_id=zero"); r.Count != 1 || r.Orders[0].DayEnd.Reason != "pending_review" {
 		t.Fatal("filtered query treated as complete", r)
 	}
+	if c := review(); c == nil || c.FillReply != nil || c.Cash.LaterFills != 14 || c.Fees == nil {
+		t.Fatalf("filtered reply hid valid observations: %+v", c)
+	}
 	_, err = db.ExecContext(ctx, `UPDATE raw_stream_messages SET body=(body #- '{payload,symbol}') WHERE direction='in' AND action='fill.list.query'`)
 	must(err)
+	_, err = db.ExecContext(ctx, `UPDATE raw_stream_messages SET parse_error='bad fee page' WHERE direction='out' AND action='fee.list.query'`)
+	must(err)
+	if c := review(); c == nil || c.Fees != nil || c.FillReply == nil || c.Cash.LaterFills != 14 {
+		t.Fatalf("fee page error: %+v", c)
+	}
 	_, err = db.ExecContext(ctx, `UPDATE asset_snapshots SET raw_payload=jsonb_set(raw_payload,'{broker_asset,updated_at}',to_jsonb($1::text)) WHERE snapshot_type='broker_close'`, start.Add(-3*time.Second).Format(time.RFC3339Nano))
 	must(err)
 	if r := get("&gateway_order_id=zero"); r.Count != 1 || r.Orders[0].DayEnd.Reason != "pending_review" {
 		t.Fatal("unverified native alias used", r)
+	}
+	if c := review(); c != nil {
+		t.Fatalf("unverified cash timestamp: %+v", c)
 	}
 }

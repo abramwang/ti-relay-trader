@@ -23,7 +23,7 @@
 
   const knownJobs = [
     { name: "pre_open_init", title: "盘前初始化", expectedTime: "09:01", purpose: "刷新账户并写入日初资产" },
-    { name: "post_close_capture", title: "券商收盘捕获", expectedTime: "15:01", purpose: "独立查询并固化券商最终资金、持仓和交易账本" },
+    { name: "post_close_capture", title: "券商收盘捕获", expectedTime: "15:01", purpose: "采集券商资金、持仓、交易和费用快照" },
     { name: "post_close_settlement", title: "盘后结算", expectedTime: "", purpose: "基于券商收盘快照补行情并生成正式对账输入" },
     { name: "performance_daily", title: "每日绩效计算", expectedTime: "", purpose: "盘后结算成功后计算成本账和经济净值质量" },
     { name: "performance_canonical", title: "权威行情复算", expectedTime: "17:10", purpose: "Meridian 日线校准与质量水位到达后重算绩效并审计 Level1 差异" },
@@ -104,6 +104,7 @@
   }
 
   function formatNumber(value, digits) {
+    if (value == null || value === "") return "--";
     const number = Number(value);
     if (!Number.isFinite(number)) return "--";
     return number.toLocaleString("zh-CN", {
@@ -587,6 +588,35 @@
     renderReport(runs[0]);
   }
 
+  function reviewIssues(account) {
+    const issues = Array.isArray(account.issues) ? account.issues : [];
+    const messages = issues.map((item) => item.message || item.code).filter(Boolean);
+    const coverage = account.close_coverage;
+    const gap = issues.find((item) => item.source === "close_coverage");
+    if (!gap) {
+      return `<td title="${escapeHTML(messages.join("; "))}">${escapeHTML(messages.slice(0, 2).join("; ") || "--")}</td>`;
+    }
+    const critical = account.status === "blocked" && issues.find((item) => item.severity === "critical");
+    const gapLabel = coverage?.cash?.later_fills > 0
+      ? `资金观测后 ${coverage.cash.later_fills} 笔成交`
+      : gap.message || gap.code;
+    const brief = critical ? critical.message || critical.code : gapLabel;
+    const clocks = coverage ? [
+      ["资金", coverage.cash?.observed_at],
+      ["成交末页", coverage.fill_reply?.observed_at],
+      ["费用", coverage.fees?.observed_at],
+      ["最后成交", coverage.last_matched_at],
+    ].map(([label, value]) => {
+      const clock = value ? formatTime(value).split(" ").pop() : "未核实";
+      return `<span>${label} ${escapeHTML(clock)}</span>`;
+    }).join("") : "";
+    return `<td class="review-gaps"><details>
+      <summary>${escapeHTML(brief)} · ${messages.length} 项</summary>
+      ${clocks ? `<div class="review-clocks">${clocks}</div>` : ""}
+      <ul>${messages.map((message) => `<li>${escapeHTML(message)}</li>`).join("")}</ul>
+    </details></td>`;
+  }
+
   function renderReview(report) {
     currentReview = report || null;
     const summary = report && report.summary || {};
@@ -613,21 +643,19 @@
       const openAsset = account.open && account.open.asset || {};
       const closeAsset = account.close && account.close.asset || {};
       const close = account.close || {};
-      const issues = Array.isArray(account.issues) ? account.issues : [];
       const openBreaks = (Array.isArray(account.breaks) ? account.breaks : []).filter((item) => item.status === "open").length;
-      const issueText = issues.slice(0, 2).map((item) => item.message || item.code).filter(Boolean).join("; ");
       return `
         <tr data-review-index="${index}">
           <td><strong>${escapeHTML(account.alias || account.account_id)}</strong><br><code>${escapeHTML(account.account_id)}</code></td>
           <td><span class="status-badge ${escapeHTML(reviewStatusClass(account.status))}">${escapeHTML(reviewStatusLabel(account.status))}</span></td>
-          <td>${escapeHTML(formatNumber(openAsset.net_asset, 2))}</td>
-          <td>${escapeHTML(formatNumber(closeAsset.net_asset, 2))}</td>
-          <td>${escapeHTML(formatNumber(close.positions_count, 0))}</td>
-          <td>${escapeHTML(formatNumber(close.orders_count, 0))}</td>
-          <td>${escapeHTML(formatNumber(close.fills_count, 0))}</td>
-          <td>${escapeHTML(formatNumber(close.non_terminal_orders, 0))}</td>
-          <td>${escapeHTML(formatNumber(openBreaks, 0))}</td>
-          <td title="${escapeHTML(issueText)}">${escapeHTML(issueText || "--")}</td>
+          <td data-label="日初总资产">${escapeHTML(formatNumber(openAsset.net_asset, 2))}</td>
+          <td data-label="日终总资产">${escapeHTML(formatNumber(closeAsset.net_asset, 2))}</td>
+          <td data-label="日终持仓">${escapeHTML(formatNumber(close.positions_count, 0))}</td>
+          <td data-label="订单">${escapeHTML(formatNumber(close.orders_count, 0))}</td>
+          <td data-label="成交">${escapeHTML(formatNumber(close.fills_count, 0))}</td>
+          <td data-label="采集时未终态">${escapeHTML(formatNumber(close.non_terminal_orders, 0))}</td>
+          <td data-label="待处理差异">${escapeHTML(formatNumber(openBreaks, 0))}</td>
+          ${reviewIssues(account)}
         </tr>`;
     }).join("");
     els.reviewBody.querySelectorAll("tr[data-review-index]").forEach((row) => {

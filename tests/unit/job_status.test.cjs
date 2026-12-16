@@ -9,10 +9,29 @@ const end = source.indexOf("  els.refresh.addEventListener(");
 assert.ok(end > 0);
 const nodes = {};
 const document = { getElementById(id) { return nodes[id] = { querySelectorAll: () => [] }; } };
-const jobs = vm.runInNewContext(source.slice(0, end) + "return {renderCards, renderTable, finalResult, dailyState}; })()", { document });
+const jobs = vm.runInNewContext(source.slice(0, end) + "return {renderCards, renderTable, renderReview, finalResult, dailyState}; })()", { document });
 const status = { trading_day: { date: "20261214" } };
 const daily = { job_name: "performance_daily", target_trade_date: "2026-12-14", status: "succeeded" };
 const canonical = { ...daily, job_name: "performance_canonical" };
+
+test("capture gaps keep all review reasons and distinguish unknown observation times", () => {
+  jobs.renderReview({accounts: [{account_id:"demo", status:"attention", issues:[
+    {source:"reconciliation", message:"<broker>"},
+    {source:"close_coverage", message:"资金观测后新增 14 笔成交，涉及 1 笔委托"},
+    {source:"close_coverage", message:"无法核验本批费用观测时间"},
+  ],close_coverage:{cash:{later_fills:14,observed_at:"2026-12-16T07:01:01Z"},fees:null}}]});
+  const html = nodes.reviewAccountsBody.innerHTML;
+  assert.match(html,/待复核/);
+  assert.match(html,/资金观测后 14 笔成交 · 3 项/);
+  assert.match(html,/资金 15:01:01/);
+  assert.match(html,/费用 未核实/);
+  assert.match(html,/涉及 1 笔委托/);
+  assert.match(html,/无法核验本批费用观测时间/);
+  assert.doesNotMatch(html,/<broker>|费用 0/);
+  assert.match(html,/&lt;broker&gt;/);
+  jobs.renderReview({accounts:[{account_id:"legacy",status:"passed"}]});
+  assert.doesNotMatch(nodes.reviewAccountsBody.innerHTML,/details|资金观测后/);
+});
 
 test("both views show the published NAV despite a failed review", () => {
   const run = { ...daily, report: {

@@ -169,6 +169,12 @@ type baselineQueryTerminal struct {
 	MessageID     string `json:"origin_message_id"`
 }
 
+type captureQueryTerminals struct {
+	Asset, Positions, Orders, Fills baselineQueryTerminal
+	// Fee evidence is optional and must not affect order or position reads.
+	Fees json.RawMessage `json:"fees"`
+}
+
 type baselineJobReport struct {
 	Selected  []string `json:"selected_account_ids"`
 	Published []string `json:"snapshot_account_ids"`
@@ -191,11 +197,11 @@ type baselineJobReport struct {
 		Errors          []string `json:"errors"`
 		SnapshotBlocked bool     `json:"snapshot_blocked"`
 		Freshness       struct {
-			OK             bool                                                            `json:"ok"`
-			AssetFresh     bool                                                            `json:"asset_fresh"`
-			PositionsFresh bool                                                            `json:"positions_fresh"`
-			StartedAt      string                                                          `json:"refresh_started_at"`
-			Terminals      struct{ Asset, Positions, Orders, Fills baselineQueryTerminal } `json:"query_terminals"`
+			OK             bool                  `json:"ok"`
+			AssetFresh     bool                  `json:"asset_fresh"`
+			PositionsFresh bool                  `json:"positions_fresh"`
+			StartedAt      string                `json:"refresh_started_at"`
+			Terminals      captureQueryTerminals `json:"query_terminals"`
 		} `json:"refresh_freshness"`
 	} `json:"accounts"`
 }
@@ -206,7 +212,7 @@ type baselineRawReply struct {
 	ReceivedAt time.Time
 }
 
-type baselineReplyEnvelope struct {
+type captureReplyHeader struct {
 	Protocol         string    `json:"protocol"`
 	MessageID        string    `json:"message_id"`
 	OriginMessageID  string    `json:"origin_message_id"`
@@ -222,6 +228,10 @@ type baselineReplyEnvelope struct {
 		BrokerID  string `json:"broker_id"`
 		GatewayID string `json:"gateway_id"`
 	} `json:"routing"`
+}
+
+type baselineReplyEnvelope struct {
+	captureReplyHeader
 	Chunk struct {
 		IsLast bool `json:"is_last"`
 	} `json:"chunk"`

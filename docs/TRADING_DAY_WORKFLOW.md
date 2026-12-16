@@ -177,6 +177,18 @@ A 股普通二级市场委托为当日有效。尾盘集合竞价期间无法主
 
 收盘后结算可以拆分为多个 Python job，但外部状态上应能看到一个完整的 `post_close_settlement` 批次。
 
+### 盘后采集覆盖核对
+
+12 月 16 日新增，**源码及隔离验证，待授权发布生产 API**。`GET /v1/reconciliations/review-report` 和 `/jobs` 的“账户级人工复核”共用 `accounts[].close_coverage`。仅检查现行华鑫实盘普通路由；仿真、期货和分组任务不接管。GET 不触发柜台查询。核对结果随账本变化重算，导出 JSON 时保留报告日期和批次。
+
+1. 按账户与交易日绑定已发布的 `broker_close`、对应任务、原全户查询及回包，在单户 PG 只读一致性事务中核对。`capture_run_id` 是原始采集批次，不取最近一次手工刷新。资金来源不明时不输出覆盖计数，以 `issues[].source=close_coverage` 单列原因。
+2. `cash.observed_at` 取与资金回包匹配的柜台时钟，不用快照写入时间；`fill_reply.observed_at` 取成交查询末页生成时间；`fees.observed_at` 是原费用页和明细中最新的 `fee_as_of`，不代表每笔费用均已齐备。成交或费用页无法核验，则对应对象为 `null`，不影响其他可核验项。
+3. 比较账本逐笔 `matched_at`，严格晚于各自时点的笔数为 `later_fills`，按委托去重为 `later_orders`。同一笔成交可能晚于多个时点，不能把三组数相加。汇总、缺少身份或时间无法证明的记录单列 `unverified_rows`，不按到达时间推算成交。没有可用毫秒时间戳时，核对原事件或原成交页的业务时间。
+4. `fill_reply.ledger_only/reply_only` 按同户同日的委托号及成交号双向比对，不是量价或现金核销。`fees.orders_without_complete_fee` 统计本批没有完整、已关联且不早于该委托最后成交的订单级费用的委托数，不把缺费当零；不能代替绩效侧对其他费用来源的核验。
+5. 发现缺口时，结算后原本可通过的账户变为 `attention`，`pending` 和 `blocked` 优先。任务状态、原快照、持仓基线、净值、交易权限及检查点均不修改。不自动补查、补算或改写账本；没有发现缺口也不证明具备实时交易基线或已完成最终清算。
+
+隔离验证：`RELAY_TEST_BASELINE_PATTERN='TestDayOrdersPostgres|TestCoverage' bash scripts/test-position-baseline-postgres.sh`、`go test ./internal/api -run TestDailyReview`、`node --test tests/unit/job_status.test.cjs`。上线后按 [Chronos 对照样本](CHRONOS_READONLY_RESPONSE_20261216.md#回购与费用)只读核验同日两户的资金、成交和费用时点以及不同的成交/委托笔数。
+
 ### 盘后委托自动完结
 
 委托查询、交易终端和新撤单校验复用 `day_end_expired` 口径，增加逐笔证据核对。首版只读现行华鑫实盘普通账户的 `post_close_capture`，不接管分组任务。仅覆盖收盘前创建的普通股票当日排队单，代码范围见 `internal/orderflow/day_orders.go` 的 `ordinaryDayStock`。不用于仿真、期货、回购、基金、跨日或无法确认适用范围的委托。
