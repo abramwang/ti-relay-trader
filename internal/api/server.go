@@ -5411,6 +5411,7 @@ func parseOrderQuery(values url.Values, defaultToday bool) (trading.OrderQuery, 
 		tradeDate = timeutil.Now().Format("2006-01-02")
 	}
 	return trading.OrderQuery{
+		ApplyDayEnd:     true,
 		AccountID:       values.Get("account_id"),
 		GatewayOrderID:  values.Get("gateway_order_id"),
 		ClientOrderID:   values.Get("client_order_id"),

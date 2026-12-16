@@ -205,6 +205,7 @@ type CancelOrderRequest struct {
 }
 
 type Order struct {
+	DayEnd            *OrderDayEnd   `json:"day_end,omitempty"`
 	AccountID         string         `json:"account_id"`
 	ClientOrderID     string         `json:"client_order_id,omitempty"`
 	GatewayOrderID    string         `json:"gateway_order_id"`
@@ -249,6 +250,17 @@ type Order struct {
 	LastUpdatedAt     time.Time      `json:"last_updated_at,omitempty"`
 	TerminalAt        time.Time      `json:"terminal_at,omitempty"`
 	AdapterContext    map[string]any `json:"adapter_context,omitempty"`
+}
+
+// OrderDayEnd is a read-side decision, never an OC event or a cancel attempt.
+type OrderDayEnd struct {
+	Reason          string      `json:"reason"`
+	CaptureRunID    string      `json:"capture_run_id,omitempty"`
+	OrderQueryID    string      `json:"order_query_message_id,omitempty"`
+	FillQueryID     string      `json:"fill_query_message_id,omitempty"`
+	RawStatus       OrderStatus `json:"raw_status"`
+	RawLeavesQty    int64       `json:"raw_leaves_qty"`
+	RawCancelledQty int64       `json:"raw_cancelled_qty"`
 }
 
 type Fill struct {
@@ -337,6 +349,8 @@ type FillEvent struct {
 }
 
 type OrderQuery struct {
+	// HTTP reads opt in; settlement and historical evidence use broker rows.
+	ApplyDayEnd     bool        `json:"-"`
 	AccountID       string      `json:"account_id,omitempty"`
 	GatewayOrderID  string      `json:"gateway_order_id,omitempty"`
 	ClientOrderID   string      `json:"client_order_id,omitempty"`

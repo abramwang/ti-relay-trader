@@ -1,0 +1,209 @@
+package ledger
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"ti-relay-trader/internal/timeutil"
+)
+
+// DayOrderCapture is read-only evidence, not a new order event. Read the
+// final query pages, current fill ledger and cancel attempts in one snapshot.
+type DayOrderCapture struct {
+	RunID                 string
+	StartedAt, CapturedAt time.Time
+	Orders, Fills         DayOrderPages
+	Trades                map[string][]DayOrderTrade
+	Blocked               map[string]bool
+}
+
+type DayOrderTrade struct {
+	ID, Symbol, Exchange, Side string
+	Qty                        int64
+	Price                      float64
+}
+
+type DayOrderPages struct {
+	MessageID, RequestID string
+	Bodies               [][]byte
+}
+
+// A terminal reply to a filtered query does not prove that no fills exist.
+// Require the original account-wide command, not just a success flag in a job.
+func (c DayOrderCapture) readPages(ctx context.Context, tx *sql.Tx, route BrokerCloseRoute, day, action string, t baselineQueryTerminal) (DayOrderPages, error) {
+	var p DayOrderPages
+	if t.AccountID != route.AccountID || t.Action != action || !t.Success || !t.Terminal ||
+		t.Contradictory || t.TerminalCount != 1 || t.MessageID == "" || t.ReplyCount < 1 || t.ReplyCount > positionBaselineMaxReplies {
+		return p, nil
+	}
+	var requestID, sent string
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(body->>'request_id',''), COALESCE(body->>'sent_at','')
+		FROM raw_stream_messages WHERE account_id=$1 AND origin_message_id=$2 AND direction='in'
+		AND stream_key=$3 AND stream_role='cmd.query' AND action=$4 AND COALESCE(parse_error,'')=''
+		AND body->>'message_type'='command' AND body->>'message_id'=$2 AND body->>'action'=$4
+		AND body->>'protocol'='relay.stream.v1' AND received_at BETWEEN $5 AND $6
+		AND body->'payload'->>'account_id'=$1
+		AND ((body->'payload') - 'account_id' - 'trade_date')='{}'::jsonb
+		AND (NOT (body->'payload' ? 'trade_date') OR body->'payload'->>'trade_date' IN ($7,$8))`,
+		route.AccountID, t.MessageID, strings.TrimSuffix(route.ReplyStream, ":reply")+":cmd.query", action,
+		c.StartedAt, c.CapturedAt, day, strings.ReplaceAll(day, "-", "")).Scan(&requestID, &sent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, nil
+	}
+	if err != nil || requestID == "" {
+		return p, err
+	}
+	sentAt, err := time.Parse(time.RFC3339Nano, sent)
+	if err != nil || sentAt.Before(c.StartedAt) || sentAt.After(c.CapturedAt) {
+		return p, nil
+	}
+	replies, err := loadRoutedBaselineReplies(ctx, tx, route.AccountID, t.MessageID, route.ReplyStream)
+	if err != nil || len(replies) != t.ReplyCount {
+		return p, err
+	}
+	for _, r := range replies {
+		if r.ParseError != "" || r.ReceivedAt.Before(sentAt) || r.ReceivedAt.After(c.CapturedAt) {
+			return DayOrderPages{}, nil
+		}
+		p.Bodies = append(p.Bodies, r.Body)
+	}
+	p.MessageID, p.RequestID = t.MessageID, requestID
+	return p, nil
+}
+
+func (repo *Repository) DayOrderEvidence(ctx context.Context, route BrokerCloseRoute, day string, ids []string) (DayOrderCapture, error) {
+	var empty DayOrderCapture
+	db, ok := repo.exec.(*sql.DB)
+	if !ok || !route.valid() || route.BrokerID != "huaxin" || len(ids) == 0 {
+		return empty, ErrInvalidLedgerInput
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return empty, err
+	}
+	defer tx.Rollback()
+	var c DayOrderCapture
+	var raw []byte
+	// Only the published account/day capture, never a newer ad-hoc query or
+	// a report from a different account group, can expire a legacy order.
+	err = tx.QueryRowContext(ctx, `SELECT a.raw_payload->>'run_id',a.captured_at,j.report_json
+	FROM asset_snapshots a JOIN job_runs j ON j.trade_date=a.trade_date
+	AND j.report_json->'broker_close_snapshot'->'result'->>'run_id'=a.raw_payload->>'run_id'
+	WHERE a.account_id=$1 AND a.trade_date=$2::date AND a.snapshot_type='broker_close'
+	AND a.raw_payload->>'source'='post_close_capture' AND NOT (a.raw_payload ? 'relay_job_scope')
+	AND j.job_name='post_close_capture' AND j.finished_at IS NOT NULL AND NOT j.skipped
+	AND j.report_json#>'{trading_day,is_trading_day}'='true'::jsonb
+	AND NOT (j.report_json ? 'relay_job_scope') AND j.report_json->'dry_run'='false'::jsonb
+	AND j.report_json->'skip_refresh'='false'::jsonb
+	ORDER BY j.updated_at DESC LIMIT 1`, route.AccountID, day).Scan(&c.RunID, &c.CapturedAt, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return empty, nil
+	}
+	if err != nil {
+		return empty, err
+	}
+	var report baselineJobReport
+	if json.Unmarshal(raw, &report) != nil {
+		// An incompatible historical job report cannot prove expiry, but
+		// must not make the underlying broker orders unreadable.
+		return empty, nil
+	}
+	result := report.Capture.Result
+	completed, err := time.Parse(time.RFC3339Nano, result.CompletedAt)
+	if err != nil || c.RunID == "" || !captureBusinessTime("broker_close", day, c.CapturedAt) ||
+		completed.Before(c.CapturedAt) || completed.After(repo.now()) || result.SnapshotType != "broker_close" ||
+		strings.ReplaceAll(result.TradeDate, "-", "") != strings.ReplaceAll(day, "-", "") || (result.DryRun != nil && *result.DryRun) {
+		return empty, nil
+	}
+	published := false
+	for _, a := range result.Accounts {
+		if a.AccountID == route.AccountID {
+			if published || !a.AssetWritten || len(a.Errors) > 0 {
+				return empty, nil
+			}
+			published = true
+		}
+	}
+	if !published {
+		return empty, nil
+	}
+	for _, account := range report.Accounts {
+		if account.AccountID != route.AccountID {
+			continue
+		}
+		f := account.Freshness
+		if !c.StartedAt.IsZero() || account.SnapshotBlocked || !f.OK || len(account.Errors) > 0 {
+			return empty, nil
+		}
+		c.StartedAt, err = time.Parse(time.RFC3339Nano, f.StartedAt)
+		if err != nil || !captureBusinessTime("broker_close", day, c.StartedAt) || c.StartedAt.After(c.CapturedAt) {
+			return empty, nil
+		}
+		c.Orders, err = c.readPages(ctx, tx, route, day, "order.list.query", f.Terminals.Orders)
+		if err != nil {
+			return empty, err
+		}
+		c.Fills, err = c.readPages(ctx, tx, route, day, "fill.list.query", f.Terminals.Fills)
+		if err != nil {
+			return empty, err
+		}
+	}
+	if c.Orders.MessageID == "" || c.Fills.MessageID == "" || c.Orders.MessageID == c.Fills.MessageID {
+		return empty, nil
+	}
+	c.Blocked = map[string]bool{}
+	year, month, date := c.StartedAt.In(timeutil.Location()).Date()
+	start := time.Date(year, month, date, 0, 0, 0, 0, timeutil.Location())
+	rows, err := tx.QueryContext(ctx, `SELECT gateway_order_id FROM order_cancel_attempts
+	WHERE account_id=$1 AND trade_date=$2::date AND gateway_order_id=ANY($3::text[])
+	AND (status<>'rejected' OR reconciliation_required)
+	UNION SELECT gateway_order_id FROM raw_stream_messages
+	WHERE account_id=$1 AND gateway_order_id=ANY($3::text[]) AND direction='out'
+	AND received_at >= $4 AND received_at < $4::timestamptz + interval '24 hours'
+	AND (code='COMMAND_OUTCOME_UNKNOWN' OR status IN ('timeout','outcome_unknown','unknown')
+		OR body#>>'{payload,reconciliation_required}'='true')
+	UNION SELECT COALESCE(m.gateway_order_id,m.body->'payload'->>'gateway_order_id') FROM raw_stream_messages m
+	WHERE m.account_id=$1 AND m.direction='in' AND m.action='order.cancel'
+	AND m.received_at >= $4 AND m.received_at < $4::timestamptz + interval '24 hours'
+	AND COALESCE(m.gateway_order_id,m.body->'payload'->>'gateway_order_id')=ANY($3::text[])
+	AND NOT EXISTS (SELECT 1 FROM order_cancel_attempts x WHERE x.account_id=m.account_id AND x.trade_date=$2::date
+	AND x.gateway_order_id=COALESCE(m.gateway_order_id,m.body->'payload'->>'gateway_order_id')
+	AND x.origin_message_id=m.body->>'message_id' AND x.status='rejected' AND NOT x.reconciliation_required)`, route.AccountID, day, ids, start)
+	if err != nil {
+		return empty, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return empty, err
+		}
+		c.Blocked[id] = true
+	}
+	if err = rows.Err(); err != nil {
+		return empty, err
+	}
+	c.Trades = map[string][]DayOrderTrade{}
+	rows, err = tx.QueryContext(ctx, `SELECT gateway_order_id,fill_id,symbol,exchange,trade_side,qty,price FROM fills
+	WHERE account_id=$1 AND trade_date=$2::date AND gateway_order_id=ANY($3::text[])`, route.AccountID, day, ids)
+	if err != nil {
+		return empty, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var f DayOrderTrade
+		if err = rows.Scan(&id, &f.ID, &f.Symbol, &f.Exchange, &f.Side, &f.Qty, &f.Price); err != nil {
+			return empty, err
+		}
+		if strings.HasPrefix(f.ID, "relay-summary:") {
+			c.Blocked[id] = true
+		}
+		c.Trades[id] = append(c.Trades[id], f)
+	}
+	return c, rows.Err()
+}

@@ -541,6 +541,13 @@ func (service *Service) CancelOrder(ctx context.Context, req trading.CancelOrder
 	if err != nil {
 		return CancelOrderResult{}, err
 	}
+	// Resolve only a new cancellation. Replaying its original idempotency
+	// key above must still return the archived publication unchanged.
+	target := []trading.Order{order}
+	if err := service.applyDayEnd(ctx, target); err != nil {
+		return CancelOrderResult{}, err
+	}
+	order = target[0]
 	if order.IsTerminal || order.Status.Terminal() {
 		return CancelOrderResult{}, fmt.Errorf("%w: %s/%s status=%s", ErrOrderTerminalNotCancelable, normalized.AccountID, normalized.GatewayOrderID, order.Status)
 	}
@@ -595,7 +602,14 @@ func (service *Service) ListOrders(ctx context.Context, query trading.OrderQuery
 	if err != nil {
 		return ListOrdersResult{}, err
 	}
+	if normalized.ApplyDayEnd && service.dayOrderReader() != nil {
+		switch normalized.Status {
+		case trading.OrderStatusCancelled, trading.OrderStatusWorking, trading.OrderStatusAccepted, trading.OrderStatusPartiallyFilled:
+			return service.listWithDayStatus(ctx, normalized, offset)
+		}
+	}
 	fetchQuery := normalized
+	fetchQuery.ApplyDayEnd = false
 	if normalized.Limit < maxOrderQueryLimit {
 		fetchQuery.Limit = normalized.Limit + 1
 	}
@@ -609,6 +623,11 @@ func (service *Service) ListOrders(ctx context.Context, query trading.OrderQuery
 		nextCursor = strconv.Itoa(offset + normalized.Limit)
 	} else if normalized.Limit == maxOrderQueryLimit && len(orders) == normalized.Limit {
 		nextCursor = strconv.Itoa(offset + normalized.Limit)
+	}
+	if normalized.ApplyDayEnd {
+		if err := service.applyDayEnd(ctx, orders); err != nil {
+			return ListOrdersResult{}, err
+		}
 	}
 	return ListOrdersResult{
 		Orders:     orders,

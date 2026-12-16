@@ -1292,6 +1292,12 @@
     }[status] || status || "--";
   }
 
+  function orderStatusText(order) {
+    if (order.day_end?.reason === "pending_review") return "待核对";
+    if (order.day_end?.reason === "day_end_expired" && Number(order.cum_filled_qty) > 0) return "部成部撤";
+    return statusText(order.status);
+  }
+
   function escapeHTML(value) {
     return String(value ?? "")
       .replace(/&/g, "&amp;")
@@ -1474,6 +1480,8 @@
   async function loadStatus() {
     try {
       const data = await request("/v1/status");
+      const previousCapture = state.systemStatus?.job_runs?.post_close_capture;
+      const capture = data.job_runs?.post_close_capture;
       state.systemStatus = data;
       const dependencies = data.dependencies || {};
       const apiOK = futuresOnly ? data.environment === "test" : data.status === "ok";
@@ -1498,6 +1506,11 @@
       }
       if (state.performanceLoaded) {
         renderPerformanceQuality();
+      }
+      // The final ledger event can precede the capture report commit.
+      if (state.initialized && !futuresOnly && !testLedger && capture?.finished_at && !capture.skipped &&
+          (capture.run_id !== previousCapture?.run_id || capture.finished_at !== previousCapture?.finished_at)) {
+        scheduleStreamRefresh();
       }
     } catch (err) {
       setStatus(els.apiStatus, false, "API: error");
@@ -2953,6 +2966,7 @@
       const id = order.gateway_order_id || order.client_order_id || "";
       const signature = [
         order.status,
+        order.day_end?.reason,
         order.gateway_status,
         order.cum_filled_qty,
         order.leaves_qty,
@@ -2961,8 +2975,9 @@
       ].join("|");
       const previous = state.orderSignatures.get(id);
       if (previous && previous !== signature) {
-        state.changedOrders.set(id, now);
-        pushLog("info", "订单状态更新", id + " -> " + statusText(order.status));
+        if (order.day_end) state.changedOrders.delete(id);
+        else state.changedOrders.set(id, now);
+        pushLog("info", "订单状态更新", id + " -> " + orderStatusText(order));
       }
       state.orderSignatures.set(id, signature);
     }
@@ -3896,7 +3911,7 @@
                 <td class="num">${formatPrice(order.limit_price, order)}</td>
                 <td class="num">${formatInt(order.order_qty)} / ${formatInt(order.cum_filled_qty)}</td>
                 <td><span class="row-title"><strong>${escapeHTML(order.order_id || "--")}</strong><span>${escapeHTML(order.order_stream_id || "--")}</span></span></td>
-                <td><span class="status-badge ${escapeHTML(order.status)}">${statusText(order.status)}</span></td>
+                <td><span class="status-badge ${escapeHTML(order.status)}">${escapeHTML(orderStatusText(order))}</span></td>
                 <td class="debug-cell"><span class="row-title"><strong class="${debugText ? "down" : "muted"}">${escapeHTML(debugText || "--")}</strong><span>${escapeHTML(order.reject_code || adapterText(order, "relay_error_code") || "")}</span></span></td>
                 <td>${formatTime(order.created_at || order.inserted_at)}</td>
                 <td>${cancelAction}</td>
@@ -4166,9 +4181,11 @@
     const events = [
       ["下单指令生成", order.created_at || order.inserted_at],
       ["柜台受理" + orderClockLabel, order.accepted_at],
-      ["状态刷新 " + statusText(order.status) + orderClockLabel, order.last_updated_at],
+      ["状态刷新 " + statusText(order.day_end?.raw_status || order.status) + orderClockLabel, order.last_updated_at],
       debugText ? ["柜台/前置信息：" + debugText, order.last_updated_at || order.terminal_at] : null,
-      order.terminal_at ? ["终态确认" + orderClockLabel, order.terminal_at] : null
+      order.day_end?.reason === "day_end_expired"
+        ? ["当日失效 · " + orderStatusText(order) + " · 撤余 " + formatInt(order.cancelled_qty), order.terminal_at]
+        : order.terminal_at ? ["终态确认" + orderClockLabel, order.terminal_at] : null
     ].filter(Boolean);
     els.timeline.innerHTML = events.map((item) => `
       <div class="timeline-item">
@@ -6906,7 +6923,7 @@
         id,
         qty: order.order_qty,
         price: order.limit_price,
-        status: statusText(order.status)
+        status: orderStatusText(order)
       });
     }
     return { buy, sell };
@@ -7424,7 +7441,7 @@
     els.batchOrdersBody.innerHTML = state.batchRows.map((row, index) => {
       const error = state.batchValidationErrors.get(row.rowID) || "";
       const result = batchRowResult(row);
-      const status = result ? statusText(result.status) : validated ? "校验通过" : error ? "校验失败" : "待校验";
+      const status = result ? orderStatusText(result) : validated ? "校验通过" : error ? "校验失败" : "待校验";
       const statusDetail = result ? (result.gateway_order_id || "") : error;
       const statusClass = error ? "error" : result ? "accepted" : "";
       const disabled = writable ? "" : " disabled";

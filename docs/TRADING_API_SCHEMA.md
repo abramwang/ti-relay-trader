@@ -703,7 +703,12 @@ HTTP API 不直接暴露前置 Redis envelope，但后端会映射到以下 acti
 
 ETF 二级市场买卖按普通证券二级市场订单提交，使用 `business_type=S`、`trade_side=B/S`，价格精度按 Meridian `instrument_type=etf` 保留 3 位。ETF 申购/赎回不是普通买卖参数，涉及最小申赎单位、申赎清单等数据，当前 relay `/v1/orders` 未实现，`business_type=E` 会返回 `NOT_IMPLEMENTED`。
 
-`POST /v1/orders/{gateway_order_id}/cancel` 会先读取 PostgreSQL 订单账本，只有非终态且 `leaves_qty > 0` 的订单才会写入 Redis `order.cancel`。撤单 `202 Accepted` 只表示撤单请求已提交到前置，是否撤成仍以 `order.event.gateway_status=cancelled` 为准。
+`POST /v1/orders/{gateway_order_id}/cancel` 会先读取 PostgreSQL 订单账本，只有非终态且 `leaves_qty > 0` 的订单才会写入 Redis `order.cancel`。撤单 `202 Accepted` 只表示撤单请求已提交到前置，是否撤成仍以 `order.event.gateway_status=cancelled` 为准。已核实当日失效的委托按终态拒绝新撤单，不影响已归档的幂等回读。
+
+`GET /v1/orders` 和 `GET /v1/history/orders` 对符合[盘后自动完结条件](TRADING_DAY_WORKFLOW.md#盘后委托自动完结)的华鑫实盘股票委托返回有效状态。可选 `day_end` 保留 `raw_status/raw_leaves_qty/raw_cancelled_qty` 和已有的 `capture_run_id/order_query_message_id/fill_query_message_id`。`gateway_status`、`adapter_status_name` 和 `cum_filled_qty` 仍为柜台原值，`status` 过滤按有效状态执行，分页应原样使用 `next_cursor`。
+
+- `day_end.reason=day_end_expired`：`status=cancelled`、`is_terminal=true`、`terminal_at` 为当日上海时间 15:00，`cancelled_qty` 为已核实的未成交余量，`leaves_qty=0`。这是收盘失效，不代表 OC 收到撤单请求或柜台发来撤成回报。
+- `day_end.reason=pending_review`：证据不足或矛盾，状态与数量不变，不能推断成交、撤成或解除冻结。收到迟到回报后按最新账本和同批证据重新判定；柜台真实终态优先，非候选订单不返回该对象。
 
 `POST /v1/orders/batch` 会为每笔子订单写入本地草稿，再向 Redis `cmd.trade` 写入一条 `order.batch.submit` command。批量请求的 `202 Accepted` 不表示交易所接单或成交，最终仍以回流事件为准。
 

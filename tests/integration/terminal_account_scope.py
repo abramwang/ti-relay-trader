@@ -21,6 +21,14 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
     paper_cash = 222
     paper_positions = []
     asset_time = "2026-12-15T17:02:03Z"
+    capture_done = False
+    page.add_init_script("""
+        const interval = window.setInterval;
+        window.setInterval = (fn, ms, ...args) => {
+            if (ms === 10000) window.checkStatus = fn;
+            return interval(fn, ms, ...args);
+        };
+    """)
 
     if notifications:
         page.add_init_script("""
@@ -78,6 +86,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
         calls.append(path)
         if path == "/v1/status":
             data = {"status": "ok", "environment": "production", "dependencies": {}}
+            if capture_done:
+                data["job_runs"] = {"post_close_capture": dict(run_id="capture", finished_at=asset_time)}
         elif path == "/v1/accounts":
             data = {"accounts": [
                 dict(account_id=name, alias=f"实盘 {idx}", environment="production", asset_class="securities",
@@ -104,6 +114,20 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
                 if query.get("account_id") != [account]:
                     errors.append(f"crossed query {path}")
                 data = {path.split("/")[-1]: []}
+                if not paper and path.endswith("/orders"):
+                    data["orders"] = [
+                        dict(account_id=account, gateway_order_id=key, symbol="600000", exchange="SH",
+                             trade_side="B", order_qty=1000, cum_filled_qty=qty, cancelled_qty=1000-qty,
+                             leaves_qty=0, status="cancelled", gateway_status="working", is_terminal=True,
+                             terminal_at="2026-12-15T15:00:00+08:00",
+                             day_end=dict(reason="day_end_expired", raw_status="partially_filled" if qty else "working"))
+                        for key, qty in [("closed", 0), ("partial", 300)]
+                    ]
+                    if not capture_done:
+                        for order in data["orders"]:
+                            order.update(status=order["day_end"]["raw_status"], is_terminal=False,
+                                         leaves_qty=order["cancelled_qty"], cancelled_qty=0, terminal_at=None)
+                            del order["day_end"]
             else:
                 errors.append(f"unexpected GET {path}")
                 return route.abort()
@@ -132,6 +156,18 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
         expect(page.locator("#accountScopes")).to_contain_text("仿真 1")
         expect(page.locator("#availableCash")).to_have_text("111.00")
         check_live()
+        expect(page.locator("#activeOrderCount")).to_have_text("2")
+        page.wait_for_function("() => typeof window.checkStatus === 'function'")
+        capture_done = True
+        page.evaluate("() => window.checkStatus()")
+        for key, label in [("closed", "已撤"), ("partial", "部成部撤")]:
+            row = page.locator(f'tr[data-order-id="{key}"]')
+            expect(row.locator(".status-badge")).to_have_text(label)
+            expect(row.locator("[data-cancel-id]")).to_have_count(0)
+        expect(page.locator("#activeOrderCount")).to_have_text("0")
+        page.locator('tr[data-order-id="partial"]').click()
+        expect(page.locator(".timeline-item").filter(has_text="当日失效")).to_contain_text("撤余 700")
+        page.locator('tr[data-order-id="partial"] .status-badge').scroll_into_view_if_needed()
         expect(page.locator(".ledger-times")).to_have_count(0)
         expect(page.locator("#testQueryButton")).to_have_count(0)
         for kind, label in [("Asset", "资金"), ("Positions", "持仓"), ("Orders", "委托"), ("Fills", "成交")]:

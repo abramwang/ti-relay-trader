@@ -191,11 +191,11 @@ type baselineJobReport struct {
 		Errors          []string `json:"errors"`
 		SnapshotBlocked bool     `json:"snapshot_blocked"`
 		Freshness       struct {
-			OK             bool                                             `json:"ok"`
-			AssetFresh     bool                                             `json:"asset_fresh"`
-			PositionsFresh bool                                             `json:"positions_fresh"`
-			StartedAt      string                                           `json:"refresh_started_at"`
-			Terminals      struct{ Asset, Positions baselineQueryTerminal } `json:"query_terminals"`
+			OK             bool                                                            `json:"ok"`
+			AssetFresh     bool                                                            `json:"asset_fresh"`
+			PositionsFresh bool                                                            `json:"positions_fresh"`
+			StartedAt      string                                                          `json:"refresh_started_at"`
+			Terminals      struct{ Asset, Positions, Orders, Fills baselineQueryTerminal } `json:"query_terminals"`
 		} `json:"refresh_freshness"`
 	} `json:"accounts"`
 }
