@@ -316,7 +316,7 @@ func runPerformanceRebuild(args []string) error {
 	accountsValue := flags.String("accounts", "", "comma-separated account ids")
 	dateFromValue := flags.String("date-from", "", "first trade date, YYYYMMDD or YYYY-MM-DD")
 	dateToValue := flags.String("date-to", "", "last trade date, defaults to date-from")
-	persist := flags.Bool("persist", false, "persist non-blocked cost states and provisional v2 NAVs")
+	persist := flags.Bool("persist", false, "publish eligible costs, NAV and reconciliation together per account and day")
 	previewChain := flags.Bool("preview-chain", false, "carry eligible preview costs and NAVs in memory, with a read-only database transaction")
 	timeout := flags.Duration("timeout", 5*time.Minute, "rebuild timeout")
 	if err := flags.Parse(args); err != nil {
@@ -328,6 +328,15 @@ func runPerformanceRebuild(args []string) error {
 	accounts := splitCSV(*accountsValue)
 	if len(accounts) == 0 {
 		return fmt.Errorf("-accounts is required")
+	}
+	if *persist {
+		seen := make(map[string]bool, len(accounts))
+		for _, account := range accounts {
+			if seen[account] {
+				return fmt.Errorf("duplicate account in performance publication")
+			}
+			seen[account] = true
+		}
 	}
 	dateFrom, err := parseCLITradeDate(*dateFromValue)
 	if err != nil {
@@ -374,17 +383,9 @@ func runPerformanceRebuild(args []string) error {
 		preview = &performancePreviewStore{Repository: ledger.NewRepository(tx), costs: make(map[string]map[string][]ledger.PositionCostState), navs: make(map[string]map[string]ledger.PerformanceNAV)}
 		store = preview
 	}
-	service, err := relayperformance.New(relayperformance.Options{
-		Store:               store,
-		Calendar:            marketClient,
-		Market:              marketClient,
-		FormulaVersion:      cfg.Performance.FormulaVersion,
-		ETFT0FrictionRate:   cfg.Performance.ETFT0FrictionRate,
-		AutoToleranceCNY:    cfg.Performance.AutoToleranceCNY,
-		AutoToleranceBP:     cfg.Performance.AutoToleranceBP,
-		WarningToleranceCNY: cfg.Performance.WarningToleranceCNY,
-		WarningToleranceBP:  cfg.Performance.WarningToleranceBP,
-	})
+	options := relayperformance.ConfiguredOptions(cfg.Performance)
+	options.Store, options.Calendar, options.Market = store, marketClient, marketClient
+	service, err := relayperformance.New(options)
 	if err != nil {
 		return err
 	}
@@ -394,7 +395,7 @@ func runPerformanceRebuild(args []string) error {
 		Persist:      *persist,
 		PreviewChain: *previewChain,
 	}
-	previewFailures := make(map[string]string)
+	chainFailures := make(map[string]string)
 	for date := dateFrom; !date.After(dateTo); date = date.AddDate(0, 0, 1) {
 		dateText := date.Format("2006-01-02")
 		calendar, calendarErr := marketClient.TradingDayStatus(ctx, date.Format("20060102"))
@@ -407,48 +408,27 @@ func runPerformanceRebuild(args []string) error {
 		}
 		for _, accountID := range accounts {
 			item := performanceRebuildItem{AccountID: accountID, TradeDate: dateText}
-			if failedDate := previewFailures[accountID]; failedDate != "" {
+			if failedDate := chainFailures[accountID]; failedDate != "" {
 				item.Error = "preview chain stopped after blocked or failed date " + failedDate
+				if *persist {
+					item.Error = "publication chain stopped after blocked or failed date " + failedDate
+				}
 				report.Items = append(report.Items, item)
 				continue
 			}
-			cost, costErr := service.CalculateCostLedger(ctx, accountID, dateText, relayperformance.CostLedgerOptions{})
-			item.Cost = cost
-			if costErr != nil {
-				if preview != nil {
-					previewFailures[accountID] = dateText
-				}
-				item.Error = "cost ledger: " + costErr.Error()
-				report.Items = append(report.Items, item)
-				continue
+			if *persist {
+				err = publishPerformanceDay(ctx, db, options, &item)
+			} else {
+				err = calculatePerformanceDay(ctx, service, &item, false)
 			}
-			if *persist && cost.Status != "blocked" {
-				cost, costErr = service.CalculateCostLedger(ctx, accountID, dateText, relayperformance.CostLedgerOptions{Persist: true})
-				item.Cost = cost
-				if costErr != nil {
-					item.Error = "persist cost ledger: " + costErr.Error()
-					report.Items = append(report.Items, item)
-					continue
-				}
+			if err != nil {
+				item.Error = err.Error()
 			}
-			// Gate the calculated result in the service, not an earlier market read.
-			nav, navErr := service.CalculateEconomicNAV(ctx, accountID, dateText, relayperformance.EconomicNAVOptions{
-				Persist: *persist && performanceCostPublishable(cost.Status), PublishableOnly: true,
-			})
-			item.NAV = nav
-			if navErr != nil {
-				if preview != nil {
-					previewFailures[accountID] = dateText
-				}
-				item.Error = "economic nav: " + navErr.Error()
-				report.Items = append(report.Items, item)
-				continue
-			}
-			if preview != nil {
-				if performanceResultPublishable(cost.Status, nav.Status) {
-					preview.remember(accountID, dateText, cost.Positions, nav.NAV)
-				} else {
-					previewFailures[accountID] = dateText
+			if preview != nil || *persist {
+				if err != nil || !performanceResultPublishable(item.Cost.Status, item.NAV.Status) {
+					chainFailures[accountID] = dateText
+				} else if preview != nil {
+					preview.remember(accountID, dateText, item.Cost.Positions, item.NAV.NAV)
 				}
 			}
 			report.Items = append(report.Items, item)

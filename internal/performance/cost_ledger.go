@@ -522,14 +522,8 @@ func (service *Service) calculateCostLedger(ctx context.Context, accountID, trad
 	}
 	finalizeCostLedgerResult(&result)
 	if options.Persist {
-		if service.componentResidualPreview {
-			return result, fmt.Errorf("component residual research preview cannot persist cost states")
-		}
-		if len(residuals) > 0 {
-			return result, fmt.Errorf("T0 residual cost preview requires audited allocation and NAV attribution support before persistence")
-		}
-		if inception.Status != "confirmed" {
-			return result, fmt.Errorf("performance inception must be confirmed before cost ledger persistence")
+		if err := service.ValidateCostPersistence(result); err != nil {
+			return result, err
 		}
 		for index := range result.Positions {
 			saved, err := service.store.UpsertPositionCostState(ctx, result.Positions[index])
@@ -541,6 +535,21 @@ func (service *Service) calculateCostLedger(ctx context.Context, accountID, trad
 		result.Persisted = true
 	}
 	return result, nil
+}
+
+// ValidateCostPersistence also applies to callers staging the calculated rows
+// until a publishable NAV and reconciliation are available in their transaction.
+func (service *Service) ValidateCostPersistence(result CostLedgerResult) error {
+	if service.componentResidualPreview {
+		return fmt.Errorf("component residual research preview cannot persist cost states")
+	}
+	if containsStringValue(result.QualityFlags, "t0_residual_preview_only") {
+		return fmt.Errorf("T0 residual cost preview requires audited allocation and NAV attribution support before persistence")
+	}
+	if result.Inception.Status != "confirmed" {
+		return fmt.Errorf("performance inception must be confirmed before cost ledger persistence")
+	}
+	return nil
 }
 
 func applyCostFill(state *costWorkingState, fill trading.Fill, amount, fee float64) {
