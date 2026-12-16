@@ -35,30 +35,21 @@ pid_value() {
   fi
 }
 
-process_args() {
-  local pid="${1:-}"
-  [[ -n "$pid" ]] || return 1
-  ps -p "$pid" -o args= 2>/dev/null || true
-}
-
-is_service_pid() {
-  local pid="${1:-}"
-  [[ -n "$pid" ]] || return 1
-  kill -0 "$pid" 2>/dev/null || return 1
-  process_args "$pid" | grep -F -- "$BIN" >/dev/null
-}
-
 is_expected_service_pid() {
-  local pid="${1:-}"
-  local args
-  is_service_pid "$pid" || return 1
-  args="$(process_args "$pid")"
-  grep -F -- "-config $CONFIG" <<<"$args" >/dev/null || return 1
-  grep -F -- "-health-addr $HEALTH_ADDR" <<<"$args" >/dev/null
+  local pid="${1:-}" args
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  args="$(ps -ww -p "$pid" -o args= 2>/dev/null)" || return 1
+  [[ "$args" == "$BIN -config $CONFIG -health-addr $HEALTH_ADDR" ]]
 }
 
 running_pids() {
-  pgrep -f "$BIN .* -config $CONFIG" 2>/dev/null || true
+  # -config is the first argument. Treat the paths as literals, not regexes.
+  local pid
+  while read -r pid; do
+    if is_expected_service_pid "$pid"; then
+      printf '%s\n' "$pid"
+    fi
+  done < <(pgrep -f -- ' -config ' 2>/dev/null || true)
 }
 
 health_ok() {
@@ -138,7 +129,7 @@ start_service() {
     echo "$SERVICE_NAME refuses to start: $HEALTH_URL is served by an unexpected process" >&2
     return 1
   fi
-  if is_service_pid "$pid"; then
+  if is_expected_service_pid "$pid"; then
     echo "$SERVICE_NAME pid=$pid is running but unhealthy; restarting"
     stop_service
   fi
@@ -163,11 +154,29 @@ start_service() {
   return 1
 }
 
+wait_for_exit() {
+  local pids="$1" pid running
+  for _ in $(seq 1 20); do
+    running=false
+    while read -r pid; do
+      if is_expected_service_pid "$pid"; then
+        running=true
+        break
+      fi
+    done <<<"$pids"
+    if [[ "$running" == false ]]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
 stop_service() {
   local pids pid
   pids="$(running_pids | sort -u || true)"
   pid="$(pid_value || true)"
-  if [[ -n "$pid" ]] && is_service_pid "$pid"; then
+  if is_expected_service_pid "$pid"; then
     pids="$(printf '%s\n%s\n' "$pids" "$pid" | sed '/^$/d' | sort -u)"
   fi
   if [[ -z "$pids" ]]; then
@@ -175,22 +184,21 @@ stop_service() {
     echo "$SERVICE_NAME not running"
     return 0
   fi
-  printf '%s\n' "$pids" | while read -r pid; do
-    [[ -n "$pid" ]] || continue
-    kill "$pid" 2>/dev/null || true
-  done
-  for _ in $(seq 1 20); do
-    if [[ -z "$(running_pids)" ]]; then
-      rm -f "$PID_FILE"
-      echo "$SERVICE_NAME stopped"
-      return 0
-    fi
-    sleep 0.2
-  done
-  running_pids | while read -r pid; do
-    [[ -n "$pid" ]] || continue
-    kill -9 "$pid" 2>/dev/null || true
-  done
+  while read -r pid; do
+    is_expected_service_pid "$pid" && kill "$pid" 2>/dev/null || true
+  done <<<"$pids"
+  if wait_for_exit "$pids"; then
+    rm -f "$PID_FILE"
+    echo "$SERVICE_NAME stopped"
+    return 0
+  fi
+  while read -r pid; do
+    is_expected_service_pid "$pid" && kill -9 "$pid" 2>/dev/null || true
+  done <<<"$pids"
+  if ! wait_for_exit "$pids"; then
+    echo "$SERVICE_NAME failed to stop; refusing to start a second writer" >&2
+    return 1
+  fi
   rm -f "$PID_FILE"
   echo "$SERVICE_NAME force stopped"
 }
@@ -203,7 +211,7 @@ status_service() {
     echo "$SERVICE_NAME healthy pid=$pid $(status_summary)"
     return 0
   fi
-  if is_service_pid "$pid"; then
+  if is_expected_service_pid "$pid"; then
     echo "$SERVICE_NAME running but unhealthy pid=$pid environment=${env:-unknown}"
     return 1
   fi
