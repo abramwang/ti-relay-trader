@@ -31,6 +31,8 @@ Relay 已全量读取生产 `/v1/orders`，并从公网 `/v1/history/orders` 按
 
 ## 历史检查点
 
+**12 月 17 日 07:30 发布后复核：** [检查点异常分类](OPERATIONS.md#检查点异常分类)已上线。`GET /v1/status` 的 `runtime.summary.checkpoint_errors` 与 `GET /v1/operations/status` 的 `summary.checkpoint_errors` 均为历史未决 4、今日观测 0、待核实 0、暂停户登录 1。四条历史错误的 entry ID 与下表一致。新增字段仅作诊断，现有 SDK 不必升级；盘中仍按原健康和基线条件判断。
+
 四条流的当前持久位点均已越过相应 entry，错误信息和历史编号仍保留。以下按原始流、同账户、同交易日和委托/成交身份核对，不将原文存在当作业务已处理。
 
 | 原始 entry | 复核 | 尚缺 |

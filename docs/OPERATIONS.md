@@ -386,7 +386,7 @@ DLQ 读取始终可用。审核动作使用以下接口，并写入不可变 `st
 
 ### 检查点异常分类
 
-源码已实现，待发布 API。`GET /v1/operations/status` 的 `streams[].checkpoint_error_state` 只标注仍有 `active_error` 的流。`summary.checkpoint_errors` 与 `/v1/status.runtime.summary.checkpoint_errors` 按流计数，不是订单数，也不与 `streams_attention` 相加。运维页按账户、流和异常分类筛选，展开可核对观测时间、原错误和 entry ID。
+[12月17日已发布](RUNTIME_PROCESSES.md#12月17日检查点异常分类发布)。`GET /v1/operations/status` 的 `streams[].checkpoint_error_state` 只标注仍有 `active_error` 的流。`summary.checkpoint_errors` 与 `/v1/status.runtime.summary.checkpoint_errors` 按流计数，不是订单数，也不与 `streams_attention` 相加。运维页按账户、流和异常分类筛选，展开可核对观测时间、原错误和 entry ID。
 
 | 值 | 含义 |
 | --- | --- |
