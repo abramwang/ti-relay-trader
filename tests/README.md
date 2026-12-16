@@ -239,7 +239,7 @@ LD_LIBRARY_PATH=/home/ti-relay-trader/.runtime/redis-isolated-tools/extracted/us
 python3 tests/integration/terminal_notifications_smoke.py --origin "$PORTAL_ORIGIN" --account "$TEST_ACCOUNT"
 ```
 
-使用全新浏览器上下文直达仿真页。仅允许同源 GET，核对 TEST 账户、禁用报单、五类账本首次读取及补读、单户 SSE 连接和至少一次心跳；按 Chromium 连接 ID 区分 Meridian 行情与账本事件。不会发柜台刷新、制造回报或打印业务行。该检查不能代替新业务回报或故障恢复验收。
+使用全新浏览器上下文直达仿真页。仅允许同源 GET，核对 TEST 账户、禁用报单、五类账本首次读取及补读、单户 SSE 连接和至少一次心跳；按 Chromium 连接 ID 区分 Meridian 行情与账本事件。随后点击“重读账本”，核对五类 GET、资金时间及报单仍禁用。持仓只有一页时，另核对行数和本页最新时间。不会发柜台刷新、制造回报或打印业务行。该检查不能代替新业务回报或故障恢复验收。
 
 ## 证券账户组隔离
 

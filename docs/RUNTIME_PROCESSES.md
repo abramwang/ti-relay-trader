@@ -242,11 +242,13 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 - 任一步 `pending`、`blocked`、`failed` 或 `unknown`，先按原批次去掉执行参数核查。若只完成资金，且持仓可发但未发，显示 `incomplete`。重复调用成对刷新不会补发已有批次的第二步；需要后续处理先核对原记录，再另行授权。`completed` 表示两份完整回包已核实，不是原子快照，也不证明当前登录状态。
 - `command_archive_busy` 表示发布前无法锁定该户账本版本，本步未发出。若收到 `command_archive_unverified` 或 `command_archive_serialization_failure`，应核对 Redis 和账本，不换批次重发。工具更新不向门户提供发布能力。
 
-## U4b 仿真账本重读候选
+## U4b 仿真账本重读
 
-2026-12-16 已构建，**未部署**。以 09:42 门户源码复建，程序摘要与运行中的 `723de5f8…` 一致。私有 `.runtime/terminal-ledger-time-20261216-hHM8V4RA/` 的 `source/` 仅变更交易页面模板、CSS、JS 及隔离浏览器测试，不含主分支其他绩效文案差异。候选 `relay-docs.candidate` SHA256 为 `3c1390b3efd1f514b6145766549fddc0c94cb718103fc74d3fd2d95ae2e900c7`。原入口测试、API 和桌面、手机浏览器回归通过。
+2026-12-16 10:59 经授权只替换并重启门户。以 09:42 门户源码复建，摘要与原程序 `723de5f8…` 一致。仅叠加 `33a92fd` 的交易页面模板、CSS、JS 及隔离浏览器测试，不含主分支其他绩效文案差异。发布物、安装文件和新进程可执行文件 SHA256 均为 `3c1390b3efd1f514b6145766549fddc0c94cb718103fc74d3fd2d95ae2e900c7`。
 
-部署须另行授权并复核运行版未变化，仅备份替换和重启门户。保留现有配置、通知开关、生产与 TEST worker、查询工具及账户权限；回退仅恢复备份门户程序，不回退账本。上线核对实盘原按钮、仿真时间和只读请求，不用真实发单或新增柜台查询。
+- 私有 `.runtime/terminal-ledger-time-20261216-hHM8V4RA/` 留存 `source/` 与 `before/` 备份。此次 `.runtime/bin/relay-api.previous` 为原门户。回退需另行授权并核对版本，仅恢复对应门户程序并重启门户，不覆盖配置、PID 或账本。
+- 发布前原入口、API 和桌面、手机浏览器测试通过。发布后本机与公网核对实盘原四个按钮、静态资源摘要、仿真通知心跳与“重读账本”。五类数据均重新 GET，资金时间、本页 30 条持仓及最新时间符合账本，报单禁用。未发柜台命令，TEST 查询流和交易流的末条 ID 未变。
+- 生产和 TEST 收件进程、账户配置与权限、通知开关、定时任务未变。生产综合状态仍为 `degraded`，与发布前相同：1 个网关、5 条流提示关注，总 lag 和待处理死信均为 0。TEST 原有 3 条回包错误和 35 条非终态记录仍保留。
 
 ## 环境切换
 

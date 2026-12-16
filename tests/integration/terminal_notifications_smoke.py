@@ -4,9 +4,17 @@ import argparse
 import json
 import re
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import sync_playwright
+
+
+def ledger_time(value):
+    if not value or value.startswith("0001-"):
+        return "--"
+    at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return at.astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def check(browser, origin, account):
@@ -16,6 +24,7 @@ def check(browser, origin, account):
     streams = {}
     events = []
     errors = []
+    latest = {}
     page = browser.new_page(service_workers="block")
 
     def guard(route):
@@ -63,6 +72,7 @@ def check(browser, origin, account):
         if res.status != 200:
             errors.append(f"ledger HTTP {res.status}")
         elif key in reads:
+            latest[key] = res
             complete[key] += 1
 
     try:
@@ -91,7 +101,47 @@ def check(browser, origin, account):
                 && document.querySelector("#ledgerWarning").hidden
                 && document.querySelector("#footerRedis").textContent.includes("通知已连接")""", account):
             raise RuntimeError("TEST ledger is incomplete, disconnected or not read-only")
-        print(f"PASS: scoped SSE connected + heartbeat, streams={sorted(set(streams.values()))}, reads={counts}, submit disabled")
+        page.click('[data-view-link="asset"]', timeout=6000)
+        button = page.locator("#refreshPositionsButton")
+        if button.inner_text(timeout=5000) != "重读账本" or page.locator("#refreshAssetButton, #refreshFillsButton").count():
+            raise RuntimeError("unexpected refresh controls")
+        before = complete.copy()
+        latest.clear()
+        button.click(timeout=5000)
+        for _ in range(60):
+            page.wait_for_timeout(200)
+            if errors:
+                raise RuntimeError(sorted(set(errors)))
+            if not all(complete[key] > before[key] for key in reads):
+                continue
+            # Read bodies here, not in a response handler that can outlive page.close().
+            asset = latest[f"accounts/{account}/asset"].json()["data"]["asset"]
+            data = latest[f"accounts/{account}/positions"].json()["data"]
+            positions = data["positions"]
+            if asset["account_id"] != account or any(row["account_id"] != account for row in positions):
+                raise RuntimeError("wrong ledger account")
+            position_time = max((ledger_time(row.get("updated_at")) for row in positions), default="--")
+            display = page.evaluate("""() => ({
+                asset: document.querySelector("#ledgerAssetTime").textContent,
+                positions: document.querySelector("#ledgerPositionTime").textContent,
+                rows: document.querySelectorAll("#positionsBody .position-row").length,
+                singlePage: document.querySelector("#positionsNextPage").disabled,
+                healthy: document.querySelector("#ledgerWarning").hidden &&
+                  document.querySelector("#submitOrderButton").disabled
+            })""")
+            if not display["healthy"] or ledger_time(asset.get("updated_at")) != display["asset"]:
+                continue
+            # Only a full result can be compared directly with a sorted page.
+            if display["singlePage"] and (data.get("next_cursor") or len(positions) != display["rows"]
+                                          or position_time != display["positions"]):
+                continue
+            if errors:
+                raise RuntimeError(sorted(set(errors)))
+            print(f"PASS: scoped SSE + heartbeat, streams={sorted(set(streams.values()))}, reads={counts}, "
+                  f"manual GET reread, asset time, single-page positions verified={display['singlePage']}, submit disabled")
+            break
+        else:
+            raise RuntimeError("ledger reread or timestamps not verified")
     finally:
         page.close()
 
