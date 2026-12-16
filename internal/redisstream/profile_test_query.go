@@ -62,13 +62,40 @@ func ProbeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind
 	return probeTestQuery(ctx, cfg, account, batch, kind, execute, verify, "")
 }
 
+func testReceiptAccount(cfg config.Config, account string) (config.AccountRouteConfig, bool) {
+	a, ok := cfg.AccountRoute(account)
+	return a, ok && cfg.TestReceiveOnly() && cfg.Service.Mode == config.ModeWorker && cfg.Service.Environment == config.EnvironmentTest &&
+		cfg.Redis.Env == "test" && cfg.AccountProfile() != "" && !cfg.AutoRefreshEnabled() && len(cfg.Accounts) == 1 &&
+		account == a.AccountID && a.Enabled && !a.TradingEnabled && a.BrokerID == "huaxin" && a.StreamPrefix == "relay:test:v1:huaxin:"+a.GatewayID
+}
+
+// ReviewTestObligations never opens a Redis connection or requires a running
+// receiver. The configured DB number is part of the existing ledger binding.
+func ReviewTestObligations(ctx context.Context, cfg config.Config, account string) (ledger.TestObligations, error) {
+	a, ok := testReceiptAccount(cfg, account)
+	if !ok || cfg.Database.DSN == "" || !strings.HasSuffix(cfg.Database.ExpectedName, "_test") {
+		return ledger.TestObligations{}, ledger.ErrLedgerCaptureBinding
+	}
+	pg, err := pgx.ParseConfig(cfg.Database.DSN)
+	opt, redisErr := redis.ParseURL(cfg.Redis.URL)
+	if err != nil || pg.Database != cfg.Database.ExpectedName || redisErr != nil {
+		return ledger.TestObligations{}, ledger.ErrLedgerCaptureBinding
+	}
+	db := stdlib.OpenDB(*pg)
+	defer db.Close()
+	binding := profileBinding(cfg, opt.DB, a.StreamPrefix)
+	q, err := ledger.BeginTestReceiptQuery(ctx, db, pg.Database, a.StreamPrefix, account, binding, false)
+	if err != nil {
+		return ledger.TestObligations{}, err
+	}
+	defer q.Close()
+	return q.ReviewObligations(ctx, binding)
+}
+
 func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error, expectedSession string) TestQueryReport {
 	r := TestQueryReport{Account: account, Profile: cfg.AccountProfile()}
-	a, ok := cfg.AccountRoute(account)
-	if !cfg.TestReceiveOnly() || cfg.Service.Mode != config.ModeWorker || cfg.Service.Environment != config.EnvironmentTest ||
-		cfg.Redis.Env != "test" || cfg.AccountProfile() == "" || cfg.AutoRefreshEnabled() || verify == nil ||
-		len(cfg.Accounts) != 1 || !ok || account != a.AccountID || !a.Enabled || a.TradingEnabled || a.BrokerID != "huaxin" ||
-		a.StreamPrefix != "relay:test:v1:huaxin:"+a.GatewayID || !testBatch.MatchString(batch) || (kind != "asset" && kind != "positions") {
+	a, ok := testReceiptAccount(cfg, account)
+	if !ok || verify == nil || !testBatch.MatchString(batch) || (kind != "asset" && kind != "positions") {
 		return r.block("invalid_test_query_scope")
 	}
 	cmd := testQueryCommand(account, batch, kind, time.Now())

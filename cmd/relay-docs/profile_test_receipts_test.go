@@ -70,7 +70,8 @@ accounts:
 	add(reply, "3-0", reject)
 	add(reply, "4-0", asset)
 	add(hb, "5-0", pulse)
-	if err := repo.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{StreamRef: ledger.StreamRef{Key: trade, ID: "1-0"}, Direction: "in", Role: "cmd.trade", MessageType: "command", Action: "order.batch.submit", AccountID: "demo", Body: []byte(batch), BodyText: batch}); err != nil {
+	if err := repo.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{StreamRef: ledger.StreamRef{Key: trade, ID: "1-0"}, Direction: "in", Role: "cmd.trade", MessageType: "command", Action: "order.batch.submit", AccountID: "demo", Body: []byte(batch), BodyText: batch,
+		ReceivedAt: time.Date(2026, 1, 4, 17, 0, 0, 0, time.UTC)}); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []struct{ id, body string }{{"2-0", strings.Replace(asset, "result", "earlier", 1)}, {"3-0", reject}, {"4-0", asset}} {
@@ -165,6 +166,61 @@ accounts:
 	if client.XLen(ctx, trade).Val() != 1 || client.XLen(ctx, prefix+":cmd.query").Val() != 0 {
 		t.Fatal("unexpected publication")
 	}
+	t.Run("obligations", func(t *testing.T) {
+		for _, cfg := range []config.Config{normal, next} {
+			id := "demo"
+			if cfg.TestReceiveOnly() {
+				id = "another"
+			}
+			if _, err := redisstream.ReviewTestObligations(ctx, cfg, id); err == nil {
+				t.Fatal("accepted ordinary profile or different account")
+			}
+		}
+		wrong := next
+		wrong.Redis.ProfileSourceID = "different"
+		if _, err := redisstream.ReviewTestObligations(ctx, wrong, "demo"); err == nil {
+			t.Fatal("accepted different source")
+		}
+		report, err := redisstream.ReviewTestObligations(ctx, next, "demo")
+		if err != nil || report.NonterminalOrders != 1 || len(report.Orders) != 1 ||
+			!report.Orders[0].RejectedBatchMember || report.Orders[0].OrderEventRecorded ||
+			!report.KnownBatchRejection || report.ReplyErrors != 1 || report.ReplyCursor != "8-0" ||
+			report.EventCursor != "" || report.UnresolvedCommands || report.UnresolvedCancellations != 0 {
+			t.Fatalf("rejected submission was not retained separately: %+v, %v", report, err)
+		}
+		// An order sharing a batch origin is not a member unless its exact
+		// ID occurs in the archived targets. Prior resolutions do not erase it.
+		_, err = db.ExecContext(ctx, `INSERT INTO orders
+			(account_id,trade_date,gateway_order_id,origin_message_id,symbol,exchange,trade_side,business_type,limit_price,order_qty,status)
+			VALUES ('demo','2026-01-05','extra','batch','600000','SH','B','S',10,100,'working'),
+				('demo','2026-01-06','open','batch','600000','SH','B','S',10,100,'created');
+			INSERT INTO test_legacy_order_resolutions
+				(environment,order_pk,account_id,trade_date,gateway_order_id,counter_session_id,confirmed_by,reason,order_snapshot)
+			SELECT 'test',order_pk,account_id,trade_date,gateway_order_id,'old','fixture','historical','{}'
+				FROM orders WHERE gateway_order_id='extra';
+			INSERT INTO accounts(account_id,broker_id) VALUES ('outside','huaxin');
+			INSERT INTO order_cancel_attempts
+				(attempt_id,account_id,trade_date,gateway_order_id,status,reconciliation_required,occurred_at)
+			VALUES ('old','demo','2026-01-05','open','accepted',true,now()),
+				('unknown','demo','2026-01-05','extra','outcome_unknown',false,now()),
+				('done','demo','2026-01-05','open','accepted',false,now()),
+				('outside','outside','2026-01-05','open','timeout',true,now())`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err = redisstream.ReviewTestObligations(ctx, next, "demo")
+		if err != nil || report.NonterminalOrders != 3 || len(report.Orders) != 3 ||
+			report.Orders[2].RejectedBatchMember || report.Orders[2].Day != "2026-01-06" ||
+			report.Orders[1].RejectedBatchMember || report.Orders[1].Status != "working" || !report.Orders[1].PriorResolution ||
+			report.UnresolvedCancellations != 2 || len(report.Cancellations) != 2 || report.Cancellations[0].CommandMatched {
+			t.Fatalf("wrong outstanding evidence: %+v, %v", report, err)
+		}
+		cp, err := repo.GetStreamCheckpoint(ctx, reply)
+		if err != nil || cp.LastStreamID != after.LastStreamID || cp.ErrorCount != after.ErrorCount ||
+			!cp.UpdatedAt.Equal(after.UpdatedAt) || client.XLen(ctx, trade).Val() != 1 || client.XLen(ctx, prefix+":cmd.query").Val() != 0 {
+			t.Fatal("read-only review changed intake or issued a command")
+		}
+	})
 	t.Run("explicit_queries", func(t *testing.T) {
 		checkTestReceiptQueries(t, next, db, client)
 	})

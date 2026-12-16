@@ -33,6 +33,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "test-receipts-review":
+		if err := runTestReceiptsReview(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "test-receipts-query":
 		if err := runTestReceiptsQuery(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -737,6 +742,7 @@ func usage() {
   performance-scope-check  Compare API account scope to the catalog ledger read-only (-config FILE -account ID -expect-scope SHA256)
   account-handoff-check Compare existing securities receipts read-only (-config FILE -profile NAME -legacy-config FILE [-verify-history])
   test-receipts-prepare Review TEST intake or bind existing receipts (-config FILE -profile NAME -legacy-config FILE [-bind-digest SHA256])
+  test-receipts-review  Read TEST ledger order and cancellation obligations (-config FILE -profile NAME -account ID)
   test-receipts-query   Inspect a Huaxin TEST query or pair (-config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh [-execute])
   account-lifecycle-record  Record evidence-backed operating dates (dry-run default; no permission or NAV change)
   checkpoint-reconcile  Audit and recover a TEST reply checkpoint with four read-only queries

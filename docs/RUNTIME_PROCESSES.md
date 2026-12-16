@@ -195,6 +195,19 @@ scripts/relay-test-receipts.sh status "$release" hx-paper-receipts 127.0.0.1:191
 
 从仓库根目录执行。经授权的单独启停用同一脚本，将 `status` 改为 `start` 或 `stop`。脚本仅管理该目录固定程序和匹配参数的 PID，停止使用 SIGTERM。未加入系统自启或生产 watchdog。运行异常先检查私有日志与来源、上次位点原文；需要停用时只停本进程，保留绑定、位点和原文。不要用旧配置起第二个写者，也不要用部署前备份覆盖新账本。
 
+## U4b 华鑫仿真历史责任核对
+
+仅在临时库验证。以下子命令用于获准后的单户 TEST 账本只读核对，不替换已部署的查询工具或定时任务。候选程序 SHA256：`ccea822352ff77ef1d5a2563e599df41fdc2a18c320d1c66ad356adcd5cc87c5`。
+
+```bash
+.runtime/terminal-access-20261216-J4BTyPdK/relayctl.review-candidate test-receipts-review \
+  -config "$ROUTES" -profile "$PROFILE" -account "$ACCOUNT"
+```
+
+- 只接受华鑫仿真单户、禁交易、仅收件清单。核对 TEST 数据库、收件绑定、回执与事件位点及末条归档摘要。事件流无位点且无归档时省略 `event_cursor`。校验失败或超时非零退出，不作零笔处理。
+- 在同一只读事务中按交易日和状态统计非终态委托。原批单拒绝、订单事件和历史处置分别标记，均不据此销账。另列需要核对、超时或结果未知的撤单，按是否匹配原命令分组。发布锁仅反映采样时刻。
+- 仅输出汇总和位点，不连接 Redis、不查柜台、不改账本。`execution_authorized=false`；账本开关、历史拒绝或无未决统计都不证明当前会话可以报撤。09:06 的[交接预检](#u4b-华鑫仿真交接预检)仅为历史参照，不代表本次实测。
+
 ## U4b 仿真门户推送
 
 2026-12-16 北京时间 09:42 经单独授权发布。仅重启生产门户，沿用 U4a 的 TEST 只读配置路径，受限环境文件仅新增 `RELAY_TERMINAL_TEST_LEDGER_EVENTS=true`。从 TEST 库独立只读 LISTEN，按账户和物理流校验后发送通知；浏览器只读补取数据。生产主站、华鑫仿真独立收件、飞泰及 SDK 的账户范围不变。

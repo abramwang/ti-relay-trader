@@ -204,6 +204,22 @@ accounts:
 		}
 	}
 	save(opt.Routes, []byte(catalog))
+	review := exec.CommandContext(t.Context(), bin, "test-receipts-review", "-config", opt.Routes, "-profile", "paper", "-account", "demo")
+	review.Env = []string{}
+	var summary struct {
+		ReadOnly   bool  `json:"read_only"`
+		Authorized *bool `json:"execution_authorized"`
+		Ledger     struct {
+			Orders int `json:"nonterminal_orders"`
+		} `json:"ledger"`
+	}
+	raw, err := review.Output()
+	if err != nil || json.Unmarshal(raw, &summary) != nil || !summary.ReadOnly ||
+		summary.Authorized == nil || *summary.Authorized || summary.Ledger.Orders < 1 ||
+		strings.Contains(string(raw), cfg.Database.DSN) || strings.Contains(string(raw), cfg.Redis.URL) ||
+		strings.Contains(string(raw), "gateway_order_id") || strings.Contains(string(raw), "body_text") {
+		t.Fatal("TEST obligations tool did not return a scoped read-only summary")
+	}
 	for _, change := range []func(*terminalQueryOptions){
 		func(o *terminalQueryOptions) { o.Origin = "http://public.invalid" },
 		func(o *terminalQueryOptions) { o.Account = "live" },

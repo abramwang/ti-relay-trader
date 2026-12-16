@@ -249,6 +249,8 @@ python3 tests/integration/terminal_notifications_smoke.py --origin "$PORTAL_ORIG
 
 U4b `TestProfileWorkerIsolatedTestReceipts` 使用临时华鑫仿真账本验证仅收件绑定：未消费命令和错误摘要阻断，保留早期归档、非终态委托及有原文的批单拒绝。追加心跳和新资金回执后重启，核对收件位点、原错误、单写者以及命令流未变。不会访问现用账户。
 
+子用例 `obligations` 验证[历史责任汇总](../docs/RUNTIME_PROCESSES.md#u4b-华鑫仿真历史责任核对)：跨日同号委托、同批不同子单、历史处置、其他账户、结果未知撤单、来源不匹配及核对前后位点和命令流不变。另用实际构建的 CLI 检查单户只读输出，不返回原始报文。
+
 子用例 `explicit_queries` 在同一临时库使用合成 OC 消费查询，验证旧心跳、错接收器、来源变化、并发、未 ACK、查询失败与缺归档阻断；资金、分页持仓、空末页和下一批完整空仓经实际 worker、PG 通知、门户 SSE 和 HTTP 回读，核对交易流、账户设置及原拒单不变。浏览器用例 `TestTerminalAccountBrowser` 另用模拟通知验证新行出现和清除；两者均不替代现场验收。
 
 该子用例还编译真实 `relayctl`，从门户处理器调用专用入口，对照已绑定账户和路由。覆盖工具摘要错误、路由被替换、GET 零发送、POST 资金后持仓、重复原批次 GET/POST 不重发，以及空末页合并和交易流未动。`TestTerminalQueryAccess` 单测覆盖来源、代理凭证、额外参数、并发与意图头拒绝。

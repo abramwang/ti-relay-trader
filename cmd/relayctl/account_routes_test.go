@@ -44,6 +44,16 @@ func TestAccountRoutesCheckExample(t *testing.T) {
 	}
 }
 
+func TestReceiptsReviewRejectsWritesAndOrdinaryProfiles(t *testing.T) {
+	base := []string{"-config", "../../config/account-routes.example.yaml", "-profile", "securities-live", "-account", "live-001"}
+	for _, extra := range [][]string{nil, {"-account", "other"}, {"-execute"}, {"-bind-digest", "test"}, {"-config", "another"}, {"extra"}} {
+		var out bytes.Buffer
+		if err := runTestReceiptsReview(append(base, extra...), &out); err == nil || out.Len() != 0 {
+			t.Fatal("invalid review produced a report", extra)
+		}
+	}
+}
+
 func TestReceiptQueryRejectsInvalidArgumentsAndOrdinaryProfiles(t *testing.T) {
 	base := []string{"-config", "../../config/account-routes.example.yaml", "-profile", "securities-live", "-account", "live-001", "-batch", "demo"}
 	for _, extra := range [][]string{

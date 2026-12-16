@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/terminalquery"
 	"ti-relay-trader/internal/worker"
@@ -58,20 +59,60 @@ func runTerminalTestRefresh(args []string, in io.Reader, out io.Writer) error {
 	return json.NewEncoder(out).Encode(result)
 }
 
-func runTestReceiptsQuery(args []string, out io.Writer) error {
-	usage := errors.New("usage: relayctl test-receipts-query -config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh [-execute]")
-	fs := flag.NewFlagSet("test-receipts-query", flag.ContinueOnError)
+func receiptFlags(fs *flag.FlagSet, usage error, extra ...string) map[string]string {
 	fs.SetOutput(io.Discard)
-	values := map[string]string{}
-	for _, name := range []string{"config", "profile", "account", "batch", "kind"} {
-		fs.Func(name, "", func(s string) error {
-			if strings.TrimSpace(s) == "" || s != strings.TrimSpace(s) || values[name] != "" {
+	values := make(map[string]string)
+	for _, name := range append([]string{"config", "profile", "account"}, extra...) {
+		fs.Func(name, "", func(value string) error {
+			if value == "" || value != strings.TrimSpace(value) || values[name] != "" {
 				return usage
 			}
-			values[name] = s
+			values[name] = value
 			return nil
 		})
 	}
+	return values
+}
+
+func receiptProfile(values map[string]string) (config.Config, error) {
+	routes, err := loadRouteCatalog(values["config"])
+	if err != nil {
+		return config.Config{}, err
+	}
+	cfg, err := routes.SecuritiesReviewConfig(values["profile"])
+	if err != nil || !cfg.TestReceiveOnly() {
+		return config.Config{}, errors.New("an isolated TEST receipt profile is required")
+	}
+	return cfg, nil
+}
+
+func runTestReceiptsReview(args []string, out io.Writer) error {
+	usage := errors.New("usage: relayctl test-receipts-review -config FILE -profile NAME -account ID")
+	fs := flag.NewFlagSet("test-receipts-review", flag.ContinueOnError)
+	values := receiptFlags(fs, usage)
+	if fs.Parse(args) != nil || fs.NArg() != 0 || len(values) != 3 {
+		return usage
+	}
+	cfg, err := receiptProfile(values)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	report, err := redisstream.ReviewTestObligations(ctx, cfg, values["account"])
+	if err != nil {
+		return errors.New("TEST ledger obligations could not be verified; no action taken")
+	}
+	return json.NewEncoder(out).Encode(map[string]any{
+		"account_id": values["account"], "profile": cfg.AccountProfile(), "environment": "test",
+		"read_only": true, "execution_authorized": false, "ledger": report,
+	})
+}
+
+func runTestReceiptsQuery(args []string, out io.Writer) error {
+	usage := errors.New("usage: relayctl test-receipts-query -config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh [-execute]")
+	fs := flag.NewFlagSet("test-receipts-query", flag.ContinueOnError)
+	values := receiptFlags(fs, usage, "batch", "kind")
 	var execute bool
 	fs.BoolFunc("execute", "", func(s string) error {
 		if execute || s != "true" {
@@ -83,13 +124,9 @@ func runTestReceiptsQuery(args []string, out io.Writer) error {
 	if fs.Parse(args) != nil || fs.NArg() != 0 || len(values) != 5 || (values["kind"] != "asset" && values["kind"] != "positions" && values["kind"] != "refresh") {
 		return usage
 	}
-	routes, err := loadRouteCatalog(values["config"])
+	cfg, err := receiptProfile(values)
 	if err != nil {
 		return err
-	}
-	cfg, err := routes.SecuritiesReviewConfig(values["profile"])
-	if err != nil || !cfg.TestReceiveOnly() {
-		return errors.New("an isolated TEST receipt profile is required")
 	}
 	verify := worker.ProfileBindingCheckURL(cfg.Worker.HealthURL, string(cfg.Service.Environment), cfg.AccountProfile())
 	if values["kind"] == "refresh" {
