@@ -246,6 +246,10 @@ scripts/relay-runtime-service.sh rollback-api
 scripts/relay-runtime-service.sh rollback-worker
 ```
 
+启动脚本的防继承改动需与 `scripts/relay-service-exec.py` 配套安装。先安装该文件，再更新两个服务脚本；仅替换脚本无需重启。下一次启动时，`setsid` 内的 Python 引导程序关闭标准输入、输出及错误之外的文件描述符，随后用 `exec` 原位执行目标程序。外层锁仍保护整个启动过程。该机制不解除现存进程的锁，不代替发布时使用 `flock -n -o` 及事后复核。
+
+隔离回归：`go test -race ./cmd/relay-worker -run 'Test(ServiceStart|WorkerStop)' -count=1`。测试使用临时文件锁和本机就绪替身，不依赖真实服务或交易账户。
+
 安装容器启动自恢复和进程健康守护：
 
 ```bash

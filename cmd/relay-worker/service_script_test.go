@@ -8,15 +8,20 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
 
-// Use the service's real argv layout with a delayed graceful exit. The
-// subprocess never opens a port, a configuration file or a database.
+// Use the services' real argv layouts without opening any port or database.
 func TestMain(m *testing.M) {
+	if os.Getenv("RELAY_SERVICE_START_FIXTURE") == "1" && len(os.Args) > 1 && os.Args[1] == "-config" {
+		fmt.Println(`{"environment":"test","data":{"environment":"test"}}`)
+		time.Sleep(25 * time.Second)
+		os.Exit(0)
+	}
 	if os.Getenv("RELAY_WORKER_STOP_FIXTURE") == "1" && len(os.Args) == 5 && os.Args[1] == "-config" {
 		stop := make(chan os.Signal, 1)
 		signal.Notify(stop, syscall.SIGTERM)
@@ -28,6 +33,74 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
+}
+
+func TestServiceStartDoesNotRetainJobLocks(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"docs", "worker"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			pidFile, logFile := filepath.Join(dir, "daemon.pid"), filepath.Join(dir, "daemon.log")
+			cfg := filepath.Join(dir, "config.yaml")
+			if err := os.WriteFile(cfg, []byte("environment: test\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// Return only the child fixture's readiness line. No real HTTP or credentials.
+			curl := `#!/bin/sh
+test -s "$FIXTURE_LOG" || exit 1
+if flock -n "$FIXTURE_LOCK" true; then
+  echo "released before ready" > "$FIXTURE_LOG.early"
+fi
+cat "$FIXTURE_LOG"
+`
+			if err := os.WriteFile(filepath.Join(dir, "curl"), []byte(curl), 0700); err != nil {
+				t.Fatal(err)
+			}
+			locks := []string{filepath.Join(dir, "morning.lock"), filepath.Join(dir, "close.lock")}
+			cmd := exec.CommandContext(t.Context(), "flock", "-n", "-F", locks[0],
+				"flock", "-n", "-F", locks[1], "bash", "../../scripts/relay-"+name+"-service.sh", "start")
+			prefix := "RELAY_" + strings.ToUpper(name)
+			cmd.Env = []string{
+				"PATH=" + dir + ":" + os.Getenv("PATH"), "FIXTURE_LOG=" + logFile, "FIXTURE_LOCK=" + locks[0],
+				"RELAY_SERVICE_START_FIXTURE=1", "RELAY_SKIP_BUILD=true", "RELAY_EXPECTED_ENV=test",
+				"RELAY_CONFIG_PATH=" + cfg, "RELAY_CREDENTIAL_ENV_FILE=" + filepath.Join(dir, "absent"),
+				"RELAY_DOCS_CRON_LOG_FILE=" + logFile, prefix + "_BIN=" + exe,
+				prefix + "_PREVIOUS_BIN=" + filepath.Join(dir, "previous"),
+				prefix + "_PID_FILE=" + pidFile, prefix + "_LOG_FILE=" + logFile,
+			}
+			out, startErr := cmd.CombinedOutput()
+			raw, err := os.ReadFile(pidFile)
+			if err != nil {
+				t.Fatalf("read pid: %v; startup: %v %s", err, startErr, out)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil || pid <= 1 {
+				t.Fatalf("bad pid: %q", raw)
+			}
+			proc := fmt.Sprintf("/proc/%d", pid)
+			if target, err := os.Readlink(proc + "/exe"); err != nil || target != exe {
+				t.Fatalf("wrong fixture pid: %v %q; startup: %v %s", err, target, startErr, out)
+			}
+			defer syscall.Kill(pid, syscall.SIGTERM)
+			if startErr != nil || !strings.Contains(string(out), "started pid=") {
+				t.Fatalf("startup: %v %s", startErr, out)
+			}
+			if _, err := os.Stat(logFile + ".early"); !os.IsNotExist(err) {
+				t.Fatalf("startup lock was not held through readiness: %v", err)
+			}
+			if pgid, err := syscall.Getpgid(pid); err != nil || pgid != pid {
+				t.Fatalf("daemon did not detach: pgid %d, pid %d: %v", pgid, pid, err)
+			}
+			for _, lock := range locks {
+				if err := exec.Command("flock", "-n", lock, "true").Run(); err != nil {
+					t.Errorf("running %s retained %s: %v", name, filepath.Base(lock), err)
+				}
+			}
+		})
+	}
 }
 
 func TestWorkerStopWaitsOnlyForMatchingInstance(t *testing.T) {

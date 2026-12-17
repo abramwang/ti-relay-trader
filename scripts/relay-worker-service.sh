@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVICE_NAME="relay-worker"
+SERVICE_EXEC="$ROOT_DIR/scripts/relay-service-exec.py"
 ACTIVE_CONFIG="$ROOT_DIR/.runtime/active-config.yaml"
 ACTIVE_ENV_FILE="$ROOT_DIR/.runtime/expected-environment"
 DEFAULT_CONFIG="$ROOT_DIR/config/relay.prod.yaml"
@@ -138,7 +139,7 @@ start_service() {
   (
     cd "$ROOT_DIR"
     prepare_relay_env
-    setsid "$BIN" -config "$CONFIG" -health-addr "$HEALTH_ADDR" >> "$LOG_FILE" 2>&1 < /dev/null &
+    setsid python3 -I -S "$SERVICE_EXEC" "$BIN" -config "$CONFIG" -health-addr "$HEALTH_ADDR" >> "$LOG_FILE" 2>&1 < /dev/null &
     echo $! > "$PID_FILE"
   )
   for _ in $(seq 1 30); do
@@ -247,6 +248,11 @@ show_logs() {
   ensure_dirs
   tail -n "${RELAY_LOG_LINES:-120}" "$LOG_FILE"
 }
+
+if [[ "${1:-}" =~ ^(start|restart|rollback)$ && ! -r "$SERVICE_EXEC" ]]; then
+  echo "$SERVICE_NAME missing service launcher: $SERVICE_EXEC" >&2
+  exit 1
+fi
 
 case "${1:-status}" in
   start)

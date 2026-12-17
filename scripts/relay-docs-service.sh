@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVICE_NAME="relay-api"
+SERVICE_EXEC="$ROOT_DIR/scripts/relay-service-exec.py"
 ACTIVE_CONFIG="$ROOT_DIR/.runtime/active-config.yaml"
 ACTIVE_ENV_FILE="$ROOT_DIR/.runtime/expected-environment"
 DEFAULT_CONFIG="$ROOT_DIR/config/relay.prod.yaml"
@@ -213,7 +214,7 @@ start_service() {
     cd "$ROOT_DIR"
     prepare_relay_env
     load_credential_env
-    setsid "$BIN" -config "$CONFIG" -root "$ROOT_DIR" -addr "$ADDR" >> "$LOG_FILE" 2>&1 < /dev/null &
+    setsid python3 -I -S "$SERVICE_EXEC" "$BIN" -config "$CONFIG" -root "$ROOT_DIR" -addr "$ADDR" >> "$LOG_FILE" 2>&1 < /dev/null &
     echo $! > "$PID_FILE"
   )
 
@@ -335,6 +336,11 @@ uninstall_cron() {
   rm -f "$current"
   echo "$SERVICE_NAME cron autostart removed"
 }
+
+if [[ "${1:-}" =~ ^(start|restart|rollback)$ && ! -r "$SERVICE_EXEC" ]]; then
+  echo "$SERVICE_NAME missing service launcher: $SERVICE_EXEC" >&2
+  exit 1
+fi
 
 case "${1:-status}" in
   start)
