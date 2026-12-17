@@ -397,7 +397,15 @@ relayctl test-receipts-query -config "$ROUTES" -profile "$PROFILE" -account "$AC
 
 ### 华鑫仿真单笔试验
 
-**仅本机候选，未替换已安装程序；12 月 16 日经明确授权单次运行盘后试验。** 与 `test-receipts-review` 分开。收件器始终仅收件，不改变账户权限、门户、API、策略或生产配置。仅用授权的单户 TEST 账本。示例只读，不补发查询：
+**仅本机人工入口。** 与 `test-receipts-review` 分开。收件器始终仅收件，不改变账户账本交易标志、门户、API、策略或生产配置。仅用授权的单户 TEST 账本。示例只读，不补发查询：
+
+```bash
+"$candidate/relayctl" test-order-access -config "$ROUTES" -profile "$PROFILE" -account "$ACCOUNT" -sender "$PRIVATE_SENDER"
+```
+
+`ROUTES` 和 `PRIVATE_SENDER` 均为绝对路径。授权后仅在首次配置时给上面的命令追加 `-enable`，在所属用户的独立 0700 目录中生成 0600 的单户发送文件。按实际执行入口复核来源、数据库和账号，重复启用不覆盖。该文件含连接信息，不进 Git、不交给浏览器或服务。撤销时先核对在途责任，停用人工入口，将发送文件移入独立受限封存目录，不改收件、位点或已发送委托。仅移走默认文件不会撤销持有其他副本或系统管理权限的操作者。
+
+`sender_enabled` 只证明本机单笔工具的配置权限。此命令不联网、不发报撤，`broker_ready=null`。当日实际执行另需以下实时检查；不是通用委托 API 或自动交易许可。
 
 ```bash
 "$candidate/relayctl" test-order-trial -config "$ROUTES" -profile "$PROFILE" -account "$ACCOUNT" \

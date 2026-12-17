@@ -153,6 +153,87 @@ func TestHuaxinTrialSender(t *testing.T) {
 	}
 }
 
+func TestHuaxinTrialAccess(t *testing.T) {
+	receiver, raw := trialFixture(t, "postgres://localhost/hx_trial_test?sslmode=disable")
+	receipts := strings.NewReplacer("test_receive_only: false", "test_receive_only: true", "trading_enabled: true", "trading_enabled: false").Replace(raw)
+	source := trialPrivateFile(t, receipts)
+	dir := filepath.Join(t.TempDir(), "access")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "private.yaml")
+	base := []string{"-config", source, "-profile", "paper", "-account", "demo", "-sender", target}
+	run := func(wantError bool, args ...string) map[string]any {
+		t.Helper()
+		var out bytes.Buffer
+		err := runHuaxinTrialAccess(args, &out)
+		if (err != nil) != wantError {
+			t.Fatalf("unexpected access result: %v", err)
+		}
+		if wantError {
+			if out.Len() != 0 || strings.Contains(err.Error(), "localhost") {
+				t.Fatal("private configuration leaked")
+			}
+			return nil
+		}
+		var result map[string]any
+		if json.Unmarshal(out.Bytes(), &result) != nil || strings.Contains(out.String(), "localhost") ||
+			result["command_published"] != false || result["broker_ready"] != nil || result["environment"] != "test" {
+			t.Fatal("unexpected grant claims")
+		}
+		return result
+	}
+	if run(false, base...)["sender_enabled"] != false {
+		t.Fatal("check implicitly created a grant")
+	}
+	for i, value := range map[int]string{1: trialPrivateFile(t, raw), 3: "other", 5: "other", 7: source} {
+		args := append([]string(nil), base...)
+		args[i] = value
+		run(true, append(args, "-enable")...)
+	}
+	run(true, append(base, "-execute")...)
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	run(true, append(base, "-enable")...)
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(source, target); err != nil {
+		t.Fatal(err)
+	}
+	run(true, append(base, "-enable")...)
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(false, append(base, "-enable")...); r["sender_enabled"] != true || r["created"] != true {
+		t.Fatal("grant missing")
+	}
+	first, err := os.Stat(target)
+	if err != nil || first.Mode().Perm() != 0600 {
+		t.Fatal("sender must be private")
+	}
+	if _, err := trialSender(target, receiver); err != nil {
+		t.Fatal(err)
+	}
+	if run(false, base...)["sender_enabled"] != true || run(false, append(base, "-enable")...)["created"] != false {
+		t.Fatal("existing grant was not recognized")
+	}
+	if current, err := os.Stat(target); err != nil || !os.SameFile(first, current) {
+		t.Fatal("replaced existing grant")
+	}
+	if err := os.WriteFile(target, []byte("unrelated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(true, append(base, "-enable")...)
+	if b, err := os.ReadFile(target); err != nil || string(b) != "unrelated" {
+		t.Fatal("overwrote unrelated file")
+	}
+	if b, err := os.ReadFile(source); err != nil || string(b) != receipts {
+		t.Fatal("mutated receipt config")
+	}
+}
+
 type trialObserver struct {
 	orders []trading.Order
 	sent   []trading.CancelOrderRequest

@@ -33,6 +33,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "test-order-access":
+		if err := runHuaxinTrialAccess(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "test-order-trial":
 		if err := runHuaxinTrial(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -728,6 +733,7 @@ func usage() {
   account-handoff-check Compare existing securities receipts read-only (-config FILE -profile NAME -legacy-config FILE [-verify-history])
   test-receipts-prepare Review TEST intake or bind existing receipts (-config FILE -profile NAME -legacy-config FILE [-bind-digest SHA256])
   test-receipts-review  Read TEST ledger obligations and optionally compare a manual order with archived query results (never sends)
+  test-order-access     Verify or provision a private Huaxin TEST trial sender offline (never sends)
   test-order-trial      Check a local Huaxin TEST buy/cancel trial (no publication by default)
   test-receipts-query   Inspect a Huaxin TEST query or pair (-config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh|activity [-after-orders-heartbeat ID] [-execute])
   account-lifecycle-record  Record evidence-backed operating dates (dry-run default; no permission or NAV change)
