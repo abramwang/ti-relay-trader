@@ -234,6 +234,8 @@ go run ./cmd/relay-worker -config /home/ti-relay-trader/config/relay.prod.yaml
 
 容器内由 `scripts/relay-runtime-service.sh` 统一守护 API 和 worker；两个进程仍可独立操作。9092 日志写入 `/var/log/relay/relay-api.log`，worker 日志写入 `/var/log/relay/relay-worker.log`，PID 和当前/上一版本二进制位于未跟踪 `.runtime/`。
 
+发布与定时任务互斥时，各层 `flock` 均用 `-n -o`（`--close`），由父进程持锁至命令结束。不要用 `-F` 将锁传给常驻服务；`setsid` 不会释放继承的文件描述符。发布后检查新 PID 的 `/proc/<pid>/fd`，并在任务空闲时用同组锁执行 `true` 验证可用。若发现占用，先核实具体持有者与任务时点，不要删除锁文件。参见[12 月 17 日处理记录](RUNTIME_PROCESSES.md#12月17日外部拒单归档明细发布)。
+
 常用命令：
 
 ```bash
@@ -397,7 +399,7 @@ DLQ 读取始终可用。审核动作使用以下接口，并写入不可变 `st
 
 分类在原恢复判定之后计算，不写检查点、不豁免死信、不改变监控状态或交易准入。监控期的历史未决仍可引起整体降级，盘外 `off_hours` 也不表示未决问题消失。
 
-**未匹配的华鑫拒单（待发布）**：仅 `GET /v1/operations/status` 可补充 `streams[].archived_rejection`。展开事件流异常可见交易日、[委托核对码](TRADING_DAY_WORKFLOW.md#盘后采集覆盖核对)、回报累计成交 0 及委托量或限价缺有效正值的提示。描述的是该次回报与收件时的匹配结果，不是柜台拒绝原因，也不证明以后没有成交或已完成核销。
+**[未匹配的华鑫拒单](RUNTIME_PROCESSES.md#12月17日外部拒单归档明细发布)**：仅 `GET /v1/operations/status` 可补充 `streams[].archived_rejection`。展开事件流异常可见交易日、[委托核对码](TRADING_DAY_WORKFLOW.md#盘后采集覆盖核对)、回报累计成交 0 及委托量或限价缺有效正值的提示。描述的是该次回报与收件时的匹配结果，不是柜台拒绝原因，也不证明以后没有成交或已完成核销。
 
 仅对当日或历史单条 `order not found` 告警，按物理流名和原 entry ID 一次批量查账本归档。须匹配环境、账户、网关、日期、外部编号和完整原错误，且原文明确为终态拒单、累计成交为零。读取失败、超时、缺证或冲突时只保留原告警；不读暂停账户的登录状态。不会在 `/v1/status`、交易或收件路径增加查档。隔离复验：`RELAY_TEST_BASELINE_PATTERN='Test(CurrentAccountBaselineUnmatchedExternalRejection|CheckpointRejection)' bash scripts/test-position-baseline-postgres.sh`。
 
