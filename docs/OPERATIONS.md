@@ -230,6 +230,10 @@ go run ./cmd/relay-worker -config /home/ti-relay-trader/config/relay.prod.yaml
 
 生产已将 API/docs 和 worker 拆开部署；跨进程账本事件通过 PostgreSQL `LISTEN/NOTIFY` 回到 9092 SSE hub，HTTP 重启不影响 Redis checkpoint 推进。
 
+### 批量发布
+
+待部署版本按批次申请一次授权，不按提交逐个申请。先列出本批已验证且兼容的版本、影响范围和回退点，在隔离工作区合并演练；将生产计划直接导入的脚本和 SDK 也计入发布。授权后按依赖顺序安装，统一复核版本、巡检、计划及权限，记录实际生效范围。验证失败停止后续安装，说明已生效项和剩余项。历史备份、未验收功能及超出授权的迁移、切环境、交易和数据修订不并入批次。
+
 ### 9092 常驻服务脚本
 
 容器内由 `scripts/relay-runtime-service.sh` 统一守护 API 和 worker；两个进程仍可独立操作。9092 日志写入 `/var/log/relay/relay-api.log`，worker 日志写入 `/var/log/relay/relay-worker.log`，PID 和当前/上一版本二进制位于未跟踪 `.runtime/`。
@@ -239,6 +243,7 @@ go run ./cmd/relay-worker -config /home/ti-relay-trader/config/relay.prod.yaml
 常用命令：
 
 ```bash
+scripts/relay-runtime-service.sh probe
 scripts/relay-runtime-service.sh status
 scripts/relay-docs-service.sh restart
 scripts/relay-worker-service.sh restart
@@ -267,7 +272,7 @@ scripts/relay-runtime-service.sh install-cron
 
 脚本启动前会做生产护栏检查：当 `RELAY_EXPECTED_ENV=production` 时，配置必须声明 `service.environment=production`；如果配置里存在 `trading_enabled: true`，脚本默认拒绝自动启动，除非显式设置 `RELAY_ALLOW_PRODUCTION_TRADING=true`。因此生产下单权限不会因为容器重启被静默放开。
 
-统一分钟计划调用 `start`。[12 月 17 日已安装版本](RUNTIME_PROCESSES.md#12月17日启动脚本防锁继承安装)仍可能在生产禁启时提前退出，可用 `scripts/relay-runtime-service.sh status` 只读复查。下版[只读巡检](RUNTIME_PROCESSES.md#容器自启动)安装后可用 `scripts/relay-runtime-service.sh probe`：核对 PID 和轻量健康端点，不为巡检设置交易放行变量。API `/healthz` 存活不表示 `/v1/status` 正常；后者还会查询 Meridian 交易日信息。
+统一分钟计划调用 `start`，生产禁启时改为[只读巡检](RUNTIME_PROCESSES.md#容器自启动)。手工用 `scripts/relay-runtime-service.sh probe` 核对 PID 和轻量健康端点，不设置交易放行变量。API `/healthz` 存活不表示 `/v1/status` 正常；后者还会查询 Meridian 交易日信息。详见[批次记录](RUNTIME_PROCESSES.md#12月17日巡检与费用分页合并发布)。
 
 ## 日志与响应
 
