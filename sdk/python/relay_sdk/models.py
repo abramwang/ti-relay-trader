@@ -680,6 +680,25 @@ class OrderCancelAttemptPage:
 
 
 @dataclass(frozen=True)
+class OrderFeePage:
+    items: tuple[OrderFeeRecord, ...]
+    count: int
+    next_cursor: str
+    query: Mapping[str, Any]
+    request_id: str
+    time: str
+    raw: Mapping[str, Any] = field(repr=False)
+
+    @property
+    def fees(self) -> tuple[OrderFeeRecord, ...]:
+        return self.items
+
+    @property
+    def is_complete(self) -> bool:
+        return not self.next_cursor
+
+
+@dataclass(frozen=True)
 class FillPage:
     items: tuple[Fill, ...] = ()
     count: int = 0

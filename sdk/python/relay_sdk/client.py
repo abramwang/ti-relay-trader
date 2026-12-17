@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 import uuid
+from datetime import date
 from typing import Any, Callable, Iterable, Mapping, TypeVar
 from urllib import error as urlerror
 from urllib import parse, request
@@ -41,6 +42,7 @@ from .models import (
     OrderCancelAttempt,
     OrderCancelAttemptPage,
     OrderPage,
+    OrderFeePage,
     OrderFeeRecord,
     Position,
     PositionPage,
@@ -1057,7 +1059,7 @@ class RelayClient:
         fee_complete: bool | None = None,
         limit: int | None = 100,
     ) -> list[OrderFeeRecord]:
-        """Return persisted OC order-level actual fee records."""
+        """Return only the first fee page. Use iter_order_fee_pages for full coverage."""
 
         account_id = self._resolve_account(account_id)
         data = self._request(
@@ -1073,6 +1075,55 @@ class RelayClient:
             },
         )
         return [OrderFeeRecord.from_dict(item) for item in data.get("fees", [])]
+
+    def list_order_fees_page(
+        self,
+        account_id: str | None = None,
+        *,
+        trade_date: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        gateway_order_id: str | None = None,
+        fee_complete: bool | None = None,
+        limit: int = 500,
+        cursor: str | None = None,
+    ) -> OrderFeePage:
+        """Read a single local ledger page and verify the requested fee scope."""
+        account_id = self._resolve_account(account_id)
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("limit must be positive")
+        query = dict(trade_date=trade_date, date_from=date_from, date_to=date_to,
+                     gateway_order_id=gateway_order_id, fee_complete=fee_complete,
+                     limit=limit, cursor=cursor)
+        envelope = self._request_envelope(
+            "GET", f"/v1/accounts/{parse.quote(account_id, safe='')}/fees", query=query,
+        )
+        return _order_fee_page(envelope, account_id, query)
+
+    def iter_order_fee_pages(
+        self,
+        account_id: str | None = None,
+        *,
+        trade_date: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        gateway_order_id: str | None = None,
+        fee_complete: bool | None = None,
+        page_size: int = 500,
+        cursor: str | None = None,
+        max_pages: int = 1000,
+    ) -> Iterable[OrderFeePage]:
+        """Follow the server cursor, including an empty final page at the cap."""
+        account = self._resolve_account(account_id)
+        return _iterate_page_objects(
+            lambda next_cursor: self.list_order_fees_page(
+                account, trade_date=trade_date, date_from=date_from, date_to=date_to,
+                gateway_order_id=gateway_order_id, fee_complete=fee_complete,
+                limit=page_size, cursor=next_cursor,
+            ),
+            cursor=cursor,
+            max_pages=max_pages,
+        )
 
     def list_transfers(
         self,
@@ -3279,6 +3330,62 @@ def _resolved_batch_child(
         code=code,
         message=message,
         order=order,
+    )
+
+
+def _order_fee_page(
+    envelope: Mapping[str, Any], account: str, query: Mapping[str, Any],
+) -> OrderFeePage:
+    request_id = envelope.get("request_id")
+
+    def invalid(reason: str, code: str = "PAGINATION_QUERY_DRIFT") -> RelayPaginationError:
+        return RelayPaginationError(reason, code=code, request_id=request_id, raw_response=envelope)
+
+    def day(value: Any) -> str:
+        if value is None or value == "":
+            return ""
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            compact = value.replace("-", "")
+            try:
+                return date.fromisoformat(f"{compact[:4]}-{compact[4:6]}-{compact[6:]}").isoformat()
+            except ValueError:
+                pass
+        raise invalid("invalid fee date")
+
+    data = envelope.get("data")
+    if not isinstance(data, Mapping) or not isinstance(request_id, str) or not request_id.strip():
+        raise invalid("missing fee audit envelope")
+    rows, count = data.get("fees"), data.get("count")
+    if (not isinstance(rows, list) or type(count) is not int or count != len(rows)
+            or count > min(query["limit"], 500)):
+        raise invalid("fee page count mismatch", "PAGINATION_COUNT_MISMATCH")
+    echoed = data.get("query")
+    if not isinstance(echoed, Mapping) or echoed.get("account_id") != account:
+        raise invalid("fee query account mismatch")
+    dates = {k: day(query[k]) for k in ("trade_date", "date_from", "date_to")}
+    if any(day(echoed.get(k)) != v for k, v in dates.items()):
+        raise invalid("fee query date mismatch")
+    if (echoed.get("cursor", "") != (query["cursor"] or "")
+            or echoed.get("gateway_order_id", "") != (query["gateway_order_id"] or "")
+            or echoed.get("fee_complete") is not query["fee_complete"]):
+        raise invalid("fee query filter or cursor mismatch")
+    next_cursor = data.get("next_cursor", "")
+    if not isinstance(next_cursor, str) or next_cursor.strip() != next_cursor or (next_cursor and not rows):
+        raise invalid("invalid next fee cursor")
+    for row in rows:
+        if not isinstance(row, Mapping) or row.get("account_id") != account:
+            raise invalid("fee row account mismatch")
+        actual = day(row.get("trade_date"))
+        if (not actual or (dates["trade_date"] and actual != dates["trade_date"])
+                or actual < dates["date_from"] or (dates["date_to"] and actual > dates["date_to"])):
+            raise invalid("fee row date mismatch")
+        if ((query["gateway_order_id"] and row.get("gateway_order_id") != query["gateway_order_id"])
+                or (query["fee_complete"] is not None and row.get("fee_complete") is not query["fee_complete"])):
+            raise invalid("fee row outside requested scope")
+    return OrderFeePage(
+        items=tuple(OrderFeeRecord.from_dict(item) for item in rows), count=count,
+        next_cursor=next_cursor, query=dict(echoed), request_id=request_id,
+        time=str(envelope.get("time") or ""), raw=dict(envelope),
     )
 
 
