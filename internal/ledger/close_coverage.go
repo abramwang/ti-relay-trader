@@ -26,8 +26,12 @@ type CloseCoverage struct {
 	OrderSamples      []CloseOrderGap  `json:"order_samples,omitempty"`
 }
 
-// CheckCode is a display-only locator shared with Chronos. Never use a
+// OrderCheckCode is a display-only locator shared with Chronos. Never use a
 // truncated digest to group fills, resolve an order or authorize a command.
+func OrderCheckCode(id string) string {
+	return baselineHash([]byte(id))[:12]
+}
+
 type CloseOrderGap struct {
 	CheckCode      string `json:"check_code"`
 	LastMatchedAt  string `json:"last_matched_at"`
@@ -270,7 +274,7 @@ func summarizeCoverage(day, runID string, cashAt time.Time, fills, fees *capture
 	})
 	for _, id := range affected[:min(len(affected), closeOrderSampleLimit)] {
 		order := orders[id]
-		order.gap.CheckCode = baselineHash([]byte(id))[:12]
+		order.gap.CheckCode = OrderCheckCode(id)
 		order.gap.LastMatchedAt = baselineTime(order.last)
 		out.OrderSamples = append(out.OrderSamples, order.gap)
 	}

@@ -61,6 +61,41 @@ WHERE stream_key = $1 AND stream_id = $2 AND stream_role = 'reply' AND COALESCE(
 	return body, err
 }
 
+// ReadCheckpointOrderEvents only looks up the exact archive keys of the
+// selected checkpoints. A missing row is not a zero-quantity rejection.
+func (repo *Repository) ReadCheckpointOrderEvents(ctx context.Context, refs []StreamRef) (map[StreamRef]string, error) {
+	q, err := repo.queryer()
+	if err != nil {
+		return nil, err
+	}
+	keys, ids := make([]string, len(refs)), make([]string, len(refs))
+	for i, ref := range refs {
+		keys[i], ids[i] = ref.Key, ref.ID
+	}
+	rows, err := q.QueryContext(ctx, `SELECT r.stream_key, r.stream_id, r.body_text
+FROM unnest($1::text[], $2::text[]) AS target(stream_key, stream_id)
+JOIN raw_stream_messages r USING (stream_key, stream_id)
+WHERE r.direction = 'out' AND r.stream_role = 'event'
+  AND r.message_type = 'event' AND r.event_type = 'order.event'
+  AND COALESCE(r.parse_error, '') = '' AND octet_length(r.body_text) BETWEEN 1 AND 65536
+  AND r.account_id = r.body->'routing'->>'account_id'
+  AND r.gateway_order_id = r.body->>'gateway_order_id'`, keys, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[StreamRef]string, len(refs))
+	for rows.Next() {
+		var ref StreamRef
+		var body string
+		if err := rows.Scan(&ref.Key, &ref.ID, &body); err != nil {
+			return nil, err
+		}
+		out[ref] = body
+	}
+	return out, rows.Err()
+}
+
 // Recovery changes health metadata only; the cursor and historical error remain intact.
 func (repo *Repository) RecoverStreamCheckpoint(ctx context.Context, stream, cursor, lastError string, evidence map[string]any) (bool, error) {
 	fields := map[string]any{"active_error": nil, "last_recovered_error": evidence}

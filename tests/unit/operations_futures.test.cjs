@@ -49,6 +49,29 @@ test("checkpoint filters compose, keep expanded evidence by observation and neve
   assert.match(body.innerHTML, /没有匹配/);
 });
 
+test("archived rejections show the missing field beside the original checkpoint, never a recovery", () => {
+  const ctx = context({});
+  const stream = {
+    active_error: {code: "CHECKPOINT_ERROR", stream_id: "123-9", message: "<original>"},
+    checkpoint_error_state: "historical_pending",
+    archived_rejection: {trade_date:"2026-12-15", check_code:"<code>", no_positive_order_qty:true},
+  };
+  const render = () => ctx.checkpointDetail(stream, new Set());
+  assert.match(render(), /历史|historical_pending/);
+  assert.match(render(), /外部标识拒单 · 当时未匹配委托/);
+  assert.match(render(), /2026-12-15 · 核对码 <code>&lt;code&gt;/);
+  assert.match(render(), /回报累计成交 0 · 委托量无有效正值/);
+  assert.match(render(), /CHECKPOINT_ERROR 123-9/);
+  assert.match(render(), /&lt;original&gt;/);
+  assert.doesNotMatch(render(), /限价无有效正值|recovered/);
+  stream.archived_rejection = {trade_date:"2026-12-15", check_code:"abcd", no_positive_limit_price:true};
+  assert.match(render(), /限价无有效正值/);
+  assert.doesNotMatch(render(), /委托量无有效正值/);
+  stream.active_error = null;
+  stream.last_error = "previous alert";
+  assert.doesNotMatch(render(), /外部标识拒单|回报累计成交/);
+});
+
 test("futures shares account table and filter; missing PEL is not zero", () => {
   const ctx = context({gateways: [{account_id: "00030484"}], futures_accounts: [{account_id: "300052141", alias: "CTP", route: {broker_id: "ctp_4900", gateway_id: "test"}, connection_state: "unavailable", connection_error: "epoch_missing_or_changed"}]});
   assert.equal(ctx.allGateways().length, 2);

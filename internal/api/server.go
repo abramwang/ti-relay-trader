@@ -4346,6 +4346,11 @@ func (s *Server) handleOperationsStatus(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "runtime observability query failed", nil)
 		return
 	}
+	if reader, ok := s.ops.(interface {
+		WithArchivedRejections(context.Context, redisstream.RuntimeSnapshot) redisstream.RuntimeSnapshot
+	}); ok {
+		snapshot = reader.WithArchivedRejections(r.Context(), snapshot)
+	}
 	aliasOverrides, _ := s.accountAliasOverrides(r.Context())
 	if len(aliasOverrides) > 0 && len(snapshot.Gateways) > 0 {
 		snapshot.Gateways = append([]redisstream.GatewayRuntimeStatus(nil), snapshot.Gateways...)

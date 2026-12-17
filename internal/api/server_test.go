@@ -371,6 +371,38 @@ func TestStatusJobRunErrorDoesNotEmitZeroTime(t *testing.T) {
 	}
 }
 
+type operationsWithRejection struct {
+	*fakeOperationsService
+	archiveReads int
+}
+
+func (s *operationsWithRejection) WithArchivedRejections(_ context.Context, snapshot redisstream.RuntimeSnapshot) redisstream.RuntimeSnapshot {
+	s.archiveReads++
+	snapshot.Streams = []redisstream.StreamRuntimeStatus{{
+		Role: "event", Status: "error", CheckpointErrorState: "historical_pending",
+		ArchivedRejection: &redisstream.ArchivedRejection{
+			TradeDate: "2026-12-15", CheckCode: "abcd1234abcd", NoPositiveLimitPrice: true,
+		},
+	}}
+	return snapshot
+}
+
+func TestArchivedRejectionOnlyEnrichesOperations(t *testing.T) {
+	ops := &operationsWithRejection{fakeOperationsService: &fakeOperationsService{}}
+	handler := NewWithDependencies(config.Default(), slog.New(slog.NewTextHandler(io.Discard, nil)), Dependencies{Operations: ops})
+	for _, path := range []string{"/v1/status", "/v1/operations/status", "/v1/status"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || strings.Contains(body, `"archived_rejection"`) != (path == "/v1/operations/status") {
+			t.Fatalf("unexpected %s response: %d %s", path, rec.Code, body)
+		}
+	}
+	if ops.archiveReads != 1 {
+		t.Fatalf("archive reads %d, want one for operations only", ops.archiveReads)
+	}
+}
+
 func TestOperationsStatusAndDeadLetterQueries(t *testing.T) {
 	operations := &fakeOperationsService{
 		snapshot: redisstream.RuntimeSnapshot{

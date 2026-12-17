@@ -346,8 +346,16 @@
     const label = checkpointState(stream) || (stream.last_recovered_error?.message === message ? "recovered" : "unknown");
     const key = JSON.stringify([stream.stream_key, error?.stream_id, error?.observed_at]);
     const time = error?.observed_at ? formatTime(error.observed_at, true) : "";
+    const rejection = error && stream.archived_rejection;
+    const gaps = [];
+    if (rejection?.no_positive_order_qty) gaps.push("委托量无有效正值");
+    if (rejection?.no_positive_limit_price) gaps.push("限价无有效正值");
+    const evidence = gaps.length ? `<div>外部标识拒单 · 当时未匹配委托</div>
+      <div>${escapeHTML(rejection.trade_date)} · 核对码 <code>${escapeHTML(rejection.check_code)}</code></div>
+      <div>回报累计成交 0 · ${gaps.join("、")}</div>` : "";
     return `<details data-checkpoint="${escapeHTML(key)}"${expanded.has(key) ? " open" : ""}>
       <summary>${statusBadge(label)} <time>${escapeHTML(time)}</time></summary>
+      ${evidence}
       <div>${escapeHTML(error?.code)} ${escapeHTML(error?.stream_id)}</div>
       <div>${escapeHTML(message || "--")}</div>
     </details>`;

@@ -397,6 +397,10 @@ DLQ 读取始终可用。审核动作使用以下接口，并写入不可变 `st
 
 分类在原恢复判定之后计算，不写检查点、不豁免死信、不改变监控状态或交易准入。监控期的历史未决仍可引起整体降级，盘外 `off_hours` 也不表示未决问题消失。
 
+**未匹配的华鑫拒单（待发布）**：仅 `GET /v1/operations/status` 可补充 `streams[].archived_rejection`。展开事件流异常可见交易日、[委托核对码](TRADING_DAY_WORKFLOW.md#盘后采集覆盖核对)、回报累计成交 0 及委托量或限价缺有效正值的提示。描述的是该次回报与收件时的匹配结果，不是柜台拒绝原因，也不证明以后没有成交或已完成核销。
+
+仅对当日或历史单条 `order not found` 告警，按物理流名和原 entry ID 一次批量查账本归档。须匹配环境、账户、网关、日期、外部编号和完整原错误，且原文明确为终态拒单、累计成交为零。读取失败、超时、缺证或冲突时只保留原告警；不读暂停账户的登录状态。不会在 `/v1/status`、交易或收件路径增加查档。隔离复验：`RELAY_TEST_BASELINE_PATTERN='Test(CurrentAccountBaselineUnmatchedExternalRejection|CheckpointRejection)' bash scripts/test-position-baseline-postgres.sh`。
+
 ## Cron 任务管理
 
 后台批处理可以优先采用 cron 管理，适合以下任务：

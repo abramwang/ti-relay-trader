@@ -140,7 +140,8 @@ type StreamRuntimeStatus struct {
 	ErrorCount         int64          `json:"error_count"`
 	CheckpointMeta     map[string]any `json:"checkpoint_metadata,omitempty"`
 
-	CheckpointErrorState string `json:"checkpoint_error_state,omitempty"`
+	CheckpointErrorState string             `json:"checkpoint_error_state,omitempty"`
+	ArchivedRejection    *ArchivedRejection `json:"archived_rejection,omitempty"`
 }
 
 type heartbeatPayload struct {
