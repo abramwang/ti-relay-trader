@@ -588,7 +588,34 @@
     renderReport(runs[0]);
   }
 
-  function reviewIssues(account) {
+  function reviewOrderSamples(coverage) {
+    const samples = coverage?.order_samples;
+    if (!Array.isArray(samples) || !samples.length) return "";
+    const total = coverage.timing_or_fee_orders;
+    const shown = total > samples.length ? `最近 ${samples.length} / ${total} 笔` : `${samples.length} 笔`;
+    const rows = samples.map((order) => {
+      // Each cutoff selects a suffix of the same order's executions.
+      const cutoffs = new Map();
+      for (const [label, count] of [
+        ["资金观测", order.fills_after_cash],
+        ["成交末页", coverage.fill_reply && order.fills_after_fill_reply],
+        ["费用观测", coverage.fees && order.fills_after_fees],
+      ]) {
+        if (count > 0) cutoffs.set(count, [...(cutoffs.get(count) || []), label]);
+      }
+      const gaps = Array.from(cutoffs, ([count, labels]) => `${count} 笔成交晚于${labels.join("、")}`);
+      if (coverage.fees && order.fee_gap === "no_complete_fee") gaps.push("无完整费用记录");
+      if (coverage.fees && order.fee_gap === "before_last_fill") gaps.push("费用早于最后成交");
+      const clock = formatTime(order.last_matched_at).split(" ").pop();
+      return `<div class="review-order">
+        <code>${escapeHTML(order.check_code)}</code><span>末笔 ${escapeHTML(clock)}</span>
+        <div>${escapeHTML(gaps.join(" · "))}</div>
+      </div>`;
+    }).join("");
+    return `<div class="review-orders"><strong>委托核对码 · ${escapeHTML(shown)}</strong>${rows}</div>`;
+  }
+
+  function reviewIssues(account, day, expanded) {
     const issues = Array.isArray(account.issues) ? account.issues : [];
     const messages = issues.map((item) => item.message || item.code).filter(Boolean);
     const coverage = account.close_coverage;
@@ -610,9 +637,11 @@
       const clock = value ? formatTime(value).split(" ").pop() : "未核实";
       return `<span>${label} ${escapeHTML(clock)}</span>`;
     }).join("") : "";
-    return `<td class="review-gaps"><details>
+    const key = JSON.stringify([day, account.account_id, coverage?.capture_run_id]);
+    return `<td class="review-gaps"><details data-review-key="${escapeHTML(key)}"${expanded.has(key) ? " open" : ""}>
       <summary>${escapeHTML(brief)} · ${messages.length} 项</summary>
       ${clocks ? `<div class="review-clocks">${clocks}</div>` : ""}
+      ${reviewOrderSamples(coverage)}
       <ul>${messages.map((message) => `<li>${escapeHTML(message)}</li>`).join("")}</ul>
     </details></td>`;
   }
@@ -639,6 +668,7 @@
       els.reviewBody.innerHTML = '<tr><td colspan="10">暂无账户复核记录</td></tr>';
       return;
     }
+    const expanded = new Set(Array.from(els.reviewBody.querySelectorAll("details[open]"), (el) => el.dataset.reviewKey));
     els.reviewBody.innerHTML = accounts.map((account, index) => {
       const openAsset = account.open && account.open.asset || {};
       const closeAsset = account.close && account.close.asset || {};
@@ -655,7 +685,7 @@
           <td data-label="成交">${escapeHTML(formatNumber(close.fills_count, 0))}</td>
           <td data-label="采集时未终态">${escapeHTML(formatNumber(close.non_terminal_orders, 0))}</td>
           <td data-label="待处理差异">${escapeHTML(formatNumber(openBreaks, 0))}</td>
-          ${reviewIssues(account)}
+          ${reviewIssues(account, report.trade_date, expanded)}
         </tr>`;
     }).join("");
     els.reviewBody.querySelectorAll("tr[data-review-index]").forEach((row) => {

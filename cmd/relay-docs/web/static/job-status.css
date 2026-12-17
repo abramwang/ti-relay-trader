@@ -541,6 +541,34 @@
   padding-left: 16px;
 }
 
+.review-orders {
+  margin: 8px 0;
+  border-block: 1px solid var(--border);
+  padding-top: 6px;
+}
+
+.review-order {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: 8px;
+  padding: 5px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.review-order + .review-order {
+  border-top: 1px solid var(--border);
+}
+
+.review-order span {
+  color: var(--muted-2);
+}
+
+.review-order div {
+  flex-basis: 100%;
+  color: var(--warning, #fac66c);
+}
+
 .jobs-panel {
   min-height: 0;
   padding: 0;

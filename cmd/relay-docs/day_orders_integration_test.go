@@ -150,7 +150,7 @@ func TestDayOrdersPostgres(t *testing.T) {
 	}
 	if c := review(); c == nil || c.CaptureRunID != run || c.FillCount != 1 || c.FilledOrderCount != 1 ||
 		c.Cash.LaterFills != 0 || c.FillReply == nil || c.FillReply.LedgerOnly != 0 || c.FillReply.ReplyOnly != 0 ||
-		c.Fees == nil || c.Fees.OrdersWithoutCompleteFee != 0 {
+		c.Fees == nil || c.Fees.OrdersWithoutCompleteFee != 0 || c.TimingOrFeeOrders != 0 || len(c.OrderSamples) != 0 {
 		t.Fatalf("initial coverage: %+v", c)
 	}
 	rows := get("")
@@ -216,7 +216,10 @@ func TestDayOrdersPostgres(t *testing.T) {
 		FeeComplete: true, FeeAsOf: start.Add(time.Minute)}))
 	if c := review(); c == nil || c.Cash.LaterFills != 14 || c.Cash.LaterOrders != 1 ||
 		c.FillReply == nil || c.FillReply.LaterFills != 14 || c.FillReply.LedgerOnly != 15 || c.FillReply.ReplyOnly != 0 ||
-		c.Fees == nil || c.Fees.LaterFills != 14 || c.Fees.OrdersWithoutCompleteFee != 1 {
+		c.Fees == nil || c.Fees.LaterFills != 14 || c.Fees.OrdersWithoutCompleteFee != 1 ||
+		c.TimingOrFeeOrders != 1 || len(c.OrderSamples) != 1 || c.OrderSamples[0].CheckCode != "ffa63583dfa6" ||
+		c.OrderSamples[0].AfterCash != 14 || c.OrderSamples[0].AfterFees != 14 || c.OrderSamples[0].AfterFillReply != 14 ||
+		c.OrderSamples[0].FeeGap != "no_complete_fee" {
 		t.Fatalf("late fills: %+v", c)
 	}
 	// In the absence of a match timestamp the projection time alone
@@ -248,7 +251,8 @@ func TestDayOrdersPostgres(t *testing.T) {
 	must(err)
 	_, err = db.ExecContext(ctx, `UPDATE raw_stream_messages SET parse_error='bad fee page' WHERE direction='out' AND action='fee.list.query'`)
 	must(err)
-	if c := review(); c == nil || c.Fees != nil || c.FillReply == nil || c.Cash.LaterFills != 14 {
+	if c := review(); c == nil || c.Fees != nil || c.FillReply == nil || c.Cash.LaterFills != 14 ||
+		len(c.OrderSamples) != 1 || c.OrderSamples[0].FeeGap != "" || c.OrderSamples[0].AfterFees != 0 {
 		t.Fatalf("fee page error: %+v", c)
 	}
 	_, err = db.ExecContext(ctx, `UPDATE asset_snapshots SET raw_payload=jsonb_set(raw_payload,'{broker_asset,updated_at}',to_jsonb($1::text)) WHERE snapshot_type='broker_close'`, start.Add(-3*time.Second).Format(time.RFC3339Nano))

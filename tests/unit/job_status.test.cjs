@@ -33,6 +33,39 @@ test("capture gaps keep all review reasons and distinguish unknown observation t
   assert.doesNotMatch(nodes.reviewAccountsBody.innerHTML,/details|资金观测后/);
 });
 
+test("close order samples separate cutoff counts from fee gaps and retain only the same capture expansion", () => {
+  const account = { account_id:"demo", status:"blocked", issues:[
+    {source:"reconciliation", severity:"critical", message:"优先阻断"},
+    {source:"close_coverage", message:"费用待核验"},
+  ], close_coverage:{capture_run_id:"run-1", fill_reply:{}, fees:{}, timing_or_fee_orders:12, order_samples:[
+    {check_code:"ffa63583dfa6", last_matched_at:"2026-12-16T07:04:08Z", fills_after_cash:14, fills_after_fill_reply:14, fills_after_fees:14, fee_gap:"no_complete_fee"},
+    {check_code:"<unsafe>", fee_gap:"before_last_fill"},
+  ]}};
+  const report = {trade_date:"2026-12-16", accounts:[account]};
+  const body = nodes.reviewAccountsBody;
+  const original = body.querySelectorAll;
+  body.querySelectorAll = (selector) => selector === "details[open]" ?
+    [{dataset:{reviewKey:JSON.stringify([report.trade_date,"demo","run-1"])}}] : [];
+  try {
+    jobs.renderReview(report);
+    assert.match(body.innerHTML, /<details [^>]* open>/);
+    assert.match(body.innerHTML, /优先阻断 · 2 项/);
+    assert.match(body.innerHTML, /最近 2 \/ 12 笔/);
+    assert.match(body.innerHTML, /ffa63583dfa6.*末笔 15:04:08/);
+    assert.match(body.innerHTML, /14 笔成交晚于资金观测、成交末页、费用观测 · 无完整费用记录/);
+    assert.match(body.innerHTML, /费用早于最后成交/);
+    assert.doesNotMatch(body.innerHTML, /<unsafe>/);
+    account.close_coverage.capture_run_id = "run-2";
+    account.close_coverage.fees = null;
+    account.close_coverage.order_samples[0].fills_after_fill_reply = 2;
+    jobs.renderReview(report);
+    assert.match(body.innerHTML, /14 笔成交晚于资金观测 · 2 笔成交晚于成交末页/);
+    assert.doesNotMatch(body.innerHTML, /<details [^>]* open>|晚于费用观测|无完整费用记录|费用早于最后成交/);
+  } finally {
+    body.querySelectorAll = original;
+  }
+});
+
 test("both views show the published NAV despite a failed review", () => {
   const run = { ...daily, report: {
     performance_summary: { ready: 0, blocked: 2, published: 1 },

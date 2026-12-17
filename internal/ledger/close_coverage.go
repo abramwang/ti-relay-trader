@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"sort"
 	"strings"
 	"time"
 
@@ -13,15 +14,30 @@ import (
 // CloseCoverage compares a day's recorded executions with one published
 // capture. No gaps observed is not proof of settlement or execution readiness.
 type CloseCoverage struct {
-	CaptureRunID     string           `json:"capture_run_id"`
-	LastMatchedAt    string           `json:"last_matched_at,omitempty"`
-	FillCount        int              `json:"fill_count"`
-	FilledOrderCount int              `json:"filled_order_count"`
-	UnverifiedRows   int              `json:"unverified_rows"`
-	Cash             CloseCutoff      `json:"cash"`
-	FillReply        *FillReplyReview `json:"fill_reply"`
-	Fees             *FeeReview       `json:"fees"`
+	CaptureRunID      string           `json:"capture_run_id"`
+	LastMatchedAt     string           `json:"last_matched_at,omitempty"`
+	FillCount         int              `json:"fill_count"`
+	FilledOrderCount  int              `json:"filled_order_count"`
+	UnverifiedRows    int              `json:"unverified_rows"`
+	Cash              CloseCutoff      `json:"cash"`
+	FillReply         *FillReplyReview `json:"fill_reply"`
+	Fees              *FeeReview       `json:"fees"`
+	TimingOrFeeOrders int              `json:"timing_or_fee_orders"`
+	OrderSamples      []CloseOrderGap  `json:"order_samples,omitempty"`
 }
+
+// CheckCode is a display-only locator shared with Chronos. Never use a
+// truncated digest to group fills, resolve an order or authorize a command.
+type CloseOrderGap struct {
+	CheckCode      string `json:"check_code"`
+	LastMatchedAt  string `json:"last_matched_at"`
+	AfterCash      int    `json:"fills_after_cash,omitempty"`
+	AfterFillReply int    `json:"fills_after_fill_reply,omitempty"`
+	AfterFees      int    `json:"fills_after_fees,omitempty"`
+	FeeGap         string `json:"fee_gap,omitempty"`
+}
+
+const closeOrderSampleLimit = 10
 
 type FillReplyReview struct {
 	CloseCutoff
@@ -172,7 +188,11 @@ func summarizeCoverage(day, runID string, cashAt time.Time, fills, fees *capture
 	if fees != nil {
 		out.Fees = &FeeReview{CloseCutoff: CloseCutoff{ObservedAt: baselineTime(fees.at)}}
 	}
-	orders := map[string]time.Time{}
+	type orderObservation struct {
+		last time.Time
+		gap  CloseOrderGap
+	}
+	orders := map[string]orderObservation{}
 	var latest time.Time
 	for _, f := range rows {
 		// Summary rows have synthetic timestamps; created_at is a receipt
@@ -197,36 +217,62 @@ func summarizeCoverage(day, runID string, cashAt time.Time, fills, fees *capture
 		if f.at.After(latest) {
 			latest = f.at
 		}
-		if f.at.After(orders[f.order]) {
-			orders[f.order] = f.at
+		order := orders[f.order]
+		if f.at.After(order.last) {
+			order.last = f.at
 		}
 		if f.at.After(cashAt) {
 			out.Cash.LaterFills++
+			order.gap.AfterCash++
 		}
 		if fills != nil && f.at.After(fills.at) {
 			out.FillReply.LaterFills++
+			order.gap.AfterFillReply++
 		}
 		if fees != nil && f.at.After(fees.at) {
 			out.Fees.LaterFills++
+			order.gap.AfterFees++
 		}
+		orders[f.order] = order
 	}
 	out.FilledOrderCount = len(orders)
 	out.LastMatchedAt = baselineTime(latest)
-	for order, at := range orders {
-		if at.After(cashAt) {
+	var affected []string
+	for id, order := range orders {
+		if order.gap.AfterCash > 0 {
 			out.Cash.LaterOrders++
 		}
-		if fills != nil && at.After(fills.at) {
+		if order.gap.AfterFillReply > 0 {
 			out.FillReply.LaterOrders++
 		}
-		if fees != nil {
-			if at.After(fees.at) {
-				out.Fees.LaterOrders++
-			}
-			if at.After(fees.fees[order]) {
-				out.Fees.OrdersWithoutCompleteFee++
-			}
+		if order.gap.AfterFees > 0 {
+			out.Fees.LaterOrders++
 		}
+		if fees != nil && order.last.After(fees.fees[id]) {
+			out.Fees.OrdersWithoutCompleteFee++
+			order.gap.FeeGap = "no_complete_fee"
+			if !fees.fees[id].IsZero() {
+				order.gap.FeeGap = "before_last_fill"
+			}
+			orders[id] = order
+		}
+		if order.gap != (CloseOrderGap{}) {
+			affected = append(affected, id)
+		}
+	}
+	out.TimingOrFeeOrders = len(affected)
+	sort.Slice(affected, func(i, j int) bool {
+		a, b := orders[affected[i]].last, orders[affected[j]].last
+		if a.Equal(b) {
+			return affected[i] < affected[j]
+		}
+		return a.After(b)
+	})
+	for _, id := range affected[:min(len(affected), closeOrderSampleLimit)] {
+		order := orders[id]
+		order.gap.CheckCode = baselineHash([]byte(id))[:12]
+		order.gap.LastMatchedAt = baselineTime(order.last)
+		out.OrderSamples = append(out.OrderSamples, order.gap)
 	}
 	return out
 }
