@@ -132,23 +132,36 @@ load_credential_env() {
   set +a
 }
 
-validate_config() {
+start_policy() {
   [[ -f "$CONFIG" ]] || {
     echo "$SERVICE_NAME missing config: $CONFIG" >&2
     return 1
   }
 
+  if [[ ! "$EXPECTED_ENV" =~ ^(production|test)$ ]] ||
+      ! grep -Eq '^[[:space:]]*environment:[[:space:]]*"?'"$EXPECTED_ENV"'"?[[:space:]]*(#.*)?$' "$CONFIG"; then
+    echo "$SERVICE_NAME refuses to start: expected service.environment=$EXPECTED_ENV" >&2
+    return 1
+  fi
   if [[ "$EXPECTED_ENV" == "production" ]]; then
-    if ! grep -Eq '^[[:space:]]*environment:[[:space:]]*"?production"?[[:space:]]*(#.*)?$' "$CONFIG"; then
-      echo "$SERVICE_NAME refuses to start: production config must declare service.environment=production" >&2
+    if grep -Eq '^[[:space:]]*(-[[:space:]]+)?trading_enabled:[[:space:]]*true[[:space:]]*(#.*)?$' "$CONFIG"; then
+      if [[ "${RELAY_ALLOW_PRODUCTION_TRADING:-false}" != "true" ]]; then
+        echo probe
+        return 0
+      fi
+    elif [[ $? != 1 ]]; then
       return 1
     fi
-    if grep -Eq '^[[:space:]]*trading_enabled:[[:space:]]*true[[:space:]]*(#.*)?$' "$CONFIG"; then
-      if [[ "${RELAY_ALLOW_PRODUCTION_TRADING:-false}" != "true" ]]; then
-        echo "$SERVICE_NAME refuses to autostart production trading config; set RELAY_ALLOW_PRODUCTION_TRADING=true only after manual risk check" >&2
-        return 1
-      fi
-    fi
+  fi
+  echo start
+}
+
+validate_config() {
+  local policy
+  policy="$(start_policy)" || return 1
+  if [[ "$policy" != start ]]; then
+    echo "$SERVICE_NAME refuses to autostart production trading config; set RELAY_ALLOW_PRODUCTION_TRADING=true only after manual risk check" >&2
+    return 1
   fi
 }
 
@@ -185,7 +198,7 @@ write_pid_from_existing() {
 
 start_service() {
   ensure_dirs
-  validate_config
+  validate_config || return 1
 
   local pid env
   pid="$(pid_value || true)"
@@ -268,6 +281,21 @@ stop_service() {
   echo "$SERVICE_NAME force stopped"
 }
 
+probe_service() {
+  local pid args
+  pid="$(pid_value || true)"
+  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && args="$(ps -ww -p "$pid" -o args= 2>/dev/null)" &&
+      [[ "$args" == "$BIN -config $CONFIG -root $ROOT_DIR -addr $ADDR" ]] &&
+      curl -q -fsS --noproxy '*' --max-time 3 "$HEALTH_URL" | python3 -I -S -c 'import json, sys
+d = json.load(sys.stdin)
+sys.exit(not (d.get("service") == "relay-docs" and d.get("status") == "ok"))' 2>/dev/null; then
+    echo "$SERVICE_NAME probe-only live pid=$pid"
+    return 0
+  fi
+  echo "$SERVICE_NAME probe-only failed: process identity or /healthz" >&2
+  return 1
+}
+
 status_service() {
   local pid env
   pid="$(pid_value || true)"
@@ -343,6 +371,12 @@ if [[ "${1:-}" =~ ^(start|restart|rollback)$ && ! -r "$SERVICE_EXEC" ]]; then
 fi
 
 case "${1:-status}" in
+  start-policy)
+    start_policy
+    ;;
+  probe)
+    probe_service
+    ;;
   start)
     start_service
     ;;
@@ -370,7 +404,7 @@ case "${1:-status}" in
     show_logs
     ;;
   *)
-    echo "usage: $0 {start|stop|restart|status|rollback|logs|install-cron|uninstall-cron}" >&2
+    echo "usage: $0 {start|stop|restart|status|probe|start-policy|rollback|logs|install-cron|uninstall-cron}" >&2
     exit 2
     ;;
 esac

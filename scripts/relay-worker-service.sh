@@ -83,16 +83,19 @@ validate_config() {
     echo "$SERVICE_NAME missing config: $CONFIG" >&2
     return 1
   }
+  if [[ ! "$EXPECTED_ENV" =~ ^(production|test)$ ]] ||
+      ! grep -Eq '^[[:space:]]*environment:[[:space:]]*"?'"$EXPECTED_ENV"'"?[[:space:]]*(#.*)?$' "$CONFIG"; then
+    echo "$SERVICE_NAME refuses to start: expected service.environment=$EXPECTED_ENV" >&2
+    return 1
+  fi
   if [[ "$EXPECTED_ENV" == "production" ]]; then
-    grep -Eq '^[[:space:]]*environment:[[:space:]]*"?production"?[[:space:]]*(#.*)?$' "$CONFIG" || {
-      echo "$SERVICE_NAME refuses to start: production config must declare service.environment=production" >&2
-      return 1
-    }
-    if grep -Eq '^[[:space:]]*trading_enabled:[[:space:]]*true[[:space:]]*(#.*)?$' "$CONFIG"; then
+    if grep -Eq '^[[:space:]]*(-[[:space:]]+)?trading_enabled:[[:space:]]*true[[:space:]]*(#.*)?$' "$CONFIG"; then
       if [[ "${RELAY_ALLOW_PRODUCTION_TRADING:-false}" != "true" ]]; then
         echo "$SERVICE_NAME refuses to autostart production trading config" >&2
         return 1
       fi
+    elif [[ $? != 1 ]]; then
+      return 1
     fi
   fi
 }
@@ -118,7 +121,7 @@ build_binary() {
 
 start_service() {
   ensure_dirs
-  validate_config
+  validate_config || return 1
   local pid env
   pid="$(pid_value || true)"
   if health_ok; then
@@ -204,6 +207,21 @@ stop_service() {
   echo "$SERVICE_NAME force stopped"
 }
 
+probe_service() {
+  local pid
+  pid="$(pid_value || true)"
+  if is_expected_service_pid "$pid" &&
+      curl -q -fsS --noproxy '*' --max-time 3 "$HEALTH_URL" | python3 -I -S -c 'import json, sys
+d = json.load(sys.stdin)
+sys.exit(not (d.get("service") == "relay-worker" and d.get("environment") == sys.argv[1]
+              and d.get("status") == "ready" and d.get("ok") is True))' "$EXPECTED_ENV" 2>/dev/null; then
+    echo "$SERVICE_NAME probe-only ready pid=$pid"
+    return 0
+  fi
+  echo "$SERVICE_NAME probe-only failed: process identity or /readyz" >&2
+  return 1
+}
+
 status_service() {
   local pid env
   pid="$(pid_value || true)"
@@ -255,6 +273,9 @@ if [[ "${1:-}" =~ ^(start|restart|rollback)$ && ! -r "$SERVICE_EXEC" ]]; then
 fi
 
 case "${1:-status}" in
+  probe)
+    probe_service
+    ;;
   start)
     start_service
     ;;
@@ -276,7 +297,7 @@ case "${1:-status}" in
     show_logs
     ;;
   *)
-    echo "usage: $0 {start|stop|restart|status|rollback|logs}" >&2
+    echo "usage: $0 {start|stop|restart|status|probe|rollback|logs}" >&2
     exit 2
     ;;
 esac

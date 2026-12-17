@@ -24,6 +24,15 @@ uses_external_worker() {
 }
 
 start_runtime() {
+  # A guarded cron tick may inspect both processes, but never start, stop,
+  # rebuild or repair either one. Explicit starts still validate each service.
+  local policy
+  policy="$("$API_SERVICE" start-policy)" || return 1
+  case "$policy" in
+    probe) status_runtime probe; return ;;
+    start) ;;
+    *) return 1 ;;
+  esac
   if uses_external_worker; then
     "$WORKER_SERVICE" start
   else
@@ -47,10 +56,10 @@ restart_runtime() {
 }
 
 status_runtime() {
-  local failed=0
-  "$API_SERVICE" status || failed=1
+  local failed=0 action="${1:-status}"
+  "$API_SERVICE" "$action" || failed=1
   if uses_external_worker; then
-    "$WORKER_SERVICE" status || failed=1
+    "$WORKER_SERVICE" "$action" || failed=1
   else
     echo "relay-worker disabled: API uses embedded ledger sync"
   fi
@@ -100,6 +109,10 @@ case "${1:-status}" in
   status)
     status_runtime
     ;;
+  probe)
+    "$API_SERVICE" start-policy >/dev/null || exit 1
+    status_runtime probe
+    ;;
   rollback-api)
     "$API_SERVICE" rollback
     ;;
@@ -119,7 +132,7 @@ case "${1:-status}" in
     uninstall_cron
     ;;
   *)
-    echo "usage: $0 {start|stop|restart|status|rollback-api|rollback-worker|logs-api|logs-worker|install-cron|uninstall-cron}" >&2
+    echo "usage: $0 {start|stop|restart|status|probe|rollback-api|rollback-worker|logs-api|logs-worker|install-cron|uninstall-cron}" >&2
     exit 2
     ;;
 esac

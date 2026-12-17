@@ -267,7 +267,7 @@ scripts/relay-runtime-service.sh install-cron
 
 脚本启动前会做生产护栏检查：当 `RELAY_EXPECTED_ENV=production` 时，配置必须声明 `service.environment=production`；如果配置里存在 `trading_enabled: true`，脚本默认拒绝自动启动，除非显式设置 `RELAY_ALLOW_PRODUCTION_TRADING=true`。因此生产下单权限不会因为容器重启被静默放开。
 
-当前分钟计划调用 `start`，生产禁启时可能在健康探测前退出，见[12 月 17 日复核](RUNTIME_PROCESSES.md#12月17日启动脚本防锁继承安装)。使用 `scripts/relay-runtime-service.sh status` 只读检查两个进程，不为巡检设置交易放行变量。API `/healthz` 存活不表示 `/v1/status` 正常；后者还会查询 Meridian 交易日信息。详细拓扑、事件桥和回滚语义见 `docs/RUNTIME_PROCESSES.md`。
+统一分钟计划调用 `start`。[12 月 17 日已安装版本](RUNTIME_PROCESSES.md#12月17日启动脚本防锁继承安装)仍可能在生产禁启时提前退出，可用 `scripts/relay-runtime-service.sh status` 只读复查。下版[只读巡检](RUNTIME_PROCESSES.md#容器自启动)安装后可用 `scripts/relay-runtime-service.sh probe`：核对 PID 和轻量健康端点，不为巡检设置交易放行变量。API `/healthz` 存活不表示 `/v1/status` 正常；后者还会查询 Meridian 交易日信息。
 
 ## 日志与响应
 

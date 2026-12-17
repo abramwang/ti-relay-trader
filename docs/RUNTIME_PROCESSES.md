@@ -192,7 +192,13 @@ scripts/relay-runtime-service.sh rollback-worker
 scripts/relay-runtime-service.sh install-cron
 ```
 
-该命令删除旧 `RELAY_DOCS_AUTOSTART` 块并安装 `RELAY_RUNTIME_AUTOSTART`：容器启动时及每分钟分别检查两个进程。生产配置出现任何 `trading_enabled: true` 时，自动启动默认拒绝，除非显式设置受控放行变量。
+该命令删除旧 `RELAY_DOCS_AUTOSTART` 块并安装 `RELAY_RUNTIME_AUTOSTART`：容器启动时及每分钟调用统一 `start`。生产交易配置默认拒绝自动启动，不把交易放行变量加入 cron。
+
+**只读巡检候选，待安装。** 统一 `start` 先检查启动策略。生产交易配置未获启动授权时转为 `probe`，不编译、不启停、不修复 PID 文件。直接调用子服务 `start` 仍拒绝这种配置。缺配置或预期环境不符时返回失败。手工执行 `scripts/relay-runtime-service.sh probe` 只做检查，即使有启动授权也不启动。
+
+- 核对 PID 与启动命令，API 读 `/healthz`，独立 Worker 读 `/readyz` 并核对环境；每个 HTTP 请求限时 3 秒。一个异常不跳过另一个，任一失败整体返回非零。内嵌收件模式只探测 API。
+- `probe-only live` / `probe-only ready` 仅代表本次进程和端点检查通过，不证明交易可用、流无积压或计划任务已执行。失败先查对应服务，不自动重启。
+- 隔离回归：`go test -race ./cmd/relay-worker`。授权后先更新两个子脚本，再更新统一脚本，回退时顺序相反。无需重装 cron。核验显式 `probe` 和实际分钟日志、原 PID、交易配置及任务锁。
 
 ## U4a 证券仿真账本
 
