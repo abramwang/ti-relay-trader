@@ -14,6 +14,45 @@ const status = { trading_day: { date: "20261214" } };
 const daily = { job_name: "performance_daily", target_trade_date: "2026-12-14", status: "succeeded" };
 const canonical = { ...daily, job_name: "performance_canonical" };
 
+test("capture reports samples and verified fee pages, never placeholder settlement zeros", () => {
+  const counts = {orders_count: 0, fills_count: 0, non_terminal_orders: 0, reconciliation_breaks: 0};
+  const sample = {orders_scope: "sample", fills_scope: "sample", orders_count: 500, fills_count: 3,
+    fees_scope: "ledger_pages_complete", fees_count: 601, complete_fees_count: 600};
+  const accounts = [{snapshot: sample}, {snapshot: {...sample, orders_count: 0, fills_count: 0}}];
+  const run = {job_name: "post_close_capture", report: {accounts, broker_close_snapshot: {result: counts}}};
+  const summary = jobs.finalResult(run);
+  assert.match(summary, /订单样本 500.*成交样本 3.*费用完整 1,200\/1,202/);
+  assert.doesNotMatch(summary, /订单 0|成交 0|未终态 0|差异 0/);
+  run.report.selected_account_ids = ["a", "b"];
+  accounts[0].account_id = "a";
+  accounts[1].account_id = "a";
+  assert.match(jobs.finalResult(run), /账户范围未核实/);
+  assert.doesNotMatch(jobs.finalResult(run), /订单样本|费用完整/);
+  accounts[1].account_id = "b";
+  assert.equal(jobs.finalResult(run), summary);
+  accounts[1].snapshot = {orders_scope: "unavailable", orders_count: null, fills_count: 0, fees_count: 0};
+  assert.match(jobs.finalResult(run), /订单样本 --.*成交样本 --.*费用未核实/);
+  const close = {job_name:"post_close_settlement", report:{accounts, settlement_snapshot:{result:counts}}};
+  assert.match(jobs.finalResult(close), /订单 0.*成交 0.*未终态 0/);
+  counts.snapshot_only = true;
+  assert.doesNotMatch(jobs.finalResult(close), /订单 0|成交 0/);
+  delete counts.snapshot_only;
+  counts.account_error_count = 1;
+  assert.doesNotMatch(jobs.finalResult(close), /订单 0|成交 0/);
+});
+
+test("review distinguishes a confirmed zero, unavailable count and current ledger observation", () => {
+  const close = {positions_count: 602, orders_count: 0, fills_count: 0, non_terminal_orders: 2,
+    count_sources: {positions_count:"ledger_pages_complete", orders_count:"snapshot",
+      fills_count:"unavailable", non_terminal_orders:"sample"}};
+  jobs.renderReview({accounts:[{account_id:"demo", close}]});
+  const html = nodes.reviewAccountsBody.innerHTML;
+  assert.match(html, /日终持仓">账本 602</);
+  assert.match(html, /订单">0</);
+  assert.match(html, /成交">--</);
+  assert.match(html, /采集时未终态">样本 2</);
+});
+
 test("capture gaps keep all review reasons and distinguish unknown observation times", () => {
   jobs.renderReview({accounts: [{account_id:"demo", status:"attention", issues:[
     {source:"reconciliation", message:"<broker>"},

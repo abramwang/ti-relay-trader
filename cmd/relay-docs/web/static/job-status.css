@@ -239,6 +239,13 @@
   white-space: normal;
 }
 
+.job-card .wide dd,
+.jobs-table-wrap .job-result-cell {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
 .job-report {
   min-height: 260px;
   max-height: 520px;

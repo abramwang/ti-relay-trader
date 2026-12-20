@@ -346,9 +346,26 @@
     return wrapper && wrapper.result ? wrapper.result : null;
   }
 
-  function sumAccountSnapshot(run, field) {
-    const accounts = run && run.report && Array.isArray(run.report.accounts) ? run.report.accounts : [];
-    return accounts.reduce((total, account) => total + Number(account.snapshot && account.snapshot[field] || 0), 0);
+  function sumAccountSnapshot(accounts, field, scopeField, scope) {
+    let sum = 0;
+    for (const account of accounts) {
+      const snapshot = account?.snapshot || {};
+      const value = snapshot[field];
+      if (snapshot[scopeField] !== scope || !Number.isSafeInteger(value) || value < 0) return null;
+      if (field === "complete_fees_count" && value > snapshot.fees_count) return null;
+      sum += value;
+    }
+    return sum;
+  }
+
+  function reviewCount(snapshot, field) {
+    const value = snapshot[field];
+    if (!Number.isSafeInteger(value) || value < 0) return "--";
+    const source = snapshot.count_sources?.[field];
+    if (source === "snapshot") return formatNumber(value, 0);
+    if (source === "sample") return `样本 ${formatNumber(value, 0)}`;
+    if (source === "ledger_pages_complete") return `账本 ${formatNumber(value, 0)}`;
+    return "--";
   }
 
   function accountErrorCountFromList(accounts) {
@@ -469,31 +486,49 @@
       if (Number(performance.preview_only || 0)) parts.push(`仅试算 ${Number(performance.preview_only)}`);
       return parts.join(" · ");
     }
+    const accounts = Array.isArray(report.accounts) ? report.accounts : [];
+    const selected = report.selected_account_ids;
+    const ids = new Set(accounts.map(row => row?.account_id));
+    const missingScope = selected !== undefined && (!Array.isArray(selected)
+      || selected.length !== accounts.length || ids.size !== accounts.length
+      || new Set(selected).size !== selected.length || selected.some(id => !id || !ids.has(id)));
+    const accountErrors = accountErrorCount(run);
+    const captureOnly = snapshot && (snapshot.snapshot_only || snapshot.snapshot_type === "broker_close"
+      || run.job_name === "post_close_capture");
     if (snapshot) {
       if (Array.isArray(snapshot.accounts)) parts.push(`账户 ${snapshot.accounts.length}`);
       if (snapshot.asset_snapshots !== undefined) parts.push(`资产快照 ${snapshot.asset_snapshots}`);
       if (snapshot.position_snapshots !== undefined) parts.push(`持仓快照 ${snapshot.position_snapshots}`);
-      if (snapshot.orders_count !== undefined) parts.push(`订单 ${snapshot.orders_count}`);
-      if (snapshot.fills_count !== undefined) parts.push(`成交 ${snapshot.fills_count}`);
-      if (snapshot.non_terminal_orders !== undefined) parts.push(`未终态 ${snapshot.non_terminal_orders}`);
-      if (snapshot.reconciliation_breaks !== undefined) parts.push(`差异 ${snapshot.reconciliation_breaks}`);
-      const accountErrors = accountErrorCount(run);
-      if (accountErrors) parts.push(`账户异常 ${accountErrors}`);
-      return parts.join(" · ") || snapshot.status || "--";
+      if (!captureOnly && !missingScope && !accountErrors && snapshot.status !== "failed" && !snapshot.dry_run) {
+        if (snapshot.orders_count != null) parts.push(`订单 ${snapshot.orders_count}`);
+        if (snapshot.fills_count != null) parts.push(`成交 ${snapshot.fills_count}`);
+        if (snapshot.non_terminal_orders != null) parts.push(`未终态 ${snapshot.non_terminal_orders}`);
+        if (snapshot.reconciliation_breaks != null) parts.push(`差异 ${snapshot.reconciliation_breaks}`);
+      }
+    } else if (accounts.length) {
+      parts.push(`账户 ${accounts.length}`);
     }
-    const accounts = Array.isArray(report.accounts) ? report.accounts.length : 0;
-    if (accounts) parts.push(`账户 ${accounts}`);
-    const orders = sumAccountSnapshot(run, "orders_count");
-    const fills = sumAccountSnapshot(run, "fills_count");
-    const positions = sumAccountSnapshot(run, "positions_count");
-    const nonTerminal = sumAccountSnapshot(run, "non_terminal_orders");
-    if (orders) parts.push(`订单 ${orders}`);
-    if (fills) parts.push(`成交 ${fills}`);
-    if (positions) parts.push(`持仓 ${positions}`);
-    if (nonTerminal) parts.push(`未终态 ${nonTerminal}`);
-    const accountErrors = accountErrorCount(run);
+    if (missingScope) {
+      parts.push("账户范围未核实");
+    } else if ((!snapshot || captureOnly) && accounts.length) {
+      if (!snapshot) {
+        const positions = sumAccountSnapshot(accounts, "positions_count", "positions_scope", "ledger_pages_complete");
+        parts.push(`账本持仓 ${formatNumber(positions, 0)}`);
+      }
+      const orders = sumAccountSnapshot(accounts, "orders_count", "orders_scope", "sample");
+      const fills = sumAccountSnapshot(accounts, "fills_count", "fills_scope", "sample");
+      parts.push(`订单样本 ${formatNumber(orders, 0)}`, `成交样本 ${formatNumber(fills, 0)}`);
+      const active = sumAccountSnapshot(accounts, "non_terminal_orders", "orders_scope", "sample");
+      if (active && orders != null && active <= orders) parts.push(`样本未终态 ${formatNumber(active, 0)}`);
+      if (run.job_name === "post_close_capture") {
+        const total = sumAccountSnapshot(accounts, "fees_count", "fees_scope", "ledger_pages_complete");
+        const complete = sumAccountSnapshot(accounts, "complete_fees_count", "fees_scope", "ledger_pages_complete");
+        parts.push(complete != null && total != null && complete <= total
+          ? `费用完整 ${formatNumber(complete, 0)}/${formatNumber(total, 0)}` : "费用未核实");
+      }
+    }
     if (accountErrors) parts.push(`账户异常 ${accountErrors}`);
-    return parts.join(" · ") || "--";
+    return parts.join(" · ") || snapshot?.status || "--";
   }
 
   function renderOverview(status) {
@@ -680,10 +715,10 @@
           <td><span class="status-badge ${escapeHTML(reviewStatusClass(account.status))}">${escapeHTML(reviewStatusLabel(account.status))}</span></td>
           <td data-label="日初总资产">${escapeHTML(formatNumber(openAsset.net_asset, 2))}</td>
           <td data-label="日终总资产">${escapeHTML(formatNumber(closeAsset.net_asset, 2))}</td>
-          <td data-label="日终持仓">${escapeHTML(formatNumber(close.positions_count, 0))}</td>
-          <td data-label="订单">${escapeHTML(formatNumber(close.orders_count, 0))}</td>
-          <td data-label="成交">${escapeHTML(formatNumber(close.fills_count, 0))}</td>
-          <td data-label="采集时未终态">${escapeHTML(formatNumber(close.non_terminal_orders, 0))}</td>
+          <td data-label="日终持仓">${escapeHTML(reviewCount(close, "positions_count"))}</td>
+          <td data-label="订单">${escapeHTML(reviewCount(close, "orders_count"))}</td>
+          <td data-label="成交">${escapeHTML(reviewCount(close, "fills_count"))}</td>
+          <td data-label="采集时未终态">${escapeHTML(reviewCount(close, "non_terminal_orders"))}</td>
           <td data-label="待处理差异">${escapeHTML(formatNumber(openBreaks, 0))}</td>
           ${reviewIssues(account, report.trade_date, expanded)}
         </tr>`;

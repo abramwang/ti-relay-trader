@@ -68,19 +68,20 @@ type DailyReviewAccount struct {
 }
 
 type DailyReviewSnapshot struct {
-	Persisted                bool           `json:"persisted"`
-	Blocked                  bool           `json:"blocked,omitempty"`
-	RecoveryStatus           string         `json:"recovery_status,omitempty"`
-	RecoverySource           string         `json:"recovery_source,omitempty"`
-	Asset                    map[string]any `json:"asset,omitempty"`
-	AssetUpdatedAt           string         `json:"asset_updated_at,omitempty"`
-	PositionsLatestUpdatedAt string         `json:"positions_latest_updated_at,omitempty"`
-	PositionSnapshots        int            `json:"position_snapshots"`
-	PositionsCount           int            `json:"positions_count"`
-	OrdersCount              int            `json:"orders_count"`
-	FillsCount               int            `json:"fills_count"`
-	NonTerminalOrders        int            `json:"non_terminal_orders"`
-	Errors                   []string       `json:"errors,omitempty"`
+	Persisted                bool              `json:"persisted"`
+	Blocked                  bool              `json:"blocked,omitempty"`
+	RecoveryStatus           string            `json:"recovery_status,omitempty"`
+	RecoverySource           string            `json:"recovery_source,omitempty"`
+	Asset                    map[string]any    `json:"asset,omitempty"`
+	AssetUpdatedAt           string            `json:"asset_updated_at,omitempty"`
+	PositionsLatestUpdatedAt string            `json:"positions_latest_updated_at,omitempty"`
+	PositionSnapshots        int               `json:"position_snapshots"`
+	PositionsCount           int               `json:"positions_count"`
+	OrdersCount              int               `json:"orders_count"`
+	FillsCount               int               `json:"fills_count"`
+	NonTerminalOrders        int               `json:"non_terminal_orders"`
+	CountSources             map[string]string `json:"count_sources"`
+	Errors                   []string          `json:"errors,omitempty"`
 }
 
 type DailyReviewIssue struct {
@@ -350,6 +351,7 @@ func dailyReviewSnapshot(run *ledger.JobRun, wrapperKey string, accountID string
 		asset = reviewMap(observed["asset"])
 	}
 	snapshot := &DailyReviewSnapshot{
+		CountSources:             reviewCountSources(observed, settled, result),
 		Persisted:                boolFromReviewAny(settled["asset_snapshot_written"]),
 		Blocked:                  boolFromReviewAny(flow["snapshot_blocked"]),
 		Asset:                    asset,
@@ -374,6 +376,60 @@ func dailyReviewSnapshot(run *ledger.JobRun, wrapperKey string, accountID string
 		applyDailyReviewOpenRecovery(run, accountID, snapshot)
 	}
 	return snapshot
+}
+
+// Keep legacy numeric fields stable. Their zero values alone do not establish
+// that a count was collected, or that it came from the settlement snapshot.
+func reviewCountSources(observed, settled, result map[string]any) map[string]string {
+	sources := map[string]string{
+		"positions_count": "unavailable", "orders_count": "unavailable",
+		"fills_count": "unavailable", "non_terminal_orders": "unavailable",
+	}
+	if settled != nil {
+		if !boolFromReviewAny(settled["asset_snapshot_written"]) || boolFromReviewAny(result["dry_run"]) ||
+			len(reviewStrings(settled["errors"])) != 0 {
+			return sources
+		}
+		written, ok := reviewCount(settled["position_snapshots_written"])
+		if n, valid := reviewCount(settled["positions_count"]); ok && valid && written == n {
+			sources["positions_count"] = "snapshot"
+		}
+		if boolFromReviewAny(result["snapshot_only"]) || result["snapshot_type"] == "broker_close" {
+			return sources
+		}
+		for _, field := range []string{"orders_count", "fills_count"} {
+			if _, valid := reviewCount(settled[field]); valid {
+				sources[field] = "snapshot"
+			}
+		}
+	} else {
+		// A job's current ledger read cannot stand in for a missing close.
+		for field, scope := range map[string]string{
+			"positions_count": "ledger_pages_complete", "orders_count": "sample", "fills_count": "sample",
+		} {
+			if _, valid := reviewCount(observed[field]); valid && observed[strings.TrimSuffix(field, "_count")+"_scope"] == scope {
+				sources[field] = scope
+			}
+		}
+	}
+	counts := settled
+	if counts == nil {
+		counts = observed
+	}
+	orders, _ := reviewCount(counts["orders_count"])
+	if n, ok := reviewCount(counts["non_terminal_orders"]); ok && n <= orders {
+		sources["non_terminal_orders"] = sources["orders_count"]
+	}
+	return sources
+}
+
+func reviewCount(value any) (int, bool) {
+	n, ok := floatFromAny(value)
+	_, text := value.(string)
+	if !ok || text || n < 0 || n > 1<<53-1 || float64(int(n)) != n {
+		return 0, false
+	}
+	return int(n), true
 }
 
 func applyDailyReviewOpenRecovery(run *ledger.JobRun, accountID string, snapshot *DailyReviewSnapshot) {
