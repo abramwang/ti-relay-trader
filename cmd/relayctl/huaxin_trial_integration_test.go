@@ -164,6 +164,10 @@ func TestHuaxinTrialIsolated(t *testing.T) {
 		}
 	}
 	var preserved bool
+	t.Run("manual_terminal", func(t *testing.T) {
+		receiver.Redis.URL = sender.Redis.URL
+		hxIntegration(t, db, c, receiver, sender)
+	})
 	if err = db.QueryRowContext(ctx, `SELECT NOT trading_enabled AND tags->>'marker'='original' FROM accounts WHERE account_id='demo'`).Scan(&preserved); err != nil || !preserved {
 		t.Fatal("account mutated", err)
 	}

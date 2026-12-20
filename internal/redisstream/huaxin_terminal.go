@@ -1,0 +1,114 @@
+package redisstream
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/timeutil"
+)
+
+// HuaxinTerminalState is an observation, not an execution credential. The
+// actual publishing connection has to repeat these checks inside WATCH.
+type HuaxinTerminalState struct {
+	Session string    `json:"session"`
+	At      time.Time `json:"at"`
+	Broker  bool      `json:"broker"`
+	Submit  bool      `json:"submit"`
+	Cancel  bool      `json:"cancel"`
+}
+
+func InspectHuaxinTerminal(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (HuaxinTerminalState, error) {
+	var state HuaxinTerminalState
+	a, ok := testReceiptAccount(cfg, account)
+	opts, err := redis.ParseURL(cfg.Redis.URL)
+	if !ok || a.GatewayID != account || conn == nil || verify == nil || err != nil {
+		return state, ledger.ErrLedgerCaptureBinding
+	}
+	proof, err := readProfileProof(ctx, conn, cfg, profileBinding(cfg, opts.DB, ""))
+	if err != nil || verify(ctx, proof) != nil {
+		return state, errors.New("仿真收件器与 Redis 来源未核实")
+	}
+	s := NewStreams(a.StreamPrefix)
+	rows, err := conn.XRevRangeN(ctx, s.HB, "+", "-", 1).Result()
+	if err != nil || len(rows) != 1 {
+		return state, errors.New("未收到华鑫仿真心跳")
+	}
+	now := time.Now()
+	hb, at, err := profileHeartbeat(cfg, a, rows, now)
+	if err != nil || at.IsZero() || hb.ManagedAccountID != account {
+		return state, errors.New("华鑫仿真心跳格式或账户不匹配")
+	}
+	if now.Sub(at) > time.Duration(cfg.Operations.HeartbeatStaleSeconds)*time.Second {
+		return state, errors.New("华鑫仿真心跳已过期，最后时间 " + timeutil.InBusinessLocation(at).Format("01-02 15:04:05"))
+	}
+	if strings.TrimSpace(hb.CounterSessionID) == "" {
+		return state, errors.New("等待柜台登录会话")
+	}
+	state.Session, state.At = hb.CounterSessionID, at
+	state.Broker = hb.State == "UP" && boolIsTrue(hb.RedisReady) && boolIsTrue(hb.BrokerReady)
+	ready := state.Broker && boolIsTrue(hb.OrderSnapshotReady) && hb.CredentialStatus == "loaded" && hb.CredentialVersion > 0 && hb.CredentialKeyID != "" && hb.CredentialSource == "relay_redis_encrypted"
+	// Huaxin can stop order entry after a global rejection but still
+	// explicitly accept cancellations for the active session.
+	state.Submit = ready && hb.StateText == "running" && boolIsTrue(hb.AcceptingTradeCommands)
+	state.Cancel = ready && boolIsTrue(hb.AcceptingCancelCommands)
+	return state, nil
+}
+
+// A live OC alone does not establish that this terminal's TEST receipt worker
+// is attached to the same ledger. Check that separately before registration.
+func CheckHuaxinTerminalIntake(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg config.Config, account string) error {
+	a, ok := testReceiptAccount(cfg, account)
+	opts, err := redis.ParseURL(cfg.Redis.URL)
+	if !ok || err != nil || a.GatewayID != account {
+		return ledger.ErrLedgerCaptureBinding
+	}
+	binding := profileBinding(cfg, opts.DB, a.StreamPrefix)
+	q, err := ledger.BeginTestReceiptQuery(ctx, db, cfg.Database.ExpectedName, a.StreamPrefix, account, binding, false)
+	if err != nil {
+		return ledger.ErrLedgerCaptureBinding
+	}
+	defer q.Close()
+	for _, role := range []string{SuffixHB, SuffixReply, SuffixEvent} {
+		key := a.StreamPrefix + ":" + role
+		b, err := q.Boundary(ctx, key)
+		if err != nil || !b.WriterActive || b.Dedicated || b.ParseFailed {
+			return ledger.ErrLedgerCaptureBinding
+		}
+		if role == SuffixEvent && b.Checkpoint == nil && b.ArchiveID == "" {
+			if n, err := conn.XLen(ctx, key).Result(); err == nil && n == 0 {
+				continue
+			}
+			return ledger.ErrLedgerCaptureBinding
+		}
+		if b.AccountID != account || b.Role != role || b.Direction != "out" || b.Checkpoint == nil || b.ArchiveID == "" || b.ArchiveID != b.Checkpoint.LastStreamID ||
+			b.Checkpoint.Metadata["profile_binding_sha256"] != binding || b.Checkpoint.Metadata["profile_body_sha256"] != profileDigest(b.Body) {
+			return ledger.ErrLedgerCaptureBinding
+		}
+		if checkProfileAnchors(ctx, conn, []ledgerStreamCursor{{name: key, lastID: b.ArchiveID, anchor: profileDigest(b.Body)}}) != nil {
+			return ledger.ErrLedgerCaptureBinding
+		}
+	}
+	return nil
+}
+
+func CheckHuaxinTerminalStream(ctx context.Context, conn *redis.Conn, cfg config.Config, account string) error {
+	a, ok := testReceiptAccount(cfg, account)
+	if !ok {
+		return ledger.ErrLedgerCaptureBinding
+	}
+	key := NewStreams(a.StreamPrefix).CmdTrade
+	h := historyBoundary(ctx, conn, key, false)
+	ttl, err := conn.PTTL(ctx, key).Result()
+	groups, gerr := conn.XInfoGroups(ctx, key).Result()
+	if h.Problem != "" || err != nil || ttl != -1 || gerr != nil || len(groups) != 1 {
+		return ledger.ErrLedgerCaptureBinding
+	}
+	return nil
+}

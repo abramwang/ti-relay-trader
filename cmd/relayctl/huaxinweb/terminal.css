@@ -1,0 +1,89 @@
+:root {
+  color-scheme: dark;
+  --panel: #1e222d; --line: #383c46; --muted: #acb2bf; --ink: #f1f3f6;
+  --blue: #2962db; --warn: #ffbd62; --green: #46d5ae; --red: #ff737d;
+  font: 14px/1.55 system-ui, sans-serif;
+  color: var(--ink); background: #131722; font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box }
+body, h1, h2, fieldset, p { margin: 0 }
+button, input, select { font: inherit; color: inherit; min-width: 0; padding: 7px 10px; border: 1px solid #464d5b; border-radius: 4px }
+button { background: #2a303b; cursor: pointer }
+button:disabled { opacity: .5; cursor: not-allowed }
+button:enabled:hover { filter: brightness(1.25) }
+button:focus-visible, input:focus-visible, select:focus-visible, fieldset input:focus-visible+b { outline: 2px solid #83b0ff }
+input,select { width: 100%; background:#131722; color: var(--ink); margin-top: 5px; font-size: 15px }
+header, .heading, nav { display:flex; align-items:center; flex-wrap:wrap; gap: 14px }
+header { padding:12px 20px; background:#10131d; border-bottom:1px solid var(--line) }
+header strong { font-size:18px }
+header strong span { font-size:15px; font-weight:500; padding-left:6px }
+.badge { color:#91b5ff; background:#223559; padding:3px 9px; border-radius:4px; font-size:13px }
+#connection { margin-left:auto; color:var(--warn) }
+#connection.ready,.good { color:var(--green) }
+main { display:grid; grid-template-columns: 300px minmax(0,1fr); gap:6px; max-width:1850px; margin:auto }
+aside,section { background:var(--panel); min-width:0; min-height:calc(100vh - 58px) }
+aside { padding:16px }
+h1,h2 { font-size:16px; font-weight:600 }
+aside h2 { margin-top:18px; border-top:1px solid var(--line); padding:14px 0 10px }
+#ticket { display:grid; gap:12px; margin-top:10px }
+label, .heading span, time, #cash { font-size:13px; color:var(--muted) }
+fieldset,.tools { display:flex; gap:8px; padding:0; border:0; min-width:0 }
+.tools > *,fieldset label { flex:1 }
+legend,fieldset input { position:absolute; width:1px; height:1px; opacity:0 }
+fieldset b { display:block; padding:8px; text-align:center; background:#282d39; border-radius:4px; cursor:pointer }
+fieldset :checked+b { color:var(--red); background:#422630 }
+fieldset :checked[value=S]+b { color:var(--green); background:#153c38 }
+.buy,.sell,.primary { border:0; color:white; font-weight:600 }
+.buy { background:#ce3444 }
+.sell { background:#087c69 }
+.primary { background:var(--blue) }
+#pause { color:var(--warn); border-color:#ac7742 }
+#all { color:var(--red); border-color:#994552 }
+#issue { margin-top:9px; color:var(--warn); overflow-wrap:anywhere }
+#cash { margin:18px 0 8px }
+.heading { padding:14px 18px; border-bottom:1px solid var(--line) }
+.heading span:last-child { margin-left:auto; overflow-wrap:anywhere }
+#limits { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) 146px; gap:18px; padding:14px 18px 18px }
+#limits output { display:block; color:var(--ink); font-weight:600; font-size:20px; line-height:1.8 }
+#limits input { margin:0 }
+#limits div { display:grid; gap:7px; align-self:end }
+#limits .hit, .warn { color:var(--warn) }
+#notice { margin:0 18px 14px; padding:12px 14px; background:#203449; border-left:3px solid #6699ff; overflow-wrap:anywhere }
+#notice.warn { background:#382e22; border-color:var(--warn) }
+#notice.bad { background:#40262d; border-color:var(--red); color:#ffc4c8 }
+#dismiss { float:right; padding:0 6px; font-size:18px; line-height:1.2; background:none; border:0 }
+#results { max-height:130px; overflow:auto; font-size:13px }
+nav { gap:0; border-block:1px solid var(--line); padding:0 10px }
+nav button { background:none; border:0; color:var(--muted); border-radius:0; border-bottom:2px solid transparent; padding:10px }
+nav [aria-pressed=true] { color:#8eb8ff; border-color:#538eff }
+#refresh { margin-left:auto }
+#table { height:clamp(230px,38vh,620px); overflow:auto; border-bottom:1px solid var(--line) }
+table { width:100%; text-align:left; border-spacing:0; font-size:13px }
+th,td { padding:8px 12px; border-bottom:1px solid #323641; white-space:nowrap }
+th { position:sticky; top:0; background:#272b36; color:var(--muted); font-weight:500 }
+td.long { white-space:normal; min-width:185px; overflow-wrap:anywhere }
+td button { padding:2px 8px; color:var(--red) }
+tr:hover td { background:#282d38 }
+#recent { padding:5px 18px 14px; max-height:230px; overflow:auto }
+#recent div { display:grid; grid-template-columns:90px 48px 1fr; padding:4px 0; color:var(--muted); overflow-wrap:anywhere; font-size:13px }
+dialog { width:min(460px,94%); background:var(--panel); color:var(--ink); border:1px solid #565d69; border-radius:6px; padding:20px }
+dialog::backdrop { background:#0009 }
+#detail { margin:16px 0; max-height:50vh; overflow:auto; white-space:pre-line; overflow-wrap:anywhere }
+@media(max-width:1020px) {
+  main { grid-template-columns:265px minmax(0,1fr) }
+  #limits { grid-template-columns:1fr 1fr; gap:10px }
+  .tools button { padding-inline:4px }
+}
+@media(max-width:750px) {
+  main { display:block }
+  aside,section { min-height:auto }
+  #ticket { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #ticket fieldset,#ticket button { grid-column:1/-1 }
+  header { gap:7px; padding:10px 15px }
+  #connection { margin-left:0 }
+  nav button { padding:9px 6px; font-size:13px }
+  .heading { gap:6px }
+  #limits { padding-inline:12px }
+  #limits output { font-size:16px }
+  #recent div { grid-template-columns:66px 38px minmax(0,1fr) }
+}

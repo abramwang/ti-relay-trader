@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/orderflow"
+	"ti-relay-trader/internal/redisstream"
+	"ti-relay-trader/internal/trading"
+)
+
+// Reuse the isolated trial's databases, including the already published pair.
+func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender config.Config) {
+	ctx := t.Context()
+	s := redisstream.NewStreams(sender.Accounts[0].StreamPrefix)
+	if err := c.Set(ctx, redisstream.ProfileSourceKey, "test:fixture", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"heartbeat","message_id":"hb-1","produced_at":%q,
+	"routing":{"env":"test","broker_id":"huaxin","gateway_id":"demo","account_id":"demo"},
+	"payload":{"state":"UP","state_text":"running","counter_session_id":"now","redis_ready":true,
+	"broker_ready":true,"order_snapshot_ready":true,"accepting_trade_commands":true,"accepting_cancel_commands":true,
+	"managed_account_id":"demo","credential_status":"loaded","credential_version":1,"credential_key_id":"local",
+	"credential_source":"relay_redis_encrypted"}}`, time.Now().UTC().Format(time.RFC3339Nano))
+	if err := c.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": body}}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	h := &hxTerminal{db: db, receiver: receiver, account: "demo", day: hxToday(), cache: c,
+		verify: func(context.Context, string) error { return nil }}
+	if err := h.openLog(filepath.Join(t.TempDir(), "terminal.log")); err != nil {
+		t.Fatal(err)
+	}
+	defer h.log.Close()
+	conn := c.Conn()
+	defer conn.Close()
+	if state, err := h.gateway(ctx, conn); err != nil || !state.Cancel || !state.Submit {
+		t.Fatal(state, err)
+	}
+	if err := redisstream.CheckHuaxinTerminalIntake(ctx, db, conn, receiver, "demo"); err == nil {
+		t.Fatal("missing receipt ownership passed")
+	}
+	before, err := hxFlow(ctx, db, "demo", h.day)
+	if err != nil || before.Orders != 1 || before.Cancels != 1 {
+		t.Fatal(before, err)
+	}
+	first := trading.SubmitOrderRequest{AccountID: "demo", TradeDate: h.day, Symbol: "600000", Exchange: "SH", Price: 10, Qty: 100,
+		TradeSide: "S", BusinessType: "S", GatewayOrderID: "local-a", ClientOrderID: "local-a", IdempotencyKey: "local-a"}
+	submit := func(id string) hxResult {
+		req := first
+		req.GatewayOrderID, req.ClientOrderID, req.IdempotencyKey = id, id, id
+		return h.dispatch(ctx, sender, hxAction{Action: "submit", Session: "now", ID: id}, req, 0, hxTarget{ID: id})
+	}
+	h.limits.Daily = 3
+	if r := submit("local-a"); r.Status != "sent" || !strings.Contains(r.Message, "达到") {
+		t.Fatal(r)
+	}
+	if r := submit("blocked"); r.Status != "blocked" || !strings.Contains(r.Message, "单日申报超限") {
+		t.Fatal(r)
+	}
+	if n := c.XLen(ctx, s.CmdTrade).Val(); n != 3 {
+		t.Fatal("daily limit leaked command", n)
+	}
+	h.limits.Daily = 100
+	if r := submit("local-b"); r.Status != "sent" {
+		t.Fatal(r)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE orders SET status='working',gateway_status='working',leaves_qty=100,
+		adapter_context='{"counter_session_id":"now"}' WHERE account_id='demo' AND gateway_order_id IN ('local-a','local-b')`); err != nil {
+		t.Fatal(err)
+	}
+	view := h.snapshot(ctx)
+	if view.Problem != "" || len(view.Targets) != 2 || view.Key == "" || len(view.Orders) != 2 {
+		t.Fatalf("unexpected snapshot: %s, %d targets, %d orders", view.Problem, len(view.Targets), len(view.Orders))
+	}
+	if stale, err := h.targets(ctx, "stale", "", ""); err != nil || len(stale) != 0 {
+		t.Fatal(stale, err)
+	}
+	h.paused = true
+	if r := submit("paused"); r.Status != "blocked" || !strings.Contains(r.Message, "暂停") {
+		t.Fatal(r)
+	}
+	// Cancel while paused. First child brings the ratio to 2/3, second
+	// would raise it to 100%. Neither a duplicate nor the blocked child is sent.
+	h.limits.CancelBP = 7000
+	action := hxAction{Action: "cancel-all", Session: "now", ID: "all"}
+	result, err := h.applyBatch(ctx, action, view.Targets, func(ctx context.Context, i int, target hxTarget) hxResult {
+		return h.dispatch(ctx, sender, action, trading.SubmitOrderRequest{}, i, target)
+	})
+	if err != nil || len(result.Results) != 2 || result.Results[0].Status != "sent" || !strings.Contains(result.Results[1].Message, "撤单比例超限") {
+		t.Fatal(result, err)
+	}
+	remaining, err := h.targets(ctx, "now", "", "")
+	if err != nil || len(remaining) != 1 || remaining[0].ID != "local-b" || hxTargetKey(remaining) == view.Key {
+		t.Fatal(remaining, err)
+	}
+	if r := h.dispatch(ctx, sender, hxAction{Action: "cancel", Session: "now", ID: "again"}, trading.SubmitOrderRequest{}, 0, view.Targets[0]); r.Status != "skipped" {
+		t.Fatal(r)
+	}
+	if n := c.XLen(ctx, s.CmdTrade).Val(); n != 5 {
+		t.Fatal("blocked cancel leaked", n)
+	}
+	after, err := hxFlow(ctx, db, "demo", h.day)
+	if err != nil || after.Cancels != 2 || after.Orders != 3 {
+		t.Fatal(after, err)
+	}
+	// A single pre-existing batch publication consumes 20 slots, not one.
+	// Let the earlier publications roll out of the 1s window first.
+	time.Sleep(1050 * time.Millisecond)
+	h.paused = false
+	pub, err := redisstream.OpenTestTrialPublisher(sender, func(context.Context, *redis.Conn) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Close()
+	service, err := orderflow.New(orderflow.Options{Config: sender, Ledger: trialLedger{ledger.NewRepository(db)}, Publisher: pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := trading.BatchSubmitOrderRequest{AccountID: h.account, IdempotencyKey: "synthetic-burst"}
+	for i := 0; i < 20; i++ {
+		child := first
+		child.GatewayOrderID = fmt.Sprintf("burst-%d", i)
+		child.ClientOrderID, child.IdempotencyKey = child.GatewayOrderID, child.GatewayOrderID
+		batch.Orders = append(batch.Orders, child)
+	}
+	if _, err := service.BatchSubmitOrders(ctx, batch, orderflow.BatchSubmitOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if r := submit("too-fast"); r.Status != "blocked" || !strings.Contains(r.Message, "第 21 笔") {
+		t.Fatal(r)
+	}
+	if n := c.XLen(ctx, s.CmdTrade).Val(); n != 6 {
+		t.Fatal("rate limit leaked", n)
+	}
+	time.Sleep(1050 * time.Millisecond)
+	after, err = hxFlow(ctx, db, h.account, h.day)
+	if err != nil || after.Second != 0 || after.Orders != 23 || after.Cancels != 2 {
+		t.Fatal(after, err)
+	}
+	blocked := strings.NewReplacer(`"running"`, `"broker_global_state_rejection"`, `"accepting_trade_commands":true`, `"accepting_trade_commands":false`, `"hb-1"`, `"hb-2"`).Replace(body)
+	if err := c.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": blocked}}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := h.gateway(ctx, conn); err != nil || h.Submit || !h.Cancel {
+		t.Fatal(h, err)
+	}
+}
