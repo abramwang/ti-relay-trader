@@ -19,6 +19,7 @@ import (
 )
 
 type LedgerWriter interface {
+	TestSubmissionDays(ctx context.Context, account, stream, origin string) (map[string]string, error)
 	UpsertAccount(ctx context.Context, account trading.Account) error
 	UpsertOrder(ctx context.Context, order trading.Order) error
 	ListOrders(ctx context.Context, query trading.OrderQuery) ([]trading.Order, error)
@@ -238,6 +239,11 @@ func processLedgerEntry(ctx context.Context, writer LedgerWriter, stream, stream
 		return result
 	}
 
+	if err := envelope.loadSubmissionDays(ctx, writer); err != nil {
+		result.LedgerErrors++
+		result.SkipReasons = append(result.SkipReasons, err.Error())
+		return result
+	}
 	switch envelope.MessageType {
 	case "reply":
 		result.Replies++
@@ -527,13 +533,18 @@ func processBatchFailedOrders(ctx context.Context, writer LedgerWriter, envelope
 			result.SkipReasons = append(result.SkipReasons, fmt.Sprintf("batch failed order index %d missing account_id or gateway_order_id", failed.Index))
 			continue
 		}
-		event := rejectedOrderEvent(
+		event, err := rejectedOrderEvent(
 			envelope,
 			gatewayOrderID,
 			firstNonEmpty(failed.Code, envelope.Code),
 			firstNonEmpty(failed.Message, envelope.Message),
 			fmt.Sprintf("%s:batch:%d", envelope.MessageID, failed.Index),
 		)
+		if err != nil {
+			result.Skipped++
+			result.SkipReasons = append(result.SkipReasons, err.Error())
+			continue
+		}
 		if err := writer.UpdateOrderStatus(ctx, event); err != nil {
 			result.LedgerErrors++
 			result.SkipReasons = append(result.SkipReasons, err.Error())
@@ -564,7 +575,12 @@ func processRejectedOrderReply(ctx context.Context, writer LedgerWriter, envelop
 		return result
 	}
 	rejectCode, rejectMessage := orderErrorInfo(envelope)
-	event := rejectedOrderEvent(envelope, gatewayOrderID, rejectCode, rejectMessage, envelope.MessageID)
+	event, err := rejectedOrderEvent(envelope, gatewayOrderID, rejectCode, rejectMessage, envelope.MessageID)
+	if err != nil {
+		result.Skipped++
+		result.SkipReasons = append(result.SkipReasons, err.Error())
+		return result
+	}
 	if err := writer.UpdateOrderStatus(ctx, event); err != nil {
 		result.LedgerErrors++
 		result.SkipReasons = append(result.SkipReasons, err.Error())
@@ -580,7 +596,12 @@ func processRejectedOrderReply(ctx context.Context, writer LedgerWriter, envelop
 	return result
 }
 
-func rejectedOrderEvent(envelope EntryEnvelope, gatewayOrderID, rejectCode, rejectMessage, eventID string) trading.OrderEvent {
+func rejectedOrderEvent(envelope EntryEnvelope, gatewayOrderID, rejectCode, rejectMessage, eventID string) (trading.OrderEvent, error) {
+	day, extra, err := envelope.huaxinTradeDate(envelope.Routing.AccountID, gatewayOrderID, "", nil)
+	if err != nil {
+		return trading.OrderEvent{}, err
+	}
+	metadata := mergeContextMaps(orderDebugContext(envelope, rejectCode, rejectMessage), extra)
 	return trading.OrderEvent{
 		EventID:        eventID,
 		EventType:      trading.EventTypeOrder,
@@ -590,6 +611,7 @@ func rejectedOrderEvent(envelope EntryEnvelope, gatewayOrderID, rejectCode, reje
 		GatewayStatus:  trading.GatewayStatusRejected,
 		IsTerminal:     true,
 		Order: trading.Order{
+			TradeDate:       day,
 			AccountID:       envelope.Routing.AccountID,
 			GatewayOrderID:  gatewayOrderID,
 			Status:          trading.OrderStatusRejected,
@@ -602,11 +624,11 @@ func rejectedOrderEvent(envelope EntryEnvelope, gatewayOrderID, rejectCode, reje
 			IdempotencyKey:  envelope.IdempotencyKey,
 			LastUpdatedAt:   envelope.ProducedAt,
 			TerminalAt:      envelope.ProducedAt,
-			AdapterContext:  orderDebugContext(envelope, rejectCode, rejectMessage),
+			AdapterContext:  metadata,
 		},
 		ProducedAt:     envelope.ProducedAt,
-		AdapterContext: orderDebugContext(envelope, rejectCode, rejectMessage),
-	}
+		AdapterContext: metadata,
+	}, nil
 }
 
 func processEventEnvelope(ctx context.Context, writer LedgerWriter, envelope EntryEnvelope, result LedgerProcessResult) LedgerProcessResult {
@@ -994,7 +1016,10 @@ func orderEventFromEnvelope(envelope EntryEnvelope) (trading.OrderEvent, bool, e
 		return trading.OrderEvent{}, false, err
 	}
 
-	order := payload.toOrder(envelope)
+	order, err := payload.toOrder(envelope)
+	if err != nil {
+		return trading.OrderEvent{}, false, err
+	}
 	order.AdapterContext = withRawAccountID(order.AdapterContext, rawAccountID)
 	if order.LastUpdatedAt.IsZero() && !envelope.ProducedAt.IsZero() {
 		order.LastUpdatedAt = envelope.ProducedAt
@@ -1063,7 +1088,10 @@ func fillFromPayload(payload fillPayload, envelope EntryEnvelope, source string)
 	if matchedAt.IsZero() {
 		matchedAt = envelope.ProducedAt
 	}
-	tradeDate := strings.TrimSpace(payload.TradeDate)
+	tradeDate, dayContext, err := envelope.huaxinTradeDate(payload.AccountID, payload.GatewayOrderID, strings.TrimSpace(payload.TradeDate), payload.AdapterContext)
+	if err != nil {
+		return trading.Fill{}, err
+	}
 	if tradeDate == "" && !matchedAt.IsZero() {
 		tradeDate = matchedAt.In(timeutil.Location()).Format("2006-01-02")
 	}
@@ -1094,7 +1122,7 @@ func fillFromPayload(payload fillPayload, envelope EntryEnvelope, source string)
 		BasketID:       payload.BasketID,
 		ParentOrderID:  payload.ParentOrderID,
 		T0OrderGroupID: payload.T0OrderGroupID,
-		AdapterContext: adapterContext,
+		AdapterContext: mergeContextMaps(adapterContext, dayContext),
 	}, nil
 }
 
@@ -1353,7 +1381,10 @@ func ordersFromReplyEnvelope(envelope EntryEnvelope) ([]trading.Order, error) {
 		if err := item.validateOrderPageFields(); err != nil {
 			return nil, err
 		}
-		order := item.toOrder(envelope)
+		order, err := item.toOrder(envelope)
+		if err != nil {
+			return nil, err
+		}
 		order.AdapterContext = withRawGatewayOrderID(withRawAccountID(order.AdapterContext, rawAccountID), rawGatewayOrderID)
 		if order.LastUpdatedAt.IsZero() && !envelope.ProducedAt.IsZero() {
 			order.LastUpdatedAt = envelope.ProducedAt
@@ -1766,33 +1797,34 @@ type orderPayload struct {
 }
 
 type fillPayload struct {
-	FillID         string  `json:"fill_id"`
-	AccountID      string  `json:"account_id"`
-	GatewayOrderID string  `json:"gateway_order_id"`
-	OrderID        int64   `json:"order_id"`
-	OrderStreamID  string  `json:"order_stream_id"`
-	Symbol         string  `json:"symbol"`
-	Name           string  `json:"name"`
-	Exchange       string  `json:"exchange"`
-	TradeSide      string  `json:"trade_side"`
-	BusinessType   string  `json:"business_type"`
-	RecordType     string  `json:"record_type"`
-	IsTransfer     *bool   `json:"is_transfer"`
-	StrategyType   string  `json:"strategy_type"`
-	StrategyID     string  `json:"strategy_id"`
-	BasketID       string  `json:"basket_id"`
-	ParentOrderID  string  `json:"parent_order_id"`
-	T0OrderGroupID string  `json:"t0_order_group_id"`
-	Price          float64 `json:"price"`
-	Qty            int64   `json:"qty"`
-	Fee            float64 `json:"fee"`
-	FeeComplete    bool    `json:"fee_complete"`
-	FeeSource      string  `json:"fee_source"`
-	FeeAsOf        string  `json:"fee_as_of"`
-	TradeDate      string  `json:"trade_date"`
-	MatchTimestamp int64   `json:"match_timestamp"`
-	MatchedAt      string  `json:"matched_at"`
-	ShareholderID  string  `json:"shareholder_id"`
+	AdapterContext map[string]any `json:"adapter_context"`
+	FillID         string         `json:"fill_id"`
+	AccountID      string         `json:"account_id"`
+	GatewayOrderID string         `json:"gateway_order_id"`
+	OrderID        int64          `json:"order_id"`
+	OrderStreamID  string         `json:"order_stream_id"`
+	Symbol         string         `json:"symbol"`
+	Name           string         `json:"name"`
+	Exchange       string         `json:"exchange"`
+	TradeSide      string         `json:"trade_side"`
+	BusinessType   string         `json:"business_type"`
+	RecordType     string         `json:"record_type"`
+	IsTransfer     *bool          `json:"is_transfer"`
+	StrategyType   string         `json:"strategy_type"`
+	StrategyID     string         `json:"strategy_id"`
+	BasketID       string         `json:"basket_id"`
+	ParentOrderID  string         `json:"parent_order_id"`
+	T0OrderGroupID string         `json:"t0_order_group_id"`
+	Price          float64        `json:"price"`
+	Qty            int64          `json:"qty"`
+	Fee            float64        `json:"fee"`
+	FeeComplete    bool           `json:"fee_complete"`
+	FeeSource      string         `json:"fee_source"`
+	FeeAsOf        string         `json:"fee_as_of"`
+	TradeDate      string         `json:"trade_date"`
+	MatchTimestamp int64          `json:"match_timestamp"`
+	MatchedAt      string         `json:"matched_at"`
+	ShareholderID  string         `json:"shareholder_id"`
 }
 
 type componentTransferPayload struct {
@@ -2003,7 +2035,7 @@ func (payload orderPayload) completeOrderLedgerFields() bool {
 	return true
 }
 
-func (payload orderPayload) toOrder(envelope EntryEnvelope) trading.Order {
+func (payload orderPayload) toOrder(envelope EntryEnvelope) (trading.Order, error) {
 	limitPrice := firstPositive(payload.LimitPrice, payload.Price)
 	orderQty := firstPositiveInt(payload.OrderQty, payload.Qty)
 	gatewayStatus, gatewayStatusContext := normalizePartialFillGatewayStatus(payload, orderQty)
@@ -2027,7 +2059,10 @@ func (payload orderPayload) toOrder(envelope EntryEnvelope) trading.Order {
 	adapterContext = mergeContextMaps(adapterContext, gatewayStatusContext)
 	counterSessionID := firstNonEmpty(payload.CounterSessionID, stringFromMap(payload.AdapterContext, "counter_session_id"), stringFromMap(envelope.AdapterContext, "counter_session_id"))
 	adapterContext = mergeContextMaps(adapterContext, stringContext("counter_session_id", counterSessionID))
-	tradeDate, tradeDateContext := guardedOrderTradeDate(payload, envelope)
+	tradeDate, tradeDateContext, err := guardedOrderTradeDate(payload, envelope)
+	if err != nil {
+		return trading.Order{}, err
+	}
 	adapterContext = mergeContextMaps(adapterContext, tradeDateContext)
 	return trading.Order{
 		AccountID:         payload.AccountID,
@@ -2074,7 +2109,7 @@ func (payload orderPayload) toOrder(envelope EntryEnvelope) trading.Order {
 		LastUpdatedAt:     parseTime(firstNonEmpty(payload.LastUpdatedAt, payload.UpdateTime)),
 		TerminalAt:        parseTime(payload.TerminalAt),
 		AdapterContext:    adapterContext,
-	}
+	}, nil
 }
 
 func normalizePartialFillGatewayStatus(payload orderPayload, orderQty int64) (trading.GatewayStatus, map[string]any) {
@@ -2103,17 +2138,17 @@ func hasGatewayStatusNormalization(context map[string]any) bool {
 	return stringFromMap(context, "relay_gateway_status_normalization") == "partial_fill_to_working"
 }
 
-func guardedOrderTradeDate(payload orderPayload, envelope EntryEnvelope) (string, map[string]any) {
+func guardedOrderTradeDate(payload orderPayload, envelope EntryEnvelope) (string, map[string]any, error) {
 	reported := strings.TrimSpace(payload.TradeDate)
+	if envelope.huaxinTestAccount(envelope.Routing.AccountID) {
+		return envelope.huaxinTradeDate(payload.AccountID, payload.GatewayOrderID, reported, payload.AdapterContext)
+	}
 	if reported == "" {
-		return reported, nil
+		return reported, nil, nil
 	}
 	reportedDay, err := parseCompactTradeDate(reported)
 	if err != nil {
-		return reported, nil
-	}
-	if envelope.huaxinTestAccount(payload.AccountID) {
-		return reported, nil
+		return reported, nil, nil
 	}
 	reference := firstNonZeroTime(
 		parseTime(payload.CreatedAt),
@@ -2124,18 +2159,18 @@ func guardedOrderTradeDate(payload orderPayload, envelope EntryEnvelope) (string
 		envelope.ProducedAt,
 	)
 	if reference.IsZero() {
-		return reported, nil
+		return reported, nil, nil
 	}
 	referenceDay, _ := time.ParseInLocation("2006-01-02", reference.In(timeutil.Location()).Format("2006-01-02"), timeutil.Location())
 	if math.Abs(reportedDay.Sub(referenceDay).Hours()) <= 7*24 {
-		return reported, nil
+		return reported, nil, nil
 	}
 	return referenceDay.Format("2006-01-02"), map[string]any{
 		"relay_reported_trade_date":     reported,
 		"relay_trade_date_normalized":   true,
 		"relay_trade_date_source":       "order_timestamp_guard",
 		"relay_trade_date_reference_at": reference.In(timeutil.Location()).Format(time.RFC3339Nano),
-	}
+	}, nil
 }
 
 func parseCompactTradeDate(value string) (time.Time, error) {

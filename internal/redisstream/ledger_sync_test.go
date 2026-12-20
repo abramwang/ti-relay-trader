@@ -1104,6 +1104,64 @@ func TestHuaxinTestTradingDayAcrossReceipts(t *testing.T) {
 	}
 }
 
+func TestHuaxinSubmissionDayOnFillsAndRejections(t *testing.T) {
+	const prefix = "relay:test:v1:huaxin:demo:"
+	const header = `{"protocol":"relay.stream.v1","produced_at":"2026-12-20T14:00:00+08:00",
+		"routing":{"env":"test","broker_id":"huaxin","gateway_id":"demo","account_id":"demo"},
+		"origin_message_id":"original-submit","message_id":"fixture",`
+	const fill = header + `"message_type":"event","event_type":"fill.event",
+		"payload":{"gateway_order_id":"local","fill_id":"deal","trade_date":"20261220",
+		"symbol":"600000","exchange":"SH","trade_side":"B","price":10,"qty":100}}`
+	const reject = header + `"message_type":"reply","action":"order.submit","status":"rejected",
+		"gateway_order_id":"local","code":"BROKER_REJECTED","payload":{}}`
+	const batch = header + `"message_type":"reply","action":"order.batch.submit","status":"rejected",
+		"payload":{"failed_orders":[{"gateway_order_id":"other","code":"BROKER_REJECTED"}]}}`
+	w := &fakeLedgerWriter{submissionDays: map[string]string{"local": "2046-08-16", "other": "2046-08-17"}}
+	for _, tc := range []struct{ role, raw string }{{"event", fill}, {"reply", reject}, {"reply", batch}} {
+		r := ProcessLedgerEntry(t.Context(), w, prefix+tc.role, "1-0", map[string]any{"body": tc.raw})
+		if r.Archived != 1 || r.Skipped != 0 || r.LedgerErrors != 0 {
+			t.Fatal(r)
+		}
+	}
+	if len(w.fills) != 1 || w.fills[0].fill.TradeDate != "2046-08-16" || w.fills[0].fill.MatchedAt.Year() != 2026 ||
+		len(w.orderUpdates) != 2 || w.orderUpdates[0].Order.TradeDate != "2046-08-16" || w.orderUpdates[1].Order.TradeDate != "2046-08-17" {
+		t.Fatal("receipt not matched to its submitted order day")
+	}
+	for _, raw := range []string{
+		strings.Replace(fill, `"local"`, `"unknown"`, 1),
+		strings.Replace(fill, `"payload":`, `"adapter_context":{"broker_trade_date":"20460818"},"payload":`, 1),
+		strings.Replace(fill, `"payload":`, `"adapter_context":{"broker_trade_date":"20460230"},"payload":`, 1),
+	} {
+		r := ProcessLedgerEntry(t.Context(), w, prefix+"event", "2-0", map[string]any{"body": raw})
+		if r.Archived != 1 || r.Skipped != 1 || r.Fills != 0 || len(w.fills) != 1 || len(r.SkipReasons) != 1 {
+			t.Fatal("conflict was not isolated", r)
+		}
+	}
+	foreign := strings.Replace(fill, "original-submit", "different-origin", 1)
+	r := ProcessLedgerEntry(t.Context(), w, prefix+"event", "3-0", map[string]any{"body": foreign})
+	if r.Fills != 1 || w.fills[1].fill.TradeDate != "20261220" {
+		t.Fatal("borrowed another command's trading day", r)
+	}
+}
+
+func TestHuaxinQueryTradingDayIsPerRow(t *testing.T) {
+	const prefix = "relay:test:v1:huaxin:demo:"
+	const raw = `{"protocol":"relay.stream.v1","message_type":"reply","action":"fill.list.query",
+		"message_id":"query-result","origin_message_id":"original-submit","result_type":"fill_page","status":"completed",
+		"routing":{"env":"test","broker_id":"huaxin","gateway_id":"demo","account_id":"demo"},
+		"adapter_context":{"broker_trade_date":"20460819"},
+		"payload":{"items":[{"gateway_order_id":"local","fill_id":"1","trade_date":"20261220",
+			"symbol":"600000","exchange":"SH","trade_side":"B","price":10,"qty":100,
+			"adapter_context":{"broker_trade_date":"20460816"}},
+			{"gateway_order_id":"other","fill_id":"2","trade_date":"20261219",
+			"symbol":"600000","exchange":"SH","trade_side":"B","price":10,"qty":100}]}}`
+	w := &fakeLedgerWriter{submissionDays: map[string]string{"local": "2046-08-17"}}
+	r := ProcessLedgerEntry(t.Context(), w, prefix+"reply", "1-0", map[string]any{"body": raw})
+	if r.Fills != 2 || w.fills[0].fill.TradeDate != "2046-08-16" || w.fills[1].fill.TradeDate != "20261219" {
+		t.Fatal("used query or envelope date instead of row date", r)
+	}
+}
+
 func TestProcessLedgerEntryGuardsOrderTradeDateAgainstTimestamp(t *testing.T) {
 	writer := &fakeLedgerWriter{}
 	result := ProcessLedgerEntry(context.Background(), writer, "relay:prod:v1:huaxin:00030484:event", "2-date-guard", map[string]any{
@@ -1129,7 +1187,7 @@ func TestProcessLedgerEntryGuardsOrderTradeDateAgainstTimestamp(t *testing.T) {
 				"status":"working",
 				"gateway_status":"working"
 			},
-			"adapter_context":{"trade_date":"20450624"}
+			"adapter_context":{"trade_date":"20450624","broker_trade_date":"20450624"}
 		}`,
 	})
 
@@ -2138,6 +2196,7 @@ func TestProcessLedgerEntryArchivesParseError(t *testing.T) {
 }
 
 type fakeLedgerWriter struct {
+	submissionDays        map[string]string
 	accounts              []trading.Account
 	orders                []trading.Order
 	orderUpdates          []trading.OrderEvent
@@ -2226,6 +2285,13 @@ func (writer *fakeLedgerWriter) InsertComponentTransfer(_ context.Context, trans
 func (writer *fakeLedgerWriter) UpsertOrderFeeRecord(_ context.Context, fee ledger.OrderFeeRecord) error {
 	writer.fees = append(writer.fees, fee)
 	return nil
+}
+
+func (writer *fakeLedgerWriter) TestSubmissionDays(_ context.Context, account, stream, origin string) (map[string]string, error) {
+	if account == "demo" && stream == "relay:test:v1:huaxin:demo:cmd.trade" && origin == "original-submit" {
+		return writer.submissionDays, nil
+	}
+	return nil, nil
 }
 
 func (writer *fakeLedgerWriter) ListOrders(_ context.Context, query trading.OrderQuery) ([]trading.Order, error) {

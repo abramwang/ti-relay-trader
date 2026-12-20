@@ -62,7 +62,8 @@ type routingMessage struct {
 }
 
 type EntryEnvelope struct {
-	nativeAccountID      string // Only set by the validated profile projection, never from the wire.
+	nativeAccountID      string            // Only set by the validated profile projection, never from the wire.
+	submissionDays       map[string]string // Local TEST order IDs for this origin, never from the wire.
 	Stream               string
 	StreamID             string
 	BodyText             string

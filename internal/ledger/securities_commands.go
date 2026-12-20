@@ -201,6 +201,56 @@ func (s *SecuritiesCommandStore) GetByMessage(ctx context.Context, account, mess
 	return scanSecuritiesCommand(s.db.QueryRowContext(ctx, securitiesCommandSelect+`WHERE i.environment=$1 AND i.account_id=$2 AND i.message_id=$3`, s.environment, account, message))
 }
 
+// TestSubmissionDays reads the immutable intent in the receipt transaction.
+// A callback can arrive after dispatch but before publication is recorded.
+func (repo *Repository) TestSubmissionDays(ctx context.Context, account, stream, origin string) (map[string]string, error) {
+	q, err := repo.queryer()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.QueryContext(ctx, securitiesCommandSelect+`WHERE i.environment='test' AND i.account_id=$1
+		AND i.stream_key=$2 AND i.message_id=$3 AND i.action IN ('order.submit','order.batch.submit')
+		AND d.dispatched_at IS NOT NULL`, account, stream, origin)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, rows.Err() // external event or a non-submit origin
+	}
+	r, err := scanSecuritiesCommand(rows)
+	if err != nil {
+		return nil, err
+	}
+	type target struct {
+		Account string `json:"account_id"`
+		Order   string `json:"gateway_order_id"`
+		Day     string `json:"trade_date"`
+	}
+	var cmd struct {
+		Payload struct {
+			target
+			Orders []target `json:"orders"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(r.Body), &cmd); err != nil {
+		return nil, err
+	}
+	orders := cmd.Payload.Orders
+	if r.Action == "order.submit" {
+		orders = []target{cmd.Payload.target}
+	}
+	days := make(map[string]string, len(orders))
+	for _, o := range orders {
+		day, err := normalizeTradeDate(o.Day)
+		if err != nil || day == "" || o.Account != account || o.Order == "" || days[o.Order] != "" {
+			return nil, ErrSecuritiesCommandConflict
+		}
+		days[o.Order] = day
+	}
+	return days, nil
+}
+
 func (s *SecuritiesCommandStore) Register(ctx context.Context, in SecuritiesCommandIntent) (SecuritiesCommandRecord, bool, error) {
 	return s.register(ctx, in, false)
 }

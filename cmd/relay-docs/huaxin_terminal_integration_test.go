@@ -243,6 +243,38 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	if got, e := hxFlow(); e != nil || got.Orders != 1 || got.Cancels != 0 {
 		t.Fatal(got, e)
 	}
+	// R3 sends the wall date on both callbacks. Only the second has
+	// broker_trade_date. Each must update the existing simulated-day draft.
+	repo := ledger.NewRepository(db)
+	draft, err := repo.GetOrder(ctx, h.account, "counter-day")
+	if err != nil || draft.OriginMessageID == "" || draft.TradeDate != v.Day {
+		t.Fatal("missing counter-day draft", err)
+	}
+	for i, state := range []string{"accepted", "working"} {
+		native := ""
+		if state == "working" {
+			native = `,"broker_trade_date":"20450806"`
+		}
+		raw := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"event","event_type":"order.event",
+			"routing":{"env":"test","broker_id":"huaxin","gateway_id":"demo","account_id":"demo"},
+			"message_id":"day-%s","origin_message_id":%q,"gateway_order_id":"counter-day",
+			"produced_at":"2026-12-20T14:00:00+08:00","adapter_context":{"trade_date":"20261220"%s},
+			"payload":{"account_id":"demo","gateway_order_id":"counter-day","trade_date":"20261220",
+				"counter_session_id":"now","order_id":123,"gateway_status":%q,"leaves_qty":100,
+				"symbol":"600000","exchange":"SH","trade_side":"S","business_type":"S","order_qty":100,"limit_price":10}}`,
+			state, draft.OriginMessageID, native, state)
+		res := redisstream.ProcessLedgerEntry(ctx, huaxin.Ledger{Repository: repo}, s.Event, fmt.Sprintf("1797746672000-%d", i), map[string]any{"body": raw})
+		if res.OrderEvents != 1 || res.Orders != 1 || res.Archived != 1 || res.LedgerErrors != 0 {
+			t.Fatal(res)
+		}
+		rows, err := repo.ListOrders(ctx, trading.OrderQuery{AccountID: h.account, GatewayOrderID: draft.GatewayOrderID})
+		if err != nil || len(rows) != 1 || rows[0].TradeDate != v.Day || string(rows[0].GatewayStatus) != state {
+			t.Fatalf("%s split the simulated-day order: rows=%d, err=%v", state, len(rows), err)
+		}
+	}
+	if targets, err := h.targets(ctx, "now", "", ""); err != nil || len(targets) != 1 || targets[0].ID != draft.GatewayOrderID {
+		t.Fatal("working order not available for cancellation", targets, err)
+	}
 	mismatch := strings.Replace(next, `"20450806"`, `"20450807"`, 1)
 	if err := c.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": mismatch}}).Err(); err != nil {
 		t.Fatal(err)
