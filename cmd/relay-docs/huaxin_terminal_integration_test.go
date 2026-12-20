@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -12,10 +13,12 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/huaxin"
 	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/orderflow"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/trading"
+	"ti-relay-trader/internal/traffic"
 )
 
 // Reuse the isolated trial's databases, including the already published pair.
@@ -48,7 +51,41 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	if err := redisstream.CheckHuaxinTerminalIntake(ctx, db, conn, receiver, "demo"); err == nil {
 		t.Fatal("missing receipt ownership passed")
 	}
-	before, err := hxFlow(ctx, db, "demo", h.day)
+	hxFlow := func() (hxCounts, error) {
+		v, e := h.scope().Snapshot(ctx, db)
+		if e != nil || v.Counts == nil {
+			t.Fatal(e, v.Problem)
+		}
+		return *v.Counts, nil
+	}
+	save := func() {
+		v, e := h.scope().Snapshot(ctx, db)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if err := h.scope().Save(ctx, db, traffic.Policy{Revision: v.Revision, Limits: h.limits, Paused: h.paused}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v, err := h.scope().Snapshot(ctx, db); err != nil || v.Revision != 0 {
+		t.Fatal(v, err)
+	}
+	settings := hxAction{ID: strings.Repeat("f", 32), Day: h.day, Action: "limits", Limits: h.limits}
+	if _, err := h.act(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.act(ctx, settings); err == nil {
+		t.Fatal("duplicate click accepted")
+	}
+	settings.ID = strings.Repeat("b", 32)
+	if _, err := h.act(ctx, settings); !errors.Is(err, traffic.ErrChanged) {
+		t.Fatal("stale revision", err)
+	}
+	check := hxAction{ID: strings.Repeat("c", 32), Day: h.day, Action: "rate-check"}
+	if v, err := h.act(ctx, check); err != nil || !strings.Contains(v.Message, "第 21 笔") {
+		t.Fatal(v, err)
+	}
+	before, err := hxFlow()
 	if err != nil || before.Orders != 1 || before.Cancels != 1 {
 		t.Fatal(before, err)
 	}
@@ -60,6 +97,7 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 		return h.dispatch(ctx, sender, hxAction{Action: "submit", Session: "now", ID: id}, req, 0, hxTarget{ID: id})
 	}
 	h.limits.Daily = 3
+	save()
 	if r := submit("local-a"); r.Status != "sent" || !strings.Contains(r.Message, "达到") {
 		t.Fatal(r)
 	}
@@ -70,6 +108,7 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 		t.Fatal("daily limit leaked command", n)
 	}
 	h.limits.Daily = 100
+	save()
 	if r := submit("local-b"); r.Status != "sent" {
 		t.Fatal(r)
 	}
@@ -78,19 +117,21 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 		t.Fatal(err)
 	}
 	view := h.snapshot(ctx)
-	if view.Problem != "" || len(view.Targets) != 2 || view.Key == "" || len(view.Orders) != 2 {
-		t.Fatalf("unexpected snapshot: %s, %d targets, %d orders", view.Problem, len(view.Targets), len(view.Orders))
+	if view.Problem != "" || len(view.Targets) != 2 || view.Key == "" {
+		t.Fatalf("unexpected snapshot: %s, %d targets", view.Problem, len(view.Targets))
 	}
 	if stale, err := h.targets(ctx, "stale", "", ""); err != nil || len(stale) != 0 {
 		t.Fatal(stale, err)
 	}
 	h.paused = true
+	save()
 	if r := submit("paused"); r.Status != "blocked" || !strings.Contains(r.Message, "暂停") {
 		t.Fatal(r)
 	}
 	// Cancel while paused. First child brings the ratio to 2/3, second
 	// would raise it to 100%. Neither a duplicate nor the blocked child is sent.
 	h.limits.CancelBP = 7000
+	save()
 	action := hxAction{Action: "cancel-all", Session: "now", ID: "all"}
 	result, err := h.applyBatch(ctx, action, view.Targets, func(ctx context.Context, i int, target hxTarget) hxResult {
 		return h.dispatch(ctx, sender, action, trading.SubmitOrderRequest{}, i, target)
@@ -108,7 +149,7 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	if n := c.XLen(ctx, s.CmdTrade).Val(); n != 5 {
 		t.Fatal("blocked cancel leaked", n)
 	}
-	after, err := hxFlow(ctx, db, "demo", h.day)
+	after, err := hxFlow()
 	if err != nil || after.Cancels != 2 || after.Orders != 3 {
 		t.Fatal(after, err)
 	}
@@ -116,12 +157,13 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	// Let the earlier publications roll out of the 1s window first.
 	time.Sleep(1050 * time.Millisecond)
 	h.paused = false
+	save()
 	pub, err := redisstream.OpenTestTrialPublisher(sender, func(context.Context, *redis.Conn) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pub.Close()
-	service, err := orderflow.New(orderflow.Options{Config: sender, Ledger: trialLedger{ledger.NewRepository(db)}, Publisher: pub})
+	service, err := orderflow.New(orderflow.Options{Config: sender, Ledger: huaxin.Ledger{Repository: ledger.NewRepository(db)}, Publisher: pub})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,8 +174,22 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 		child.ClientOrderID, child.IdempotencyKey = child.GatewayOrderID, child.GatewayOrderID
 		batch.Orders = append(batch.Orders, child)
 	}
-	if _, err := service.BatchSubmitOrders(ctx, batch, orderflow.BatchSubmitOptions{}); err != nil {
+	// The independent SDK/API service does not share the page's memory.
+	h.limits.Second = 19
+	save()
+	if _, err := service.BatchSubmitOrders(ctx, batch, orderflow.BatchSubmitOptions{}); !errors.Is(err, traffic.ErrBlocked) {
 		t.Fatal(err)
+	}
+	if _, err := ledger.NewRepository(db).GetOrder(ctx, h.account, batch.Orders[0].GatewayOrderID); !errors.Is(err, ledger.ErrOrderNotFound) {
+		t.Fatal("blocked batch created draft", err)
+	}
+	h.limits.Second = 20
+	save()
+	if result, err := service.BatchSubmitOrders(ctx, batch, orderflow.BatchSubmitOptions{}); err != nil || !strings.Contains(result.TrafficWarning, "20 笔/s") {
+		t.Fatal(err)
+	}
+	if again, err := service.BatchSubmitOrders(ctx, batch, orderflow.BatchSubmitOptions{}); err != nil || !again.Replayed {
+		t.Fatal("replay must not spend slots", err)
 	}
 	if r := submit("too-fast"); r.Status != "blocked" || !strings.Contains(r.Message, "第 21 笔") {
 		t.Fatal(r)
@@ -142,7 +198,7 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 		t.Fatal("rate limit leaked", n)
 	}
 	time.Sleep(1050 * time.Millisecond)
-	after, err = hxFlow(ctx, db, h.account, h.day)
+	after, err = hxFlow()
 	if err != nil || after.Second != 0 || after.Orders != 23 || after.Cancels != 2 {
 		t.Fatal(after, err)
 	}

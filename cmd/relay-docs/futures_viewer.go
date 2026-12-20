@@ -25,6 +25,11 @@ const futuresExecutionMode = "test-futures-execution.v1"
 
 var futuresRuntimeLogsTemplate = template.Must(template.ParseFS(portalAssets, "web/templates/futures_runtime_logs.html"))
 
+func isFuturesSettingsPath(path string) bool {
+	account, ok := strings.CutPrefix(path, futuresViewerPrefix+controlsPrefix+"futures/")
+	return ok && account != "" && account != "." && account != ".." && !strings.Contains(account, "/")
+}
+
 func readonlyViewerMarker(next http.Handler) http.Handler {
 	return futuresViewerMarker(next, false)
 }
@@ -58,11 +63,21 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			p.Out.URL.RawPath = ""
 			p.SetURL(target)
 			p.Out.Host = target.Host
+			if isFuturesSettingsPath(p.In.URL.Path) {
+				p.Out.Host = p.In.Host
+				// The viewer itself connects over loopback. Preserve a non-local
+				// origin so it can never inherit a local operator's grant.
+				if !directLoopback(p.In) {
+					p.SetXForwarded()
+				}
+			} else {
+				p.Out.Header.Del(operatorHeader)
+			}
 			p.Out.Header.Del("Cookie")
 			p.Out.Header.Del("Authorization")
 			p.Out.Header.Del(terminalProxyHeader)
 			p.Out.Header.Del(futuresViewerHeader)
-			if p.In.Method == http.MethodPost && p.In.Header.Get("Origin") != "" {
+			if !isFuturesSettingsPath(p.In.URL.Path) && p.In.Method == http.MethodPost && p.In.Header.Get("Origin") != "" {
 				p.Out.Header.Set("Origin", target.String())
 			}
 		},
@@ -89,7 +104,7 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			http.NotFound(w, r)
 			return
 		}
-		writePath := r.URL.Path == futuresViewerPrefix+"/v1/futures/orders" || r.URL.Path == futuresViewerPrefix+"/v1/futures/cancels" || r.URL.Path == futuresViewerPrefix+"/v1/futures/orders/preview" || r.URL.Path == futuresViewerPrefix+"/v1/futures/order-command/reconcile" || r.URL.Path == futuresViewerPrefix+"/v1/futures/trading-control"
+		writePath := isFuturesSettingsPath(r.URL.Path) || r.URL.Path == futuresViewerPrefix+"/v1/futures/orders" || r.URL.Path == futuresViewerPrefix+"/v1/futures/cancels" || r.URL.Path == futuresViewerPrefix+"/v1/futures/orders/preview" || r.URL.Path == futuresViewerPrefix+"/v1/futures/order-command/reconcile" || r.URL.Path == futuresViewerPrefix+"/v1/futures/trading-control"
 		write := execution && writePath && r.Method == http.MethodPost
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && !write {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -147,13 +162,17 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			return
 		}
 		path := strings.TrimPrefix(r.URL.Path, futuresViewerPrefix)
+		if execution && isFuturesSettingsPath(r.URL.Path) {
+			proxy.ServeHTTP(w, r)
+			return
+		}
 		switch path {
 		case "/assets/trade-terminal.css", "/assets/futures-account.css", "/assets/research-costs.css",
 			"/assets/futures-trading-control.js",
 			"/assets/futures-runtime-logs.css", "/assets/futures-runtime-logs.js",
 			"/assets/lucide-refresh-cw.svg", "/assets/lucide-download.svg", "/assets/lucide-chevron-left.svg", "/assets/lucide-chevron-right.svg", "/assets/lucide-LICENSE.txt",
 			"/assets/echarts.min.js", "/assets/research-costs.js", "/assets/futures-execution.js",
-			"/assets/trade-terminal.js", "/assets/futures-command-history.js", "/assets/futures-account.js", "/assets/futures-monitor.js", "/assets/futures-notices.js", "/assets/futures-logs.js":
+			"/assets/trade-terminal.js", "/assets/trade-controls.js", "/assets/futures-command-history.js", "/assets/futures-account.js", "/assets/futures-monitor.js", "/assets/futures-notices.js", "/assets/futures-logs.js":
 			files.ServeHTTP(w, r)
 		case "/v1/status", "/v1/futures/terminal", "/v1/futures/commands", "/v1/futures/logs",
 			"/v1/meridian/futures/instruments", "/v1/meridian/futures/snapshots", "/v1/meridian/futures/bars",

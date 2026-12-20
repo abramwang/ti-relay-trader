@@ -32,6 +32,7 @@ import (
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/timeutil"
 	"ti-relay-trader/internal/trading"
+	"ti-relay-trader/internal/traffic"
 )
 
 type Dependencies struct {
@@ -5395,6 +5396,8 @@ func (s *Server) writeOrderError(w http.ResponseWriter, r *http.Request, err err
 		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeIdempotencyConflict, "idempotency key conflicts with an existing order", err.Error())
 	case errors.Is(err, orderflow.ErrDuplicateGatewayOrder):
 		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeConflict, "gateway_order_id already exists", err.Error())
+	case errors.Is(err, traffic.ErrBlocked), errors.Is(err, traffic.ErrUnavailable):
+		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeConflict, err.Error(), nil)
 	case errors.Is(err, orderflow.ErrUnsupportedBusinessType):
 		httpx.WriteError(w, r, http.StatusNotImplemented, httpx.CodeNotImplemented, "order business type is not supported", err.Error())
 	case errors.Is(err, orderflow.ErrOrderTerminalNotCancelable), errors.Is(err, orderflow.ErrOrderWithoutLeavesNotCancelable):

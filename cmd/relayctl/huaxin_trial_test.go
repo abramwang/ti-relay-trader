@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/huaxin"
+	"ti-relay-trader/internal/huaxin/testfixture"
 	"ti-relay-trader/internal/orderflow"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/trading"
@@ -105,58 +107,31 @@ func TestHuaxinTrialPostClose(t *testing.T) {
 	}
 }
 
-func trialFixture(t *testing.T, dsn string) (config.Config, string) {
-	t.Helper()
-	raw := fmt.Sprintf(`redis_profiles:
-  paper: {source_id: fixture, worker_health_addr: "127.0.0.1:19522", test_receive_only: true, environment: test, asset_class: securities, url: "redis://127.0.0.1:1/0", database: {dsn: %q, expected_name: hx_trial_test}}
-accounts:
-  - {account_id: demo, environment: test, asset_class: securities, broker_id: huaxin, gateway_id: demo, redis_profile: paper, enabled: true, trading_enabled: false}
-`, dsn)
-	catalog, err := config.DecodeAccountRoutes(strings.NewReader(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := catalog.SecuritiesReviewConfig("paper")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cfg, strings.NewReplacer("test_receive_only: true", "test_receive_only: false", "trading_enabled: false", "trading_enabled: true").Replace(raw)
-}
-
-func trialPrivateFile(t *testing.T, contents string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "private.yaml")
-	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 func TestHuaxinTrialSender(t *testing.T) {
-	receiver, raw := trialFixture(t, "postgres://localhost/hx_trial_test?sslmode=disable")
-	path := trialPrivateFile(t, raw)
-	cfg, err := trialSender(path, receiver)
+	receiver, raw := testfixture.Profile(t, "postgres://localhost/hx_trial_test?sslmode=disable")
+	path := testfixture.PrivateFile(t, raw)
+	cfg, err := huaxin.Sender(path, receiver)
 	if err != nil || !cfg.Accounts[0].TradingEnabled || receiver.Accounts[0].TradingEnabled {
 		t.Fatal("sender not explicitly isolated", err)
 	}
 	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := trialSender(path, receiver); err == nil {
+	if _, err := huaxin.Sender(path, receiver); err == nil {
 		t.Fatal("publicly readable grant")
 	}
 	for _, change := range [][2]string{{"true", "false"}, {"source_id: fixture", "source_id: other"}, {"19522", "19523"}, {"demo", "other"}, {"localhost", "elsewhere"}, {"test_receive_only: false", "test_receive_only: true"}, {"environment: test", "environment: production"}} {
-		path := trialPrivateFile(t, strings.ReplaceAll(raw, change[0], change[1]))
-		if _, err := trialSender(path, receiver); err == nil {
+		path := testfixture.PrivateFile(t, strings.ReplaceAll(raw, change[0], change[1]))
+		if _, err := huaxin.Sender(path, receiver); err == nil {
 			t.Fatal("accepted", change)
 		}
 	}
 }
 
 func TestHuaxinTrialAccess(t *testing.T) {
-	receiver, raw := trialFixture(t, "postgres://localhost/hx_trial_test?sslmode=disable")
+	receiver, raw := testfixture.Profile(t, "postgres://localhost/hx_trial_test?sslmode=disable")
 	receipts := strings.NewReplacer("test_receive_only: false", "test_receive_only: true", "trading_enabled: true", "trading_enabled: false").Replace(raw)
-	source := trialPrivateFile(t, receipts)
+	source := testfixture.PrivateFile(t, receipts)
 	dir := filepath.Join(t.TempDir(), "access")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -186,7 +161,7 @@ func TestHuaxinTrialAccess(t *testing.T) {
 	if run(false, base...)["sender_enabled"] != false {
 		t.Fatal("check implicitly created a grant")
 	}
-	for i, value := range map[int]string{1: trialPrivateFile(t, raw), 3: "other", 5: "other", 7: source} {
+	for i, value := range map[int]string{1: testfixture.PrivateFile(t, raw), 3: "other", 5: "other", 7: source} {
 		args := append([]string(nil), base...)
 		args[i] = value
 		run(true, append(args, "-enable")...)
@@ -213,7 +188,7 @@ func TestHuaxinTrialAccess(t *testing.T) {
 	if err != nil || first.Mode().Perm() != 0600 {
 		t.Fatal("sender must be private")
 	}
-	if _, err := trialSender(target, receiver); err != nil {
+	if _, err := huaxin.Sender(target, receiver); err != nil {
 		t.Fatal(err)
 	}
 	if run(false, base...)["sender_enabled"] != true || run(false, append(base, "-enable")...)["created"] != false {

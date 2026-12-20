@@ -285,12 +285,15 @@ func TestTerminalAccountBrowser(t *testing.T) {
 	}
 	live.Service.FuturesTestViewerURL = "http://127.0.0.1:8081"
 	live.Service.FuturesTestTradingEnabled = true
-	start := func(notifications, query bool) string {
+	start := func(notifications, query, controls bool) string {
 		s := &portalServer{cfg: live, testAccounts: cfg.Accounts, testLedgerEvents: notifications, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 		mux := http.NewServeMux()
 		s.bindPublicFiles(mux)
 		mux.HandleFunc("/", s.handleHome)
 		server := httptest.NewUnstartedServer(mux)
+		if controls {
+			s.controls = map[string]*accountControls{"test/paper": {}}
+		}
 		if query {
 			digest := sha256.Sum256([]byte(proxyFixture()))
 			host := server.Listener.Addr().String()
@@ -300,9 +303,9 @@ func TestTerminalAccountBrowser(t *testing.T) {
 		t.Cleanup(server.Close)
 		return server.URL
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, python, "../../tests/integration/terminal_account_scope.py", start(false, false), start(true, false), start(true, true))
+	cmd := exec.CommandContext(ctx, python, "../../tests/integration/terminal_account_scope.py", start(false, false, false), start(true, false, false), start(true, true, false), start(true, false, true))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, output)
 	}

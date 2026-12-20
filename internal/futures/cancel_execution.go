@@ -115,6 +115,9 @@ func (s *TestOrderService) Cancel(ctx context.Context, request CancelExecutionRe
 	if _, err := ValidateTestTradePreparation(raw, a.Source.Scope, target, evidence, approval); err != nil {
 		return CancelExecutionResult{}, err
 	}
+	if _, err := trafficScope(a.Source.Scope.Route).Check(ctx, s.store.db, true, 1); err != nil {
+		return CancelExecutionResult{}, err
+	}
 	transport, closeTransport, err := s.transport(a.Source, target, approval)
 	if err != nil {
 		return CancelExecutionResult{}, err
@@ -134,10 +137,7 @@ func (s *TestOrderService) Cancel(ctx context.Context, request CancelExecutionRe
 		return CancelExecutionResult{}, ErrOrderRequestConflict
 	}
 	result := serviceCancelResult(reg, r.IdempotencyKey)
-	pub, err := s.store.publishTestTrade(ctx, reg.Scope, reg.CommandID, reg.Original.MessageID, target, approval, transport)
-	if pub.CommandID == 0 && errors.Is(err, ErrQueryPublishGate) {
-		pub, err = s.store.recordServicePreflightFailure(ctx, reg, target, approval)
-	}
+	pub, err := s.store.publishServiceTrade(ctx, reg, target, approval, transport)
 	if pub.CommandID > 0 {
 		result.Publication = pub
 	}

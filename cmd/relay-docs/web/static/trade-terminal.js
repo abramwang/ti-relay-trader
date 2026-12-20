@@ -8,6 +8,7 @@
   const selectedID = scopedTerminal ? document.body.dataset.selectedAccount : "";
   const ledgerViews = ["trade", "asset", "orders", "logs"];
   let switchingAccount = false;
+  let controls;
   const state = {
     accounts: [],
     activeAccount: "",
@@ -1537,6 +1538,10 @@
     if (scopedTerminal) {
       els.environmentBadge.textContent = testQueryButton ? "仿真 · 仅查询" : testLedger ? "仿真 · 只读账本" : normalized === "production" ? "实盘" : "账户未核验";
       els.environmentBadge.title = testLedger ? "华鑫仿真账本 · 未开放交易" : "当前证券账户为实盘";
+      if (controls?.paper) {
+        els.environmentBadge.textContent = controls.unlocked() ? "仿真 · 华鑫" : "仿真 · 待解锁";
+        els.environmentBadge.title = controls.message();
+      }
     }
     updateBatchGuard();
   }
@@ -3033,6 +3038,7 @@
   }
 
   function renderAccounts() {
+    controls?.reset();
     notifyResearchContext();
     els.accountTabs.innerHTML = "";
     els.orderAccount.innerHTML = "";
@@ -3125,7 +3131,8 @@
       parts.push(accountBrokerLabel(account));
     }
     if (account && account.trading_enabled === false) {
-      parts.push(testQueryButton && account.account_id === selectedID ? "仅查询" : "只读");
+      parts.push(controls?.paper && account.account_id === selectedID ? "仿真" :
+        testQueryButton && account.account_id === selectedID ? "仅查询" : "只读");
     }
     if (account && account.simulated) {
       parts.push("模拟");
@@ -3899,9 +3906,9 @@
             const debugText = orderDebugText(order);
             const cancelAction = order.is_terminal
               ? '<span class="muted">已完成</span>'
-              : accountTradingEnabled(state.activeAccount)
+              : accountTradingEnabled(state.activeAccount) || controls?.canCancel(id)
                 ? '<button type="button" class="row-action" data-cancel-id="' + escapeHTML(id) + '">撤单</button>'
-                : '<span class="muted">只读</span>';
+                : '<span class="muted">' + (controls?.paper ? "不可撤" : "只读") + '</span>';
             return `
               <tr class="${className}" data-order-id="${escapeHTML(id)}">
                 <td><span class="row-title"><strong>${escapeHTML(order.client_order_id || id)}</strong><span>${escapeHTML(id)}</span></span></td>
@@ -7736,7 +7743,7 @@
       state.batchResult = result;
       state.batchValidatedSignature = "";
       els.batchValidationTitle.textContent = "批次已提交";
-      els.batchValidationMessage.textContent = "再次发送前需要重新校验，避免连续重复提交。";
+      els.batchValidationMessage.textContent = result.traffic_warning || "再次发送前需要重新校验，避免连续重复提交。";
       els.batchValidationCount.textContent = result.replayed ? "已重放" : "已提交";
       pushLog("info", "批量下单已提交", result.message_id || result.idempotency_key || "");
       showToast("批量下单已提交 " + state.batchRows.length + " 笔");
@@ -7765,6 +7772,12 @@
 
   function updateRisk() {
     updateBatchGuard();
+    if (controls?.paper) {
+      els.submitOrderButton.disabled = switchingAccount || !controls.ready();
+      els.submitOrderButton.textContent = state.side === "S" ? "仿真卖出" : "仿真买入";
+      els.riskAlert.textContent = controls.message();
+      return;
+    }
     if (testLedger) {
       els.submitOrderButton.disabled = true;
       els.submitOrderButton.textContent = testQueryButton ? "仿真 · 未开放交易" : "仿真账本 · 只读";
@@ -7933,6 +7946,13 @@
 
   async function submitOrder(event) {
     event.preventDefault();
+    if (testLedger && !switchingAccount && controls?.ready() && state.activeAccount === selectedID && els.orderAccount.value === selectedID) {
+      return controls.submit({
+        security: els.symbolInput.value.trim() + "." + els.exchangeInput.value,
+        side: state.side, method: byID("priceTypeInput").value,
+        price: els.priceInput.value, qty: els.qtyInput.value
+      });
+    }
     if (testLedger || switchingAccount) return;
     const accountID = els.orderAccount.value || state.activeAccount;
     if (futuresMarketSelected()) {
@@ -7965,7 +7985,7 @@
       els.submitOrderButton.disabled = true;
       const data = await request("/v1/orders", { method: "POST", body });
       pushLog("info", "下单已提交", data.order && data.order.gateway_order_id);
-      showToast("下单已提交 " + formatTime(new Date()));
+      showToast(data.traffic_warning || "下单已提交 " + formatTime(new Date()));
       if (data.order && data.order.gateway_order_id) {
         state.selectedOrderID = data.order.gateway_order_id;
       }
@@ -7979,6 +7999,7 @@
   }
 
   async function cancelOrder(gatewayOrderID) {
+    if (testLedger && !switchingAccount && controls?.canCancel(gatewayOrderID)) return controls.cancel(gatewayOrderID);
     if (!gatewayOrderID) {
       return;
     }
@@ -7997,7 +8018,7 @@
         }
       });
       pushLog("info", "撤单已提交", data.cancel_id || gatewayOrderID);
-      showToast("撤单已提交 " + formatTime(new Date()));
+      showToast(data.traffic_warning || "撤单已提交 " + formatTime(new Date()));
       await refreshNow();
     } catch (err) {
       pushLog("error", "撤单失败", err.message);
@@ -8706,6 +8727,19 @@
   }
 
   async function boot() {
+    controls = window.createTradeControls?.({
+      scope: futuresOnly ? "futures" : testLedger ? "test" : "production",
+      account: () => futuresOnly ? byID("futuresAccount").value : state.activeAccount,
+      changed: () => {
+        if (!controls?.paper || switchingAccount) return;
+        updateEnvironmentBadge("test");
+        updateRisk();
+        if (state.selectedTab === "orders") renderBlotter();
+      },
+      refresh: refreshNow, log: pushLog, toast: showToast
+    });
+    if (controls?.paper) els.orderForm.noValidate = true;
+    if (futuresOnly && controls) byID("futuresAccount").addEventListener("change",controls.reset);
     if (scopedTerminal) {
       window.addEventListener("pageshow", event => { if (event.persisted) window.location.reload(); });
       for (const link of els.viewLinks) link.search = window.location.search;

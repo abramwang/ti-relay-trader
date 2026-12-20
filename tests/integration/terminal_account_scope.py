@@ -9,12 +9,17 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 
-def verify(browser, base, width, height, *, notifications=False, authorized=False):
+def verify(browser, base, width, height, *, notifications=False, authorized=False, controls=False):
     page = browser.new_page(viewport={"width": width, "height": height})
     page.set_default_timeout(6000)
     errors = []
     calls = []
     refreshes = []
+    actions = []
+    policy = dict(account="paper", day="2026-12-20", revision=1, paused=False, key="snapshot",
+                  counts=dict(orders=22, cancels=4, second=0), limits=dict(daily=1000, second=20, cancel_bp=10000),
+                  gateway=dict(broker=True, session="S", submit=True, cancel=True),
+                  targets=[dict(id="A", security="600000.SH", qty=100), dict(id="B", security="600001.SH", qty=200)])
     page.on("pageerror", lambda err: errors.append(str(err)))
     paper_prefix = "/terminal-ledger"
     mismatch = False
@@ -73,6 +78,22 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             if len(refreshes) == 6:
                 reply.update(state="blocked", positions={"state": "blocked", "problem": "batch_asset_superseded_or_stale"})
             return route.fulfill(json=reply)
+        if controls and path == "/terminal-controls/v1/test/paper" and url.netloc == urlsplit(base).netloc:
+            assert route.request.headers["x-relay-operator-key"] == "fixture-" * 5
+            if route.request.method == "GET":
+                return route.fulfill(json=policy)
+            data = route.request.post_data_json
+            actions.append(data)
+            assert data["day"] == policy["day"] and data["session"] == "S"
+            if data["action"] == "limits":
+                policy.update(limits=data["limits"], revision=policy["revision"] + 1)
+            if data["action"] == "pause":
+                policy.update(paused=True, revision=policy["revision"] + 1)
+            if data["action"] == "cancel-all":
+                return route.fulfill(json=dict(message="已发 1，未发 1", results=[
+                    dict(target="A", status="sent", message="待柜台回报"),
+                    dict(target="B", status="blocked", message="全日撤单比例超限")]))
+            return route.fulfill(json={"message": "操作完成"})
         if url.netloc != urlsplit(base).netloc or route.request.method != "GET":
             errors.append(f"unexpected {route.request.method} {path}")
             return route.abort()
@@ -152,6 +173,46 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
         assert "/v1/futures/terminal" not in calls
 
     try:
+        if controls:
+            page.goto(base + "/trade?terminal_account=paper&terminal_scope=test#trade")
+            expect(page.locator("#orderAccount")).to_have_value("paper")
+            expect(page.locator("#submitOrderButton")).to_be_disabled()
+            page.click("#trafficSettingsButton")
+            page.fill("#trafficCredential", "fixture-" * 5)
+            page.click("#trafficLogin button")
+            expect(page.locator("#trafficOrders")).to_have_text("22")
+            page.fill("#trafficRatio", "25.50")
+            page.click("#trafficSave")
+            expect(page.locator("#trafficNotice")).to_have_text("操作完成")
+            assert actions[-1]["limits"] == dict(daily=1000, second=20, cancel_bp=2550)
+            screenshot("traffic")
+            page.keyboard.press("Escape")
+            page.fill("#symbolInput", "600000")
+            page.fill("#priceInput", "10.12")
+            page.fill("#qtyInput", "100")
+            page.click("#submitOrderButton")
+            expect(page.locator("#paperReceipt")).to_be_visible()
+            assert actions[-1]["order"]["price"] == "10.12"
+            page.keyboard.press("Escape")
+            page.click("#paperPause")
+            expect(page.locator("#paperReceipt")).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(page.locator("#submitOrderButton")).to_be_disabled()
+            page.click('.terminal-nav [data-view-link="orders"]')
+            expect(page.locator("#paperCancelAll")).to_be_enabled()
+            page.locator("#paperCancelAll").scroll_into_view_if_needed()
+            screenshot("cancel")
+            page.once("dialog", lambda d: d.dismiss())
+            page.click("#paperCancelAll")
+            assert len(actions) == 3
+            page.once("dialog", lambda d: d.accept())
+            page.click("#paperCancelAll")
+            expect(page.locator("#paperResults")).to_contain_text("全日撤单比例超限")
+            assert actions[-1]["target"] == "snapshot"
+            assert [a["action"] for a in actions] == ["limits", "submit", "pause", "cancel-all"]
+            assert len({a["id"] for a in actions}) == 4
+            assert not errors, errors
+            return
         page.goto(base + "/trade")
         expect(page.locator("#accountScopes")).to_contain_text("仿真 1")
         expect(page.locator("#availableCash")).to_have_text("111.00")
@@ -348,6 +409,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
 if __name__ == "__main__":
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
+        for viewport in ((1440, 900), (390, 844)):
+            verify(browser, sys.argv[4], *viewport, notifications=True, controls=True)
         for viewport in ((1440, 900), (390, 844)):
             verify(browser, sys.argv[1], *viewport)
         verify(browser, sys.argv[2], 1440, 900, notifications=True)

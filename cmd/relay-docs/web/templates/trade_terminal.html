@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .FuturesOnly}}relay期货量化交易系统{{else}}Relay Trader - 交易终端{{end}}</title>
-  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261216-3">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261220-5">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261209-2">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
@@ -79,11 +79,11 @@
         <a href="/trade#snapshots" data-view-link="snapshots"><span>◫</span>日终快照</a>
         <a href="/trade#logs" data-view-link="logs"><span>≡</span>交易日志</a>
         <span class="terminal-nav-label">相关入口</span>
-        <a href="/trade#performance-settings" data-view-link="performance-settings"><span>⚙</span>绩效设置</a>
         <a href="/api-console"><span>API</span>接口工作台</a>
         <a href="/jobs"><span>JOB</span>后台任务</a>
         <a href="/v1/status"><span>●</span>系统状态</a>
         {{end}}
+        <a href="#settings" id="trafficSettingsButton" aria-haspopup="dialog"><span>⚙</span>设置</a>
       </nav>
       <div class="sidebar-footer">
         <a href="/docs">文档</a>
@@ -171,7 +171,7 @@
             <span>报价类型</span>
             <select id="priceTypeInput">
               <option value="limit">限价 Limit</option>
-              <option value="market" disabled>市价 Planned</option>
+              <option value="market" {{if not .PaperTrading}}disabled{{end}}>{{if .PaperTrading}}市价（校验）{{else}}市价 Planned{{end}}</option>
               <option value="best" disabled>对手方最优 Planned</option>
             </select>
           </label>
@@ -198,6 +198,9 @@
             <span>可用资金 <strong id="availableCash">--</strong></span>
           </div>
           <div class="risk-alert" id="riskAlert">风控提示：当前为测试账户，请确认价格和数量。</div>
+          {{if .PaperTrading}}
+          <div class="paper-controls"><button type="button" id="paperAccess">解锁仿真</button><button type="button" id="paperPause" disabled>暂停报单</button></div>
+          {{end}}
           <div class="futures-only futures-order-preview">
             <button type="button" id="futuresOrderPreviewButton" title="核对当前委托，不发送订单" disabled>核对委托</button>
             <output id="futuresOrderPreviewResult" aria-live="polite">尚未核对 · 不发送订单</output>
@@ -349,6 +352,7 @@
             <button type="button" id="queryAssetButton">查询</button>
             {{if .TestLedger}}
             <button type="button" id="refreshPositionsButton" title="重读仿真账本，不向柜台发查询">重读账本</button>
+            {{if .PaperTrading}}<button type="button" id="paperBalances" disabled>查询资券</button>{{end}}
             {{if .TestQuery}}
             <button type="button" id="testQueryButton" data-origin="{{.TestQuery}}" title="查询仿真柜台当前资金与持仓" disabled>查询柜台</button>
             {{end}}
@@ -403,6 +407,10 @@
           <button type="button" data-tab="cancels">撤单记录</button>
           <button type="button" data-tab="logs">推送日志</button>
           <button type="button" data-tab="raw">原始报文</button>
+          {{if .PaperTrading}}
+          <button type="button" id="paperCancelAll" disabled>一键撤单</button>
+          <button type="button" id="paperActivity" disabled>查询委托成交</button>
+          {{end}}
           <div class="blotter-actions">
             <label class="date-filter">
               <span>交易日</span>
@@ -1093,6 +1101,39 @@
       <span>Server Time: <strong id="footerClock">--</strong></span>
     </footer>
   </div>
+  <dialog class="trade-settings" id="trafficSettings" aria-labelledby="trafficTitle">
+    <header><h2 id="trafficTitle">设置 · 申报阈值</h2><button type="button" data-dismiss aria-label="关闭">×</button></header>
+    <div class="traffic-meta"><strong id="trafficAccount"></strong><span id="trafficDay"></span></div>
+    <form id="trafficLogin" autocomplete="off">
+      <label>账户操作凭证<input id="trafficCredential" type="password" maxlength="256" autocomplete="off" required></label>
+      <button class="traffic-primary">解锁</button>
+    </form>
+    <section id="trafficEditor" hidden>
+      <div class="traffic-totals">
+        <span>累计申报 <strong id="trafficTotal">--</strong></span>
+        <span>报单 <strong id="trafficOrders">--</strong></span><span>撤单 <strong id="trafficCancels">--</strong></span>
+        <span>撤单比例 <strong id="trafficCurrentRatio">--</strong></span>
+        <span>滚动 1 秒 <strong id="trafficRate">--</strong></span>
+      </div>
+      <form id="trafficLimits">
+        <label>单日累计申报（笔）<input type="number" min="1" max="1000000" required id="trafficDaily"></label>
+        <label>瞬时申报速率（笔/秒）<input type="number" min="1" max="1000" required id="trafficSecond"></label>
+        <label>全日撤单比例（%）<input type="number" min="0.01" max="100" step="0.01" required id="trafficRatio"></label>
+        <footer><button type="button" id="trafficLock">锁定</button>
+        {{if .PaperTrading}}<button type="button" id="paperRateCheck">速率自检</button>{{end}}
+        <button class="traffic-primary" id="trafficSave">保存设置</button></footer>
+      </form>
+      {{if .PaperTrading}}<details><summary>系统日志</summary><div class="traffic-log" id="paperLog"></div></details>{{end}}
+    </section>
+    <output id="trafficNotice" role="status"></output>
+    {{if and (not .FuturesOnly) (not .TestLedger)}}<a href="/trade#performance-settings" data-view-link="performance-settings" data-dismiss>绩效设置</a>{{end}}
+  </dialog>
+  {{if .PaperTrading}}
+  <dialog class="trade-settings" id="paperReceipt" aria-labelledby="paperTitle">
+    <header><h2 id="paperTitle">操作结果</h2><button type="button" data-dismiss aria-label="关闭">×</button></header>
+    <strong id="paperSummary"></strong><div class="traffic-log" id="paperResults"></div>
+  </dialog>
+  {{end}}
   <script>
     window.RELAY_PUBLIC_URL = "{{.PublicURL}}";
   </script>
@@ -1103,9 +1144,10 @@
   {{end}}
   {{if $testFutures}}
   <script defer src="{{.TerminalPrefix}}/assets/futures-trading-control.js?v=20261209-1"></script>
-  <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261209-1"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261220-5"></script>
   {{end}}
-  <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261216-4"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/trade-controls.js?v=20261220-5"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261220-5"></script>
   {{if $testFutures}}
   <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261208-2"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-logs.js?v=20261209-5"></script>

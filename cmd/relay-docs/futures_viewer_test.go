@@ -316,6 +316,49 @@ func TestFuturesViewerWriteRejectsCrossOriginAndNonFutures(t *testing.T) {
 	}
 }
 
+func TestFuturesSettingsPreserveOperatorBoundary(t *testing.T) {
+	path := controlsPrefix + "futures/demo"
+	s, _ := viewerFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(futuresViewerHeader, futuresExecutionMode)
+		if r.URL.Path == "/v1/status" {
+			return
+		}
+		if r.URL.Path != path || r.Host != "127.0.0.1:9092" || r.Header.Get(operatorHeader) != "fixture" || r.Header.Get("Origin") != "http://127.0.0.1:9092" {
+			t.Error("wrong operator scope")
+		}
+		if !directLoopback(r) {
+			w.WriteHeader(403)
+		}
+	}))
+	s.cfg.Service.FuturesTestTradingEnabled = true
+	h, err := s.futuresViewerHandler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		addr, via string
+		want      int
+	}{
+		{"127.0.0.1:9999", "", 200},
+		{"127.0.0.1:9999", "192.0.2.1", 403},
+		{"192.0.2.1:9999", "", 403},
+	} {
+		r := httptest.NewRequest("POST", "http://127.0.0.1:9092"+futuresViewerPrefix+path, strings.NewReader("{}"))
+		r.RemoteAddr = tc.addr
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", "http://127.0.0.1:9092")
+		r.Header.Set(operatorHeader, "fixture")
+		if tc.via != "" {
+			r.Header.Set("X-Forwarded-For", tc.via)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Fatal(tc, w.Code)
+		}
+	}
+}
+
 func TestFuturesViewerTradingControlRemainsTestScoped(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		var calls atomic.Int32

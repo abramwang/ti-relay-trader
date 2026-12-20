@@ -85,6 +85,7 @@ type pageData struct {
 //go:embed web/static/research-costs.js
 //go:embed web/static/trade-terminal.css
 //go:embed web/static/trade-terminal.js
+//go:embed web/static/trade-controls.js
 var portalAssets embed.FS
 
 var apiConsoleTemplate = template.Must(template.ParseFS(portalAssets, "web/templates/api_console.html"))
@@ -425,6 +426,12 @@ func runDocsPortal(absRoot string, cfg relayconfig.Config, flagAddr string, addr
 		if err := server.bindTerminalQuery(mux, os.Getenv("RELAY_TERMINAL_TEST_QUERY_CONFIG")); err != nil {
 			logger.Error("terminal_test_query_disabled", "error", err)
 		}
+	}
+	closeControls, err := server.bindControls(mux, os.Getenv("RELAY_TERMINAL_CONTROLS_CONFIG"), apiDeps)
+	if err != nil {
+		logger.Error("terminal_controls_disabled", "error", err)
+	} else {
+		defer closeControls()
 	}
 	mux.HandleFunc("/", server.handleHome)
 	mux.HandleFunc("/healthz", server.handleHealthz)
@@ -778,6 +785,7 @@ func exitError(format string, args ...any) {
 }
 
 type portalServer struct {
+	controls                 map[string]*accountControls
 	testAccounts             []relayconfig.AccountRouteConfig
 	testLedgerEvents         bool
 	testQueryScopes          map[string]string
@@ -808,9 +816,15 @@ func (s *portalServer) handleHome(w http.ResponseWriter, r *http.Request) {
 	accountRows := portalAccountRowsHTML(s.cfg.Accounts, envLabel, accountAliases)
 	if len(s.testAccounts) > 0 {
 		accountSummary.Configured += len(s.testAccounts)
-		accountList = fmt.Sprintf("实盘 %d · 仿真只读 %d", len(s.cfg.Accounts), len(s.testAccounts))
-		accountRows = portalAccountRowsHTML(s.cfg.Accounts, "实盘", accountAliases) +
-			portalAccountRowsHTML(s.testAccounts, "仿真账本", nil)
+		accountList = fmt.Sprintf("实盘 %d · 仿真 %d", len(s.cfg.Accounts), len(s.testAccounts))
+		accountRows = portalAccountRowsHTML(s.cfg.Accounts, "实盘", accountAliases)
+		for _, a := range s.testAccounts {
+			label := "仿真账本"
+			if s.controls["test/"+a.AccountID] != nil {
+				label = "华鑫仿真"
+			}
+			accountRows += portalAccountRowsHTML([]relayconfig.AccountRouteConfig{a}, label, nil)
+		}
 		envLabel = "按账户"
 	}
 	configPath := strings.TrimSpace(s.configPath)
@@ -1002,7 +1016,9 @@ func portalAccountRowsHTML(accounts []relayconfig.AccountRouteConfig, environmen
 			queryStatus = "可查询"
 		}
 		tradingStatus := "只读"
-		if account.TradingEnabled {
+		if environment == "华鑫仿真" {
+			queryStatus, tradingStatus = "凭证解锁", "凭证解锁"
+		} else if account.TradingEnabled {
 			tradingStatus = "可交易"
 		}
 		fmt.Fprintf(
@@ -1246,6 +1262,13 @@ func (s *portalServer) handleTradeTerminal(w http.ResponseWriter, r *http.Reques
 	if !s.terminalSelection(r, templateData) {
 		http.NotFound(w, r)
 		return
+	}
+	if len(s.controls) > 0 {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		if s.controls["test/"+templateData["SelectedAccount"]] != nil && templateData["TestLedger"] != "" {
+			templateData["PaperTrading"] = "true"
+			templateData["EnvironmentLabel"] = "仿真 · 待解锁"
+		}
 	}
 	if templateData["TestLedger"] != "" && s.cfg.Service.FuturesTestViewerURL != "" {
 		templateData["FuturesViewerLabel"] = "飞泰期货 TEST"

@@ -17,6 +17,8 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"ti-relay-trader/internal/db/migrations"
+	"ti-relay-trader/internal/huaxin"
+	"ti-relay-trader/internal/huaxin/testfixture"
 	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/orderflow"
 	"ti-relay-trader/internal/redisstream"
@@ -72,8 +74,8 @@ func TestHuaxinTrialIsolated(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	receiver, raw := trialFixture(t, local)
-	sender, err := trialSender(trialPrivateFile(t, raw), receiver)
+	receiver, raw := testfixture.Profile(t, local)
+	sender, err := huaxin.Sender(testfixture.PrivateFile(t, raw), receiver)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +109,7 @@ func TestHuaxinTrialIsolated(t *testing.T) {
 		t.Fatal("WATCH conflict did not block publication")
 	}
 	change = false
-	writer := trialLedger{repo}
+	writer := huaxin.Ledger{Repository: repo}
 	service, err := orderflow.New(orderflow.Options{Config: sender, Ledger: writer, Publisher: pub})
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +120,7 @@ func TestHuaxinTrialIsolated(t *testing.T) {
 	if err != nil || submit.Replayed || submit.StreamID == "" {
 		t.Fatal("submit", err)
 	}
-	if err = verifyWorkingEvent(ctx, db, req, submit.MessageID, "current"); err == nil {
+	if err = huaxin.VerifyWorkingEvent(ctx, db, req, submit.MessageID, "current"); err == nil {
 		t.Fatal("draft qualified for cancellation")
 	}
 	body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"event","message_id":"event-1","event_type":"order.event",
@@ -131,10 +133,10 @@ func TestHuaxinTrialIsolated(t *testing.T) {
 	if res.OrderEvents != 1 || res.LedgerErrors != 0 || res.Archived != 1 {
 		t.Fatal(res)
 	}
-	if err = verifyWorkingEvent(ctx, db, req, submit.MessageID, "current"); err != nil {
+	if err = huaxin.VerifyWorkingEvent(ctx, db, req, submit.MessageID, "current"); err != nil {
 		t.Fatal("real projection", err)
 	}
-	if err = verifyWorkingEvent(ctx, db, req, submit.MessageID, "other"); err == nil {
+	if err = huaxin.VerifyWorkingEvent(ctx, db, req, submit.MessageID, "other"); err == nil {
 		t.Fatal("prior session qualified")
 	}
 	o, err := repo.GetOrder(ctx, "demo", "trial")

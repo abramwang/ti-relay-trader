@@ -8,7 +8,22 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"ti-relay-trader/internal/traffic"
 )
+
+func trafficScope(r QueryRoute) traffic.Scope {
+	return traffic.Scope{Environment: r.Env, Account: r.AccountID, FuturesRoute: string(commandRouteBytes(r))}
+}
+
+func (r *TerminalReader) Traffic(account string) (traffic.Scope, *sql.DB) {
+	for _, a := range r.manifest.Accounts {
+		if a.Scope.Route.AccountID == account {
+			return trafficScope(a.Scope.Route), r.db
+		}
+	}
+	return traffic.Scope{}, nil
+}
 
 var ErrQueryPublishUnknown = errors.New("query publication attempted or unknown; automatic resend forbidden")
 var ErrQueryPublishGate = errors.New("TEST query publication gate is closed")
@@ -95,6 +110,7 @@ type queryPublicationTransport interface {
 }
 
 type QueryPublication struct {
+	TrafficWarning   string `json:"traffic_warning,omitempty"`
 	CommandID        int64  `json:"command_id"`
 	State            string `json:"state"`
 	StreamID         string `json:"stream_id,omitempty"`
@@ -217,7 +233,11 @@ func (s *CommandStore) publishTestRegistered(ctx context.Context, scope CommandS
 	if existing != nil {
 		return publicationOutcome(*existing)
 	}
+	var warning string
 	if table == "futures_test_trade_publications" {
+		if warning, err = trafficScope(scope.Route).CheckTx(ctx, tx, command.Original.Action == "order.cancel", 1); err != nil {
+			return QueryPublication{}, err
+		}
 		if err := recheckClosePublication(ctx, tx, command, target); err != nil {
 			return QueryPublication{}, err
 		}
@@ -271,7 +291,11 @@ func (s *CommandStore) publishTestRegistered(ctx context.Context, scope CommandS
 		attempt.ObservedStreamID = entry
 		return attempt, ErrQueryPublishUnknown
 	}
-	return publicationOutcome(publicationResult(id, state, entry, reason, false))
+	final := publicationResult(id, state, entry, reason, false)
+	if state == "published" {
+		final.TrafficWarning = warning
+	}
+	return publicationOutcome(final)
 }
 
 func publicationOutcome(r QueryPublication) (QueryPublication, error) {

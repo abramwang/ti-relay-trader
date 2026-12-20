@@ -128,7 +128,7 @@
       const tickRejected=response.status===400 && body.error?.code==="BAD_REQUEST" && detail?.reason==="price_off_tick" && detail.command_published===false &&
         typeof detail.price==="string" && typeof detail.price_tick==="string" && /^\d+(?:\.\d+)?$/.test(detail.price) && /^\d+(?:\.\d+)?$/.test(detail.price_tick);
       const error = new Error(tickRejected ? `报单失败：价格 ${detail.price} 不符合最小变动价位 ${detail.price_tick}，须为其整数倍；Relay 已拒绝，未发送柜台` : body.error?.message || `HTTP ${response.status}`);
-      error.definitive = response.status === 400 || response.status===409&&detail?.reason==="trading_paused"&&detail.command_published===false;
+      error.definitive = response.status === 400 || response.status===409&&["trading_paused","traffic_blocked"].includes(detail?.reason)&&detail.command_published===false;
       error.requestMissing = response.status === 404 && body.error?.code === "NOT_FOUND" && body.error?.message === "futures order request not found";
       throw error;
     }
@@ -151,7 +151,7 @@
     const returned = r.kind === "submit" ? data.order : data;
     if (!returned || !Object.keys(original).every(k => returned[k] === original[k])) throw new Error("命令意图不匹配 · 待核对");
     if (r.kind === "submit" && !data.gateway_order_id || r.kind === "cancel" && !data.cancel_id) throw new Error("命令身份缺失 · 待核对");
-    r.result = data; r.state = data.publication.state; r.error = publicationReasons[data.publication.reason] || data.publication.reason || "";
+    r.result = data; r.state = data.publication.state; r.error = data.publication.traffic_warning || publicationReasons[data.publication.reason] || data.publication.reason || "";
   }
   async function send(kind, body, a) {
     if (busy || !window.crypto?.getRandomValues) return;

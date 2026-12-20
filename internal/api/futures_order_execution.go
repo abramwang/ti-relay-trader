@@ -13,6 +13,7 @@ import (
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/futures"
 	"ti-relay-trader/internal/httpx"
+	"ti-relay-trader/internal/traffic"
 )
 
 func (s *Server) futuresExecutionAvailable(w http.ResponseWriter, r *http.Request, write bool) bool {
@@ -127,6 +128,9 @@ func (s *Server) writeFuturesExecutionError(w http.ResponseWriter, r *http.Reque
 	var details any
 	var tickError *futures.OrderPriceTickError
 	switch {
+	case errors.Is(err, traffic.ErrBlocked), errors.Is(err, traffic.ErrUnavailable):
+		status, code, message = http.StatusConflict, httpx.CodeConflict, err.Error()
+		details = map[string]any{"reason": "traffic_blocked", "command_published": false}
 	case errors.Is(err, futures.ErrTradingPaused):
 		status, code, message = http.StatusConflict, httpx.CodeConflict, "TEST new order submissions are paused; no new command was registered or published"
 		details = map[string]any{"reason": "trading_paused", "command_published": false}

@@ -5,7 +5,22 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"ti-relay-trader/internal/traffic"
 )
+
+func (s *CommandStore) publishServiceTrade(ctx context.Context, reg CommandRegistration, target TestQueryTarget, approval TestTradeApproval, transport queryPublicationTransport) (QueryPublication, error) {
+	pub, err := s.publishTestTrade(ctx, reg.Scope, reg.CommandID, reg.Original.MessageID, target, approval, transport)
+	blocked := errors.Is(err, traffic.ErrBlocked) || errors.Is(err, traffic.ErrUnavailable)
+	if pub.CommandID != 0 || (!blocked && !errors.Is(err, ErrQueryPublishGate)) {
+		return pub, err
+	}
+	failed, e := s.recordServicePreflightFailure(ctx, reg, target, approval)
+	if blocked && failed.State == "not_published" {
+		failed.TrafficWarning = err.Error()
+	}
+	return failed, e
+}
 
 // Called only after this service's publication returned before committing an
 // attempt. An attempted/unknown publication can never take this path.

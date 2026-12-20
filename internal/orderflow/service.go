@@ -105,6 +105,7 @@ type RefreshOptions struct {
 }
 
 type SubmitOrderResult struct {
+	TrafficWarning string                           `json:"traffic_warning,omitempty"`
 	AccountID      string                           `json:"account_id"`
 	Action         string                           `json:"action"`
 	Order          trading.Order                    `json:"order"`
@@ -118,6 +119,7 @@ type SubmitOrderResult struct {
 }
 
 type CancelOrderResult struct {
+	TrafficWarning string                           `json:"traffic_warning,omitempty"`
 	AccountID      string                           `json:"account_id"`
 	Action         string                           `json:"action"`
 	Order          trading.Order                    `json:"order"`
@@ -132,6 +134,7 @@ type CancelOrderResult struct {
 }
 
 type BatchSubmitOrderResult struct {
+	TrafficWarning string                           `json:"traffic_warning,omitempty"`
 	AccountID      string                           `json:"account_id"`
 	Action         string                           `json:"action"`
 	Orders         []trading.Order                  `json:"orders"`
@@ -256,6 +259,11 @@ func (service *Service) SubmitOrder(ctx context.Context, req trading.SubmitOrder
 		return service.replayedSubmitResult(ctx, existing, normalized.IdempotencyKey, requestID)
 	}
 
+	release, warning, err := service.admit(ctx, normalized.AccountID, false, 1)
+	if err != nil {
+		return SubmitOrderResult{}, err
+	}
+	defer release()
 	messageID := service.ids.NewID("msg-order-submit")
 	if requestID == "" {
 		requestID = service.ids.NewID("req-order-submit")
@@ -322,6 +330,7 @@ func (service *Service) SubmitOrder(ctx context.Context, req trading.SubmitOrder
 		IdempotencyKey: normalized.IdempotencyKey,
 		RequestID:      requestID,
 		Published:      published,
+		TrafficWarning: warning,
 	}, nil
 }
 
@@ -420,6 +429,11 @@ func (service *Service) BatchSubmitOrders(ctx context.Context, req trading.Batch
 		return BatchSubmitOrderResult{}, fmt.Errorf("%w: batch contains both replayed and new gateway_order_id values", ErrDuplicateGatewayOrder)
 	}
 
+	release, warning, err := service.admit(ctx, normalized.AccountID, false, int64(len(orders)))
+	if err != nil {
+		return BatchSubmitOrderResult{}, err
+	}
+	defer release()
 	messageID := service.ids.NewID("msg-order-batch-submit")
 	if requestID == "" {
 		requestID = service.ids.NewID("req-order-batch-submit")
@@ -473,6 +487,7 @@ func (service *Service) BatchSubmitOrders(ctx context.Context, req trading.Batch
 		IdempotencyKey: normalized.IdempotencyKey,
 		RequestID:      requestID,
 		Published:      published,
+		TrafficWarning: warning,
 	}, nil
 }
 
@@ -556,6 +571,11 @@ func (service *Service) CancelOrder(ctx context.Context, req trading.CancelOrder
 	}
 
 	now := service.clock.Now().UTC()
+	release, warning, err := service.admit(ctx, normalized.AccountID, true, 1)
+	if err != nil {
+		return CancelOrderResult{}, err
+	}
+	defer release()
 	messageID := service.ids.NewID("msg-order-cancel")
 	requestID := strings.TrimSpace(opts.RequestID)
 	if requestID == "" {
@@ -590,6 +610,7 @@ func (service *Service) CancelOrder(ctx context.Context, req trading.CancelOrder
 		IdempotencyKey: normalized.IdempotencyKey,
 		RequestID:      requestID,
 		Published:      published,
+		TrafficWarning: warning,
 	}, nil
 }
 

@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"reflect"
+	"ti-relay-trader/internal/huaxin"
+
 	"strconv"
 	"strings"
 	"time"
@@ -22,60 +22,8 @@ import (
 	"ti-relay-trader/internal/trading"
 )
 
-var errTrialSender = errors.New("a separate private trading-enabled single-account TEST sender matching the receiver is required")
-
-func trialSender(path string, receiver config.Config) (config.Config, error) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return config.Config{}, errTrialSender
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return config.Config{}, errTrialSender
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(info, opened) || opened.Mode().Perm()&0077 != 0 {
-		return config.Config{}, errTrialSender
-	}
-	catalog, err := config.DecodeAccountRoutes(f)
-	if err != nil || len(catalog.AccountIDs()) != 1 {
-		return config.Config{}, errTrialSender
-	}
-	senders, err := catalog.SecuritiesAPIConfigs()
-	if err != nil || len(senders) != 1 {
-		return config.Config{}, errTrialSender
-	}
-	cfg := senders[0]
-	if !receiver.TestReceiveOnly() || receiver.Service.Environment != config.EnvironmentTest || len(receiver.Accounts) != 1 ||
-		cfg.Service.Environment != config.EnvironmentTest || cfg.Redis.Env != "test" || !cfg.ValidSecuritiesRegistrationScope() ||
-		!cfg.Service.SecuritiesCommandRegistration || cfg.Operations.CredentialAdminEnabled || cfg.AutoRefreshEnabled() ||
-		cfg.AccountProfile() != receiver.AccountProfile() || cfg.Worker.HealthURL != receiver.Worker.HealthURL ||
-		cfg.Redis.ProfileSourceID != receiver.Redis.ProfileSourceID || cfg.Redis.URL != receiver.Redis.URL ||
-		cfg.Database.ExpectedName != receiver.Database.ExpectedName || cfg.Database.DSN != receiver.Database.DSN || len(cfg.Accounts) != 1 {
-		return config.Config{}, errTrialSender
-	}
-	a := cfg.Accounts[0]
-	if !a.Enabled || !a.TradingEnabled || a.BrokerID != "huaxin" || a.GatewayID != a.AccountID || a.AccountID == "" || a.StreamPrefix != "relay:test:v1:huaxin:"+a.AccountID {
-		return config.Config{}, errTrialSender
-	}
-	a.TradingEnabled = false
-	if !reflect.DeepEqual(a, receiver.Accounts[0]) {
-		return config.Config{}, errTrialSender
-	}
-	return cfg, nil
-}
-
-// Permission belongs to the independent manual sender only. Do not upsert
-// its temporary settings into the worker's account or erase existing tags.
-type trialLedger struct{ *ledger.Repository }
-
-func (r trialLedger) UpsertAccount(ctx context.Context, a trading.Account) error {
-	return r.RequireReceiptAccount(ctx, a.AccountID, a.BrokerID)
-}
-
 func executeHuaxinTrial(ctx context.Context, db *sql.DB, receiver config.Config, boundary *redisstream.TestTrialBoundary, account, path string, p redisstream.TestOrderPreview, snap trialSnapshot, out *json.Encoder) error {
-	cfg, err := trialSender(path, receiver)
+	cfg, err := huaxin.Sender(path, receiver)
 	if err != nil {
 		return err
 	}
@@ -101,7 +49,7 @@ func executeHuaxinTrial(ctx context.Context, db *sql.DB, receiver config.Config,
 	}
 	price, err := strconv.ParseFloat(p.Plan.Price, 64)
 	if err != nil {
-		return errTrialSender
+		return huaxin.ErrSender
 	}
 	amount := trading.SubmitOrderRequest{AccountID: account, GatewayOrderID: id, ClientOrderID: id, IdempotencyKey: "order:" + account + ":" + id,
 		TradeDate: day, Symbol: strings.TrimSuffix(p.Plan.SecurityID, ".SH"), Exchange: trading.ExchangeSH, TradeSide: trading.TradeSideBuy,
@@ -113,21 +61,21 @@ func executeHuaxinTrial(ctx context.Context, db *sql.DB, receiver config.Config,
 		}
 		var held bool
 		if err := lock.QueryRowContext(ctx, "SELECT current_database()=$1", cfg.Database.ExpectedName).Scan(&held); err != nil || !held {
-			return errTrialSender
+			return huaxin.ErrSender
 		}
 		if submittedID == "" {
 			return checkTrialPrice(snap, p, time.Now(), cfg.Accounts[0])
 		}
-		return verifyWorkingEvent(ctx, lock, amount, submitMessage, boundary.Session)
+		return huaxin.VerifyWorkingEvent(ctx, lock, amount, submitMessage, boundary.Session)
 	}
 	publisher, err := redisstream.OpenTestTrialPublisher(cfg, guard)
 	if err != nil {
-		return errTrialSender
+		return huaxin.ErrSender
 	}
 	defer publisher.Close()
-	service, err := orderflow.New(orderflow.Options{Config: cfg, Ledger: trialLedger{repo}, Publisher: publisher})
+	service, err := orderflow.New(orderflow.Options{Config: cfg, Ledger: huaxin.Ledger{Repository: repo}, Publisher: publisher})
 	if err != nil {
-		return errTrialSender
+		return huaxin.ErrSender
 	}
 	// Check before creating the local draft as well as inside WATCH.
 	if err := publisher.Ready(ctx); err != nil {
@@ -189,28 +137,6 @@ func checkTrialLedger(ctx context.Context, tx trialLedgerReader, account, day st
 	}
 	if !clean {
 		return errors.New("today's trial ledger has activity or session continuity is unproven")
-	}
-	return nil
-}
-
-func verifyWorkingEvent(ctx context.Context, tx trialLedgerReader, req trading.SubmitOrderRequest, message, session string) error {
-	var working bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM order_events e
-		JOIN orders o USING(account_id,trade_date,gateway_order_id)
-		JOIN raw_stream_messages r ON r.stream_key=e.stream_key AND r.stream_id=e.stream_id
-		WHERE e.account_id=$1 AND e.trade_date=$2::date AND e.gateway_order_id=$3
-		  AND e.status='working' AND e.origin_message_id=$4
-		  AND r.account_id=e.account_id AND r.stream_role='event' AND r.event_type='order.event'
-		  AND r.gateway_order_id=e.gateway_order_id
-		  AND r.parse_error IS NULL AND r.origin_message_id=$4
-		  AND o.status='working' AND NOT o.is_terminal AND o.cum_filled_qty=0
-		  AND o.leaves_qty=$5 AND o.adapter_context->>'counter_session_id'=$6
-	) AND NOT EXISTS (
-		SELECT 1 FROM fills WHERE account_id=$1 AND trade_date=$2::date AND gateway_order_id=$3
-	)`, req.AccountID, req.TradeDate, req.GatewayOrderID, message, req.Qty, session).Scan(&working)
-	if err != nil || !working {
-		return errors.New("no verified working event or fill already observed; no cancel issued")
 	}
 	return nil
 }

@@ -4167,3 +4167,46 @@ tr.selected,
 }
 
 .market-futures #minuteChartStatus { display: block; white-space: normal; overflow-wrap: anywhere; font-size: 11px; }
+
+.trade-settings {
+  width: min(448px, calc(100% - 24px)); max-height: 90dvh; padding: 18px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line);
+  border-radius: 6px; font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.trade-settings::backdrop { background: rgb(7 10 16 / 64%); }
+.trade-settings [hidden], #trafficLogin[hidden] { display: none; }
+.trade-settings :is(header, footer, label), .traffic-meta, .traffic-totals, .paper-controls, #trafficLogin {
+  display: flex; align-items: center; gap: 8px; justify-content: space-between;
+}
+.trade-settings header { margin-bottom: 12px; }
+.trade-settings h2 { font-size: 16px; margin: 0; }
+.traffic-meta { color: var(--muted-soft); padding-bottom: 12px; flex-wrap: wrap; }
+.traffic-meta strong { color: var(--text); overflow-wrap: anywhere; }
+.traffic-totals { padding: 12px 0; border-block: 1px solid var(--line); margin-bottom: 12px; flex-wrap: wrap; }
+.trade-settings input { background: var(--canvas); color: var(--text); border: 1px solid var(--line); border-radius: 4px; color-scheme: dark; width: 120px; text-align: right; height: 32px; padding: 4px 8px; }
+.trade-settings label { flex-wrap: wrap; }
+#trafficLimits { display: grid; gap: 10px; }
+#trafficLogin label { flex: 1; }
+#trafficLogin input { flex: 1; min-width: 0; text-align: left; }
+.trade-settings button, .paper-controls button {
+  background: var(--panel-high); color: var(--text); padding: 0 12px; min-height: 32px;
+  border: 1px solid var(--line); border-radius: 4px; font-weight: 600;
+}
+.trade-settings [aria-label="关闭"] { width: 32px; font-size: 20px; padding: 0; }
+.trade-settings footer { margin: 6px 0; flex-wrap: wrap; }
+.trade-settings .traffic-primary { background: var(--primary); color: white; }
+.trade-settings :is(output, details, a) { display: block; margin-top: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.trade-settings output { color: #67d4ba; }
+.trade-settings output[data-error="true"], #paperSummary, #paperCancelAll, #paperPause { color: var(--warning); }
+.trade-settings a { color: #88b2ff; }
+.trade-settings summary { cursor: pointer; }
+.trade-settings button:hover:not(:disabled), .paper-controls button:hover:not(:disabled) { border-color: var(--primary); }
+@media (max-width: 1050px) {
+  #paperCancelAll { order: -1; }
+}
+.traffic-log { max-height: 38dvh; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; margin-top: 10px; line-height: 1.65; }
+.paper-controls button { flex: 1; font-size: 12px; }
+body:has(#paperCancelAll) .blotter-tabs { overflow-x: auto; }
+body:has(#paperCancelAll) .blotter-tabs > * { flex-shrink: 0; }
+body:has(#paperCancelAll) .blotter-tabs > button { white-space: nowrap; padding-inline: 10px; min-width: 56px; }
+body:has(#paperCancelAll) .risk-alert { overflow-wrap: anywhere; }

@@ -18,19 +18,23 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/huaxin"
+	"ti-relay-trader/internal/market"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/timeutil"
 	"ti-relay-trader/internal/trading"
+	"ti-relay-trader/internal/traffic"
 )
 
 type hxAction struct {
-	ID      string   `json:"id"`
-	Day     string   `json:"day"`
-	Action  string   `json:"action"`
-	Session string   `json:"session"`
-	Target  string   `json:"target"`
-	Order   hxTicket `json:"order"`
-	Limits  hxLimits `json:"limits"`
+	ID       string   `json:"id"`
+	Day      string   `json:"day"`
+	Action   string   `json:"action"`
+	Session  string   `json:"session"`
+	Target   string   `json:"target"`
+	Order    hxTicket `json:"order"`
+	Revision int64    `json:"revision"`
+	Limits   hxLimits `json:"limits"`
 }
 
 type hxRecord struct {
@@ -44,6 +48,7 @@ type hxRecord struct {
 }
 
 type hxTerminal struct {
+	market                   *market.MeridianClient
 	mu                       sync.Mutex
 	account, day, senderFile string
 	receiver                 config.Config
@@ -62,6 +67,10 @@ type hxTerminal struct {
 var hxID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var errHxAudit = errors.New("本机日志不可写或历史记录异常，停止发送")
 
+func (t *hxTerminal) scope() traffic.Scope {
+	return traffic.Scope{Environment: "test", Account: t.account}
+}
+
 func hxToday() string { return timeutil.InBusinessLocation(time.Now()).Format(time.DateOnly) }
 
 // Private, append-only operator log. It persists settings and consumed click
@@ -77,7 +86,7 @@ func (t *hxTerminal) openLog(path string) error {
 			f.Close()
 		}
 	}()
-	if !privateTrialPath(path, false) || syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+	if !huaxin.PrivatePath(path, false) || syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		return errHxAudit
 	}
 	t.log = f
@@ -92,7 +101,7 @@ func (t *hxTerminal) openLog(path string) error {
 		}
 		var e hxRecord
 		if err != nil || json.Unmarshal(line, &e) != nil || e.Account != t.account || e.At.IsZero() ||
-			(e.Settings != nil && !e.Settings.valid()) || (e.Request != nil && !hxID.MatchString(e.Request.ID)) {
+			(e.Settings != nil && !e.Settings.Valid()) || (e.Request != nil && !hxID.MatchString(e.Request.ID)) {
 			return errHxAudit
 		}
 		t.apply(e)
@@ -207,9 +216,10 @@ type hxResponse struct {
 func (t *hxTerminal) act(ctx context.Context, a hxAction) (hxResponse, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if a.Day != t.day || a.Day != hxToday() || !hxID.MatchString(a.ID) {
+	if a.Day != hxToday() || !hxID.MatchString(a.ID) {
 		return hxResponse{}, errors.New("操作身份或测评日期不匹配，请重新核对")
 	}
+	t.day = a.Day
 	if t.seen[a.ID] {
 		return hxResponse{}, errors.New("重复操作已阻断，请查原记录，不重复发送")
 	}
@@ -217,11 +227,30 @@ func (t *hxTerminal) act(ctx context.Context, a hxAction) (hxResponse, error) {
 		return hxResponse{}, err
 	}
 	var msg string
+	scope := t.scope()
+	view, err := scope.Snapshot(ctx, t.db)
+	if err != nil {
+		return hxResponse{}, err
+	}
+	t.limits, t.paused = view.Limits, view.Paused
+	if a.Action == "limits" || a.Action == "pause" || a.Action == "resume" {
+		if a.Revision != view.Revision {
+			return hxResponse{}, traffic.ErrChanged
+		}
+		if a.Action == "limits" {
+			view.Limits = a.Limits
+		} else {
+			if view.Revision == 0 {
+				return hxResponse{}, errors.New("请先保存申报阈值")
+			}
+			view.Paused = a.Action == "pause"
+		}
+		if err := scope.Save(ctx, t.db, view.Policy); err != nil {
+			return hxResponse{}, err
+		}
+	}
 	switch a.Action {
 	case "limits":
-		if !a.Limits.valid() {
-			return hxResponse{}, errors.New("阈值无效：单日 1–1000000，速率 1–1000，撤单比例 0.01%–100%")
-		}
 		msg = fmt.Sprintf("阈值已设置：单日 %d 笔，滚动 1 秒 %d 笔，全日撤单比例 %.2f%%", a.Limits.Daily, a.Limits.Second, float64(a.Limits.CancelBP)/100)
 		return hxResponse{Message: msg}, t.record(hxRecord{Category: "监测", Message: msg, Settings: &a.Limits})
 	case "pause", "resume":
@@ -237,7 +266,7 @@ func (t *hxTerminal) act(ctx context.Context, a hxAction) (hxResponse, error) {
 		l.Daily = 1000000
 		var c hxCounts
 		for i := int64(0); i <= l.Second; i++ {
-			if _, err := l.check(c, false, false); err != nil {
+			if _, err := l.Check(c, false, false, 1); err != nil {
 				msg = "本机速率自检（未发柜台，不计实测）：" + err.Error()
 				return hxResponse{Message: msg}, t.note("自检", msg)
 			}
@@ -260,6 +289,9 @@ func (t *hxTerminal) act(ctx context.Context, a hxAction) (hxResponse, error) {
 		}()
 		return hxResponse{Message: msg}, t.note("查询", msg)
 	case "submit", "cancel", "cancel-all":
+		if view.Revision == 0 {
+			return hxResponse{}, errors.New("请先保存账户申报阈值")
+		}
 		return t.trade(ctx, a)
 	default:
 		return hxResponse{}, errors.New("不支持的操作")

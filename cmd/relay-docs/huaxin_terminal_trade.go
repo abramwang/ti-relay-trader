@@ -1,13 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -16,54 +16,50 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/huaxin"
 	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/orderflow"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/trading"
+	"ti-relay-trader/internal/traffic"
 )
 
 var hxMainBoard = regexp.MustCompile(`^(60[0135][0-9]{3}\.SH|00[0-3][0-9]{3}\.SZ)$`)
 
-func hxPriceTick(ctx context.Context, security string) (string, error) {
+func (t *hxTerminal) priceTick(ctx context.Context, security string) (string, error) {
 	if !hxMainBoard.MatchString(security) {
 		return "", errors.New("证券代码或市场不匹配：本次测评仅限沪深主板股票，格式 600000.SH / 000001.SZ")
 	}
-	client := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://127.0.0.1:9092/v1/meridian/metadata/instruments?limit=100&security_ids="+url.QueryEscape(security), nil)
-	if err != nil {
-		return "", errors.New("证券目录请求失败")
-	}
-	res, err := client.Do(req)
-	if err != nil {
-		return "", errors.New("Meridian 证券目录不可用")
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	data, err := t.market.MetadataInstruments(ctx, url.Values{"security_ids": {security}, "limit": {"100"}})
+	if err != nil || data.StatusCode != 200 {
 		return "", errors.New("未取得 Meridian 证券目录")
 	}
-	return hxReadTick(io.LimitReader(res.Body, 1<<20), security)
+	raw, err := json.Marshal(data.Payload)
+	if err != nil {
+		return "", errors.New("Meridian 证券目录无效")
+	}
+	return hxReadTick(bytes.NewReader(raw), security)
 }
 
 func hxReadTick(r io.Reader, security string) (string, error) {
 	var result struct {
-		OK   bool `json:"ok"`
-		Data struct {
-			Error any `json:"error"`
-			Meta  struct {
-				Schema string `json:"schema_version"`
-			} `json:"meta"`
-			Rows []struct {
-				Security string      `json:"security_id"`
-				Type     string      `json:"instrument_type"`
-				Tick     json.Number `json:"price_tick"`
-			} `json:"data"`
+		Error any `json:"error"`
+		Meta  struct {
+			Schema string `json:"schema_version"`
+		} `json:"meta"`
+		Rows []struct {
+			Security string      `json:"security_id"`
+			Type     string      `json:"instrument_type"`
+			Tick     json.Number `json:"price_tick"`
 		} `json:"data"`
 	}
-	if json.NewDecoder(r).Decode(&result) != nil || !result.OK || result.Data.Error != nil || result.Data.Meta.Schema != "metadata_instrument.v2" ||
-		len(result.Data.Rows) != 1 || result.Data.Rows[0].Security != security || result.Data.Rows[0].Type != "stock" {
+	if json.NewDecoder(r).Decode(&result) != nil || result.Error != nil || result.Meta.Schema != "metadata_instrument.v2" ||
+		len(result.Rows) != 1 || result.Rows[0].Security != security || result.Rows[0].Type != "stock" {
 		return "", errors.New("证券代码未在 Meridian 唯一匹配主板股票")
 	}
-	return result.Data.Rows[0].Tick.String(), nil
+	return result.Rows[0].Tick.String(), nil
 }
 
 func (t *hxTerminal) gateway(ctx context.Context, conn *redis.Conn) (redisstream.HuaxinTerminalState, error) {
@@ -71,7 +67,7 @@ func (t *hxTerminal) gateway(ctx context.Context, conn *redis.Conn) (redisstream
 }
 
 func (t *hxTerminal) trade(ctx context.Context, a hxAction) (hxResponse, error) {
-	sender, err := trialSender(t.senderFile, t.receiver)
+	sender, err := huaxin.Sender(t.senderFile, t.receiver)
 	if err != nil {
 		return hxResponse{}, errors.New("华鑫仿真发送权限未核实")
 	}
@@ -81,7 +77,7 @@ func (t *hxTerminal) trade(ctx context.Context, a hxAction) (hxResponse, error) 
 	}
 	var order trading.SubmitOrderRequest
 	if !cancel {
-		price, qty, err := a.Order.validate(func(security string) (string, error) { return hxPriceTick(ctx, security) })
+		price, qty, err := a.Order.validate(func(security string) (string, error) { return t.priceTick(ctx, security) })
 		if err != nil {
 			return hxResponse{}, err
 		}
@@ -204,38 +200,32 @@ func (t *hxTerminal) dispatch(ctx context.Context, sender config.Config, a hxAct
 		return fail("华鑫仿真发送通道未配置")
 	}
 	defer pub.Close()
-	s, err := orderflow.New(orderflow.Options{Config: sender, Ledger: trialLedger{ledger.NewRepository(t.db)}, Publisher: pub})
+	s, err := orderflow.New(orderflow.Options{Config: sender, Ledger: huaxin.Ledger{Repository: ledger.NewRepository(t.db)}, Publisher: pub})
 	if err != nil || pub.Ready(ctx) != nil {
 		return fail("会话、命令流或撤单目标已变化，未发")
 	}
-	c, err := hxFlow(ctx, lock, t.account, t.day)
-	if err != nil {
-		return fail(err.Error())
-	}
-	warning, err := t.limits.check(c, cancel, t.paused)
-	if err != nil {
-		t.note("监测", a.ID+" · 拦截 · "+err.Error())
-		return fail(err.Error())
-	}
+	var warning string
 	if t.note("交易", req+" · "+a.Action+" · "+target.ID+" · 准备发送") != nil {
 		return fail(errHxAudit.Error())
 	}
 	var message, entry string
 	if !cancel {
 		r, e := s.SubmitOrder(ctx, order, orderflow.SubmitOptions{RequestID: req})
-		err, message, entry = e, r.MessageID, r.StreamID
+		err, message, entry, warning = e, r.MessageID, r.StreamID, r.TrafficWarning
 	} else {
 		r, e := s.CancelOrder(ctx, trading.CancelOrderRequest{AccountID: t.account, GatewayOrderID: target.ID, CancelID: req, IdempotencyKey: cancelKey}, orderflow.CancelOptions{RequestID: req})
-		err, message, entry = e, r.MessageID, r.StreamID
+		err, message, entry, warning = e, r.MessageID, r.StreamID, r.TrafficWarning
+	}
+	if errors.Is(err, traffic.ErrBlocked) || errors.Is(err, traffic.ErrUnavailable) {
+		t.note("监测", a.ID+" · "+err.Error())
+		return fail(err.Error())
 	}
 	if err != nil || entry == "" {
 		return hxResult{Target: target.ID, Status: "unknown", Message: req + " · 发布未证实，请查原指令，禁止重复发送"}
 	}
-	if cancel {
-		c.Cancels++
-	} else {
-		c.Orders++
+	if v, err := t.scope().Snapshot(ctx, t.db); err == nil && v.Counts != nil {
+		c := v.Counts
+		t.note("监测", fmt.Sprintf("%s · 报单 %d，撤单 %d，单日申报 %d/%d，滚动 1 秒 %d/%d · %s", req, c.Orders, c.Cancels, c.Orders+c.Cancels, v.Limits.Daily, c.Second, v.Limits.Second, warning))
 	}
-	t.note("监测", fmt.Sprintf("%s · 报单 %d，撤单 %d，单日申报 %d/%d，滚动窗口准入 %d/%d · %s", req, c.Orders, c.Cancels, c.Orders+c.Cancels, t.limits.Daily, c.Second+1, t.limits.Second, warning))
 	return hxResult{Target: target.ID, Status: "sent", Message: strings.TrimSpace(warning + " 已发，待柜台回报 · " + message + " · " + entry)}
 }

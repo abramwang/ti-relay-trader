@@ -382,6 +382,11 @@ type AssetPositionObservation struct {
 	PositionCapturedAt    *time.Time     `json:"position_captured_at,omitempty"`
 }
 
+func (repo *Repository) TrafficDB() *sql.DB {
+	db, _ := repo.exec.(*sql.DB)
+	return db
+}
+
 func NewRepository(exec Executor) *Repository {
 	return &Repository{
 		exec: exec,

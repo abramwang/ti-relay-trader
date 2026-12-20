@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
+	"ti-relay-trader/internal/huaxin"
 
 	"gopkg.in/yaml.v3"
 
@@ -32,38 +32,38 @@ func runHuaxinTrialAccess(args []string, out io.Writer) error {
 		return usage
 	}
 	target := v["sender"]
-	if !privateTrialPath(v["config"], false) || !privateTrialPath(filepath.Dir(target), true) || filepath.Clean(target) != target {
-		return errTrialSender
+	if !huaxin.PrivatePath(v["config"], false) || !huaxin.PrivatePath(filepath.Dir(target), true) || filepath.Clean(target) != target {
+		return huaxin.ErrSender
 	}
 	routes, err := loadRouteCatalog(v["config"])
 	if err != nil || len(routes.AccountIDs()) != 1 {
-		return errTrialSender
+		return huaxin.ErrSender
 	}
 	a, p, ok := routes.Resolve(v["account"])
 	if !ok || a.RedisProfile != v["profile"] || !p.TestReceiveOnly || p.Environment != config.EnvironmentTest ||
 		a.BrokerID != "huaxin" || a.GatewayID != a.AccountID || !a.Enabled || a.TradingEnabled {
-		return errTrialSender
+		return huaxin.ErrSender
 	}
 	receiver, err := routes.SecuritiesReviewConfig(a.RedisProfile)
 	if err != nil {
-		return errTrialSender
+		return huaxin.ErrSender
 	}
 	_, err = os.Lstat(target)
 	absent := os.IsNotExist(err)
 	created := false
 	if absent && enable {
 		if err := createTrialSender(target, receiver, a, p); err != nil {
-			return errTrialSender
+			return huaxin.ErrSender
 		}
 		created = true
 	}
 	enabled := !absent || created
 	if enabled {
-		if !privateTrialPath(target, false) {
-			return errTrialSender
+		if !huaxin.PrivatePath(target, false) {
+			return huaxin.ErrSender
 		}
-		if _, err := trialSender(target, receiver); err != nil {
-			return errTrialSender
+		if _, err := huaxin.Sender(target, receiver); err != nil {
+			return huaxin.ErrSender
 		}
 	}
 	return json.NewEncoder(out).Encode(map[string]any{
@@ -71,16 +71,6 @@ func runHuaxinTrialAccess(args []string, out io.Writer) error {
 		"scope": "local_test_order_trial", "sender_enabled": enabled, "created": created,
 		"broker_ready": nil, "command_published": false,
 	})
-}
-
-func privateTrialPath(path string, dir bool) bool {
-	info, err := os.Lstat(path)
-	if err != nil || !filepath.IsAbs(path) || info.Mode().Perm()&0077 != 0 ||
-		(dir && !info.IsDir()) || (!dir && !info.Mode().IsRegular()) {
-		return false
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(stat.Uid) == os.Geteuid()
 }
 
 func createTrialSender(path string, receiver config.Config, account config.AccountBinding, profile config.RouteProfile) error {
@@ -104,7 +94,7 @@ func createTrialSender(path string, receiver config.Config, account config.Accou
 	}
 	// Reuse the execution path's full comparison before exposing the file.
 	// A concurrent grant or a symlink at the target must never be replaced.
-	if _, err := trialSender(f.Name(), receiver); err != nil {
+	if _, err := huaxin.Sender(f.Name(), receiver); err != nil {
 		return err
 	}
 	return os.Link(f.Name(), path)

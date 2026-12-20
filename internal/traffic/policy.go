@@ -1,0 +1,218 @@
+package traffic
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+type Scope struct {
+	Environment, Account string
+	// For CTP this is the server's canonical route key, never a browser value.
+	FuturesRoute string
+}
+
+func (s Scope) key() string {
+	product := "securities"
+	if s.FuturesRoute != "" {
+		product = "futures"
+	}
+	return product + ":" + s.Environment + ":" + s.Account
+}
+
+type Policy struct {
+	Limits   Limits `json:"limits"`
+	Paused   bool   `json:"paused"`
+	Revision int64  `json:"revision"`
+}
+
+type State struct {
+	Policy
+	Day     string  `json:"day"`
+	Counts  *Counts `json:"counts"`
+	Problem string  `json:"problem,omitempty"`
+}
+
+type reader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+var ErrBlocked = errors.New("申报拦截")
+var ErrUnavailable = errors.New("申报统计或发布结果待核对，未发送新指令")
+var ErrChanged = errors.New("设置已被修改，请重新读取")
+
+func (s Scope) read(ctx context.Context, db reader) (Policy, error) {
+	var p Policy
+	err := db.QueryRowContext(ctx, `SELECT daily,per_second,cancel_bp,paused,revision FROM order_traffic_settings WHERE scope=$1`, s.key()).Scan(&p.Limits.Daily, &p.Limits.Second, &p.Limits.CancelBP, &p.Paused, &p.Revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Suggested values only. Never silently activate a test policy in production.
+		return Policy{Limits: Limits{Daily: 1000, Second: 20, CancelBP: 10000}}, nil
+	}
+	if err != nil || !p.Limits.Valid() {
+		return Policy{}, ErrUnavailable
+	}
+	return p, nil
+}
+
+func (s Scope) Snapshot(ctx context.Context, db *sql.DB) (State, error) {
+	p, err := s.read(ctx, db)
+	if err != nil {
+		return State{}, err
+	}
+	day, c, err := s.counts(ctx, db)
+	v := State{Policy: p, Day: day}
+	if err != nil {
+		v.Problem = err.Error()
+	} else {
+		v.Counts = &c
+	}
+	return v, nil
+}
+
+func (s Scope) Save(ctx context.Context, db *sql.DB, p Policy) error {
+	if !p.Limits.Valid() || p.Revision < 0 {
+		return errors.New("阈值无效：单日 1–1000000，速率 1–1000，撤单比例 0.01%–100%")
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return ErrUnavailable
+	}
+	defer tx.Rollback()
+	if err = s.lock(ctx, tx); err != nil {
+		return err
+	}
+	prev, err := s.read(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if p.Revision != prev.Revision {
+		return ErrChanged
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO order_traffic_settings(scope,daily,per_second,cancel_bp,paused)
+ VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope) DO UPDATE SET daily=excluded.daily,per_second=excluded.per_second,
+ cancel_bp=excluded.cancel_bp,paused=excluded.paused,revision=order_traffic_settings.revision+1,updated_at=clock_timestamp()`, s.key(), p.Limits.Daily, p.Limits.Second, p.Limits.CancelBP, p.Paused)
+	if err != nil || tx.Commit() != nil {
+		return errors.New("设置保存未确认，请核对后再操作")
+	}
+	return nil
+}
+
+// Both the legacy publisher and the registered path archive a single confirmed
+// stream entry. Never add intent and archive counts together. An unresolved
+// registration is not a confirmed publication or spare capacity.
+const securitiesFlow = `WITH t AS (SELECT statement_timestamp() AS now),
+flow AS (
+ SELECT action,received_at AS at,CASE WHEN action='order.batch.submit'
+ THEN jsonb_array_length(body#>'{payload,orders}') ELSE 1 END AS n
+ FROM raw_stream_messages,t WHERE account_id=$1 AND stream_role='cmd.trade' AND direction='in'
+ AND received_at>=date_trunc('day',t.now,'Asia/Shanghai')
+),
+unknown AS (
+ SELECT EXISTS (SELECT 1 FROM securities_command_intents i CROSS JOIN t
+ WHERE i.environment=$2 AND i.account_id=$1 AND i.registered_at>=date_trunc('day',t.now,'Asia/Shanghai')
+ AND NOT EXISTS(SELECT FROM securities_command_publications p WHERE p.command_id=i.command_id AND p.account_id=i.account_id)) AS pending
+)`
+
+const futuresFlow = `WITH t AS (SELECT statement_timestamp() AS now),
+pub AS (
+ SELECT p.action,p.finished_at,p.state FROM futures_test_trade_publications p
+ JOIN futures_commands c USING(command_id) CROSS JOIN t WHERE c.route_key=$1
+ AND coalesce(p.finished_at,p.attempted_at)>=date_trunc('day',t.now,'Asia/Shanghai')
+),
+flow AS (SELECT action,finished_at AS at,1 AS n FROM pub WHERE state='published'),
+unknown AS (SELECT EXISTS(SELECT FROM pub WHERE state='attempted') AS pending)`
+
+const totals = `
+SELECT (t.now AT TIME ZONE 'Asia/Shanghai')::date::text,
+ coalesce(sum(n) FILTER(WHERE action IN ('order.submit','order.batch.submit')),0),
+ count(*) FILTER(WHERE action='order.cancel'),
+ coalesce(sum(n) FILTER(WHERE at>t.now-interval '1 second'),0),
+ unknown.pending OR coalesce(bool_or(at>t.now OR n IS NULL OR n<1 OR action NOT IN ('order.submit','order.batch.submit','order.cancel')) FILTER(WHERE at IS NOT NULL),false)
+ FROM t CROSS JOIN unknown LEFT JOIN flow ON true GROUP BY t.now,unknown.pending`
+
+func (s Scope) counts(ctx context.Context, db reader) (string, Counts, error) {
+	var day string
+	var c Counts
+	var uncertain bool
+	query, args := securitiesFlow, []any{s.Account, s.Environment}
+	if s.FuturesRoute != "" {
+		query, args = futuresFlow, []any{s.FuturesRoute}
+	}
+	err := db.QueryRowContext(ctx, query+totals, args...).Scan(&day, &c.Orders, &c.Cancels, &c.Second, &uncertain)
+	if err != nil || uncertain {
+		return day, Counts{}, ErrUnavailable
+	}
+	return day, c, nil
+}
+
+func (s Scope) lock(ctx context.Context, tx *sql.Tx) error {
+	var ok bool
+	if tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('relay.traffic:'||$1,0))`, s.key()).Scan(&ok) != nil {
+		return ErrUnavailable
+	}
+	if !ok {
+		return fmt.Errorf("%w：同账户正在提交，请核对后再操作", ErrBlocked)
+	}
+	return nil
+}
+
+// CheckTx runs after idempotent replay detection. Keep the lock through the
+// confirmed archive (securities) or the durable attempted marker (CTP).
+func (s Scope) CheckTx(ctx context.Context, tx *sql.Tx, cancel bool, n int64) (string, error) {
+	// Accounts with no policy must not contend with concurrent publications.
+	p, err := s.read(ctx, tx)
+	if err != nil || p.Revision == 0 {
+		return "", err
+	}
+	return s.checkConfigured(ctx, tx, cancel, n)
+}
+
+func (s Scope) checkConfigured(ctx context.Context, tx *sql.Tx, cancel bool, n int64) (string, error) {
+	if err := s.lock(ctx, tx); err != nil {
+		return "", err
+	}
+	return s.Check(ctx, tx, cancel, n)
+}
+
+// Check is also used before CTP registration to reject an over-limit
+// request before allocating a close reservation. Publication rechecks it.
+func (s Scope) Check(ctx context.Context, tx reader, cancel bool, n int64) (string, error) {
+	p, err := s.read(ctx, tx)
+	if err != nil || p.Revision == 0 {
+		return "", err
+	}
+	_, c, err := s.counts(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	warn, err := p.Limits.Check(c, cancel, p.Paused, n)
+	if err != nil {
+		return "", fmt.Errorf("%w：%s", ErrBlocked, err)
+	}
+	return warn, nil
+}
+
+func (s Scope) Acquire(ctx context.Context, db *sql.DB, cancel bool, n int64) (func(), string, error) {
+	// Avoid reserving a second pool connection on accounts with no policy.
+	p, err := s.read(ctx, db)
+	if err != nil {
+		return nil, "", err
+	}
+	if p.Revision == 0 {
+		return func() {}, "", nil
+	}
+	if db.Stats().MaxOpenConnections == 1 {
+		return nil, "", ErrUnavailable
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, "", ErrUnavailable
+	}
+	warn, err := s.checkConfigured(ctx, tx, cancel, n)
+	if err != nil {
+		tx.Rollback()
+		return nil, "", err
+	}
+	return func() { tx.Rollback() }, warn, nil
+}
