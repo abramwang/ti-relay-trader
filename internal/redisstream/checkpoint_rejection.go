@@ -19,6 +19,29 @@ type ArchivedRejection struct {
 	CheckCode            string `json:"check_code"`
 	NoPositiveOrderQty   bool   `json:"no_positive_order_qty"`
 	NoPositiveLimitPrice bool   `json:"no_positive_limit_price"`
+	BatchFirstOnly       bool   `json:"batch_first_only,omitempty"`
+}
+
+func (s StreamRuntimeStatus) rejectionRef(now time.Time) (ledger.StreamRef, bool) {
+	if s.Role != SuffixEvent || s.BrokerID != "huaxin" || s.AccountID == "" || s.GatewayID == "" {
+		return ledger.StreamRef{}, false
+	}
+	id, observed, ok := s.checkpointObservation(now)
+	if !ok || !strings.HasPrefix(s.LastError, id+": "+ledger.ErrOrderNotFound.Error()+": ") {
+		return ledger.StreamRef{}, false
+	}
+	ref := ledger.StreamRef{Key: s.StreamKey, ID: id}
+	switch s.ActiveError["code"] {
+	case "CHECKPOINT_ERROR":
+		return ref, s.CheckpointErrorState == "historical_pending" || s.CheckpointErrorState == "observed_today"
+	case "MULTIPLE_CHECKPOINT_ERRORS":
+		// The first entry can be explained even though the batch remains unverified.
+		cmp, err := ledger.CompareCurrentBaselineStreamIDs(id, s.CheckpointID)
+		// PostgreSQL stores the processing time at microsecond precision, unlike the JSON timestamp.
+		return ref, s.CheckpointErrorState == "unverified" && err == nil && cmp < 0 &&
+			s.LastConsumedAt != nil && !s.LastConsumedAt.Before(observed.Truncate(time.Microsecond)) && !s.LastConsumedAt.After(now)
+	}
+	return ledger.StreamRef{}, false
 }
 
 // WithArchivedRejections runs only for the operations view, outside the
@@ -32,13 +55,11 @@ func (service *RuntimeObservability) WithArchivedRejections(ctx context.Context,
 		return snapshot
 	}
 	var refs []ledger.StreamRef
-	for _, s := range snapshot.Streams {
-		id, _ := s.ActiveError["stream_id"].(string)
-		if s.Role == SuffixEvent && s.BrokerID == "huaxin" && s.AccountID != "" && s.GatewayID != "" &&
-			(s.CheckpointErrorState == "historical_pending" || s.CheckpointErrorState == "observed_today") &&
-			s.ActiveError["code"] == "CHECKPOINT_ERROR" && validCheckpointStreamID(id) &&
-			strings.HasPrefix(s.LastError, id+": "+ledger.ErrOrderNotFound.Error()+": ") {
-			refs = append(refs, ledger.StreamRef{Key: s.StreamKey, ID: id})
+	var indexes []int
+	for i, s := range snapshot.Streams {
+		if ref, ok := s.rejectionRef(snapshot.GeneratedAt); ok {
+			refs = append(refs, ref)
+			indexes = append(indexes, i)
 		}
 	}
 	if len(refs) == 0 {
@@ -51,10 +72,10 @@ func (service *RuntimeObservability) WithArchivedRejections(ctx context.Context,
 		return snapshot
 	}
 	snapshot.Streams = slices.Clone(snapshot.Streams)
-	for i, s := range snapshot.Streams {
-		id, _ := s.ActiveError["stream_id"].(string)
-		if body, ok := events[ledger.StreamRef{Key: s.StreamKey, ID: id}]; ok {
-			snapshot.Streams[i].ArchivedRejection = s.archivedRejection(env, id, body)
+	for i, ref := range refs {
+		if body, ok := events[ref]; ok {
+			s := &snapshot.Streams[indexes[i]]
+			s.ArchivedRejection = s.archivedRejection(env, ref.ID, body)
 		}
 	}
 	return snapshot
@@ -93,6 +114,7 @@ func (s StreamRuntimeStatus) archivedRejection(env, id, body string) *ArchivedRe
 		return nil
 	}
 	gap := ArchivedRejection{
+		BatchFirstOnly:       s.ActiveError["code"] == "MULTIPLE_CHECKPOINT_ERRORS",
 		TradeDate:            date,
 		CheckCode:            ledger.OrderCheckCode(p.GatewayOrderID),
 		NoPositiveOrderQty:   firstPositiveInt(p.OrderQty, p.Qty) <= 0,

@@ -67,9 +67,17 @@ test("archived rejections show the missing field beside the original checkpoint,
   stream.archived_rejection = {trade_date:"2026-12-15", check_code:"abcd", no_positive_limit_price:true};
   assert.match(render(), /限价无有效正值/);
   assert.doesNotMatch(render(), /委托量无有效正值/);
+  stream.active_error.code = "MULTIPLE_CHECKPOINT_ERRORS";
+  stream.checkpoint_error_state = "unverified";
+  assert.match(render(), /同批多条异常 · 仅显示首条，其余待核实/);
+  assert.doesNotMatch(render(), /外部标识拒单/);
+  stream.archived_rejection.batch_first_only = true;
+  assert.match(render(), /限价无有效正值/);
+  assert.match(render(), /unverified/);
+  assert.doesNotMatch(render(), /历史未决|已恢复/);
   stream.active_error = null;
   stream.last_error = "previous alert";
-  assert.doesNotMatch(render(), /外部标识拒单|回报累计成交/);
+  assert.doesNotMatch(render(), /同批多条异常|外部标识拒单|回报累计成交/);
 });
 
 test("futures shares account table and filter; missing PEL is not zero", () => {

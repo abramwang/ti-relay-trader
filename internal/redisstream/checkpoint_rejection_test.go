@@ -31,7 +31,9 @@ func rejectionStream() StreamRuntimeStatus {
 		AccountID: "demo", BrokerID: "huaxin", GatewayID: "demo", Role: SuffixEvent,
 		StreamKey: "relay:test:v1:huaxin:demo:event", Status: "error", LastError: msg,
 		CheckpointErrorState: "historical_pending",
-		ActiveError:          map[string]any{"stream_id": "11-0", "code": "CHECKPOINT_ERROR", "message": msg},
+		CheckpointMeta:       map[string]any{"last_error_stream_id": "11-0"},
+		ActiveError: map[string]any{"stream_id": "11-0", "code": "CHECKPOINT_ERROR", "message": msg,
+			"observed_at": "2026-12-15T09:31:00+08:00"},
 	}
 }
 
@@ -92,7 +94,8 @@ func TestCheckpointRejectionIsolatedFromHealth(t *testing.T) {
 	other.StreamKey = "relay:test:v1:huaxin:other:event"
 	other.AccountID, other.GatewayID = "other", "other"
 	other.CheckpointErrorState = "unverified"
-	cached := RuntimeSnapshot{Environment: "test", Streams: []StreamRuntimeStatus{stream, other}}
+	cached := RuntimeSnapshot{Environment: "test", GeneratedAt: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC),
+		Streams: []StreamRuntimeStatus{stream, other}}
 	wrongEnv := cached
 	wrongEnv.Environment = "production"
 	service.WithArchivedRejections(context.Background(), wrongEnv)
@@ -108,6 +111,48 @@ func TestCheckpointRejectionIsolatedFromHealth(t *testing.T) {
 			got.Streams[0].LastError != stream.LastError || got.Streams[0].CheckpointErrorState != "historical_pending" {
 			t.Fatalf("unexpected snapshot: %+v, refs: %+v", got, store.refs)
 		}
+	}
+}
+
+func TestCheckpointRejectionMultipleOnlyAttestsFirst(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	consumed := now.Add(-time.Hour)
+	for name, change := range map[string]func(*StreamRuntimeStatus){
+		"valid":               func(*StreamRuntimeStatus) {},
+		"wrong error":         func(s *StreamRuntimeStatus) { s.ActiveError["message"] = "different" },
+		"wrong id":            func(s *StreamRuntimeStatus) { s.CheckpointMeta["last_error_stream_id"] = "9-0" },
+		"no time":             func(s *StreamRuntimeStatus) { delete(s.ActiveError, "observed_at") },
+		"future":              func(s *StreamRuntimeStatus) { s.ActiveError["observed_at"] = now.Add(time.Hour) },
+		"no progress":         func(s *StreamRuntimeStatus) { s.CheckpointID = "11-0" },
+		"malformed":           func(s *StreamRuntimeStatus) { s.CheckpointID = "012-0" },
+		"stale cursor":        func(s *StreamRuntimeStatus) { s.ActiveError["observed_at"] = now },
+		"missing cursor time": func(s *StreamRuntimeStatus) { s.LastConsumedAt = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := rejectionStream()
+			s.ActiveError["code"] = "MULTIPLE_CHECKPOINT_ERRORS"
+			s.LastConsumedAt, s.CheckpointID = &consumed, "12-0"
+			change(&s)
+			store := &rejectionReader{}
+			service := &RuntimeObservability{store: store}
+			service.cfg.Service.Environment = config.EnvironmentTest
+			snapshot := RuntimeSnapshot{GeneratedAt: now, Environment: "test", Streams: []StreamRuntimeStatus{s}}
+			snapshot.describeCheckpointErrors()
+			got := service.WithArchivedRejections(context.Background(), snapshot)
+			stream := got.Streams[0]
+			gap := stream.ArchivedRejection
+			if name == "valid" {
+				if gap == nil || !gap.BatchFirstOnly || !gap.NoPositiveLimitPrice || len(store.refs) != 1 {
+					t.Fatal("first rejection not identified")
+				}
+			} else if gap != nil || len(store.refs) != 0 {
+				t.Fatal("looked up a conflicting entry")
+			}
+			if stream.CheckpointErrorState != "unverified" || stream.Status != "error" ||
+				got.Summary.CheckpointErrors.Unverified != 1 || snapshot.Streams[0].ArchivedRejection != nil {
+				t.Fatal("single-entry evidence changed batch status or cached snapshot")
+			}
+		})
 	}
 }
 
@@ -165,6 +210,34 @@ func TestCurrentAccountBaselineUnmatchedExternalRejection(t *testing.T) {
 	a, b := got.Streams[0].ArchivedRejection, got.Streams[1].ArchivedRejection
 	if a == nil || b == nil || !a.NoPositiveLimitPrice || a.NoPositiveOrderQty || b.NoPositiveLimitPrice || !b.NoPositiveOrderQty {
 		t.Fatalf("archive crossed streams or lost evidence: %+v / %+v, streams: %+v", a, b, got.Streams)
+	}
+	// A later batch on the same stream has two different failures. Only its first
+	// entry is named in the persisted error, even when the cursor reaches the second.
+	noQty := strings.NewReplacer("other", "demo", "fixture", "second", "sample", "another").Replace(qty)
+	report := processLedgerStreamMessages(ctx, repo, s.StreamKey, SuffixEvent, "11-0", []redis.XMessage{
+		{ID: "12-0", Values: map[string]any{"body": noQty}},
+		{ID: "13-0", Values: map[string]any{"body": rejectedEvent}},
+	})
+	if len(report.Errors) != 2 || report.Totals.Archived != 2 {
+		t.Fatalf("unexpected rejection batch: %+v", report)
+	}
+	cursor := ledgerStreamCursor{name: s.StreamKey, role: SuffixEvent, lastID: "13-0"}
+	if err := saveLedgerCheckpoint(ctx, repo, cursor, report, slog.Default()); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := repo.GetStreamCheckpoint(ctx, s.StreamKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.LastError, s.CheckpointMeta, s.CheckpointID = cp.LastError, cp.Metadata, cp.LastStreamID
+	s.LastConsumedAt = &cp.LastProcessedAt
+	s.ActiveError, _ = cp.Metadata["active_error"].(map[string]any)
+	batch := RuntimeSnapshot{Environment: "test", GeneratedAt: time.Now(), Streams: []StreamRuntimeStatus{s}}
+	batch.describeCheckpointErrors()
+	first := service.WithArchivedRejections(ctx, batch).Streams[0].ArchivedRejection
+	if batch.Summary.CheckpointErrors.Unverified != 1 || first == nil || !first.BatchFirstOnly ||
+		!first.NoPositiveOrderQty || first.NoPositiveLimitPrice || first.CheckCode != ledger.OrderCheckCode("external-huaxin-second") {
+		t.Fatalf("did not isolate the first rejection: %+v", first)
 	}
 	for _, table := range []string{"orders", "order_events", "fills"} {
 		var n int

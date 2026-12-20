@@ -45,17 +45,9 @@ func (s StreamRuntimeStatus) checkpointErrorState(now time.Time) string {
 	if s.CheckpointErrorState == "paused_login" && s.readOnlyLoginFailure() && s.Lag == 0 {
 		return "paused_login"
 	}
-	id, _ := s.ActiveError["stream_id"].(string)
 	code, _ := s.ActiveError["code"].(string)
-	if code == "" || code == "MULTIPLE_CHECKPOINT_ERRORS" || id == "0-0" || !validCheckpointStreamID(id) ||
-		s.CheckpointMeta["last_error_stream_id"] != id || s.LastError == "" || s.ActiveError["message"] != s.LastError {
-		return "unverified"
-	}
-	observed, _ := s.ActiveError["observed_at"].(time.Time)
-	if value, ok := s.ActiveError["observed_at"].(string); ok {
-		observed, _ = time.Parse(time.RFC3339Nano, value)
-	}
-	if observed.IsZero() || observed.After(now) {
+	id, observed, ok := s.checkpointObservation(now)
+	if !ok || code == "" || code == "MULTIPLE_CHECKPOINT_ERRORS" {
 		return "unverified"
 	}
 	local := now.In(timeutil.Location())
@@ -81,4 +73,16 @@ func (s StreamRuntimeStatus) checkpointErrorState(now time.Time) string {
 		}
 	}
 	return "historical_pending"
+}
+
+// The checkpoint stores the first error in a batch, not all failed entries.
+func (s StreamRuntimeStatus) checkpointObservation(now time.Time) (string, time.Time, bool) {
+	id, _ := s.ActiveError["stream_id"].(string)
+	observed, _ := s.ActiveError["observed_at"].(time.Time)
+	if value, ok := s.ActiveError["observed_at"].(string); ok {
+		observed, _ = time.Parse(time.RFC3339Nano, value)
+	}
+	ok := id != "0-0" && validCheckpointStreamID(id) && s.CheckpointMeta["last_error_stream_id"] == id &&
+		s.LastError != "" && s.ActiveError["message"] == s.LastError && !observed.IsZero() && !observed.After(now)
+	return id, observed, ok
 }

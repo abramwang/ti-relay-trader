@@ -346,7 +346,9 @@
     const label = checkpointState(stream) || (stream.last_recovered_error?.message === message ? "recovered" : "unknown");
     const key = JSON.stringify([stream.stream_key, error?.stream_id, error?.observed_at]);
     const time = error?.observed_at ? formatTime(error.observed_at, true) : "";
-    const rejection = error && stream.archived_rejection;
+    const multiple = error?.code === "MULTIPLE_CHECKPOINT_ERRORS";
+    const archive = error && stream.archived_rejection;
+    const rejection = multiple === (archive?.batch_first_only === true) ? archive : null;
     const gaps = [];
     if (rejection?.no_positive_order_qty) gaps.push("委托量无有效正值");
     if (rejection?.no_positive_limit_price) gaps.push("限价无有效正值");
@@ -355,6 +357,7 @@
       <div>回报累计成交 0 · ${gaps.join("、")}</div>` : "";
     return `<details data-checkpoint="${escapeHTML(key)}"${expanded.has(key) ? " open" : ""}>
       <summary>${statusBadge(label)} <time>${escapeHTML(time)}</time></summary>
+      ${multiple ? "<div>同批多条异常 · 仅显示首条，其余待核实</div>" : ""}
       ${evidence}
       <div>${escapeHTML(error?.code)} ${escapeHTML(error?.stream_id)}</div>
       <div>${escapeHTML(message || "--")}</div>

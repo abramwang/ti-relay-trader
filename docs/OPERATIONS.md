@@ -410,7 +410,9 @@ DLQ 读取始终可用。审核动作使用以下接口，并写入不可变 `st
 
 **[未匹配的华鑫拒单](RUNTIME_PROCESSES.md#12月17日外部拒单归档明细发布)**：仅 `GET /v1/operations/status` 可补充 `streams[].archived_rejection`。展开事件流异常可见交易日、[委托核对码](TRADING_DAY_WORKFLOW.md#盘后采集覆盖核对)、回报累计成交 0 及委托量或限价缺有效正值的提示。描述的是该次回报与收件时的匹配结果，不是柜台拒绝原因，也不证明以后没有成交或已完成核销。
 
-仅对当日或历史单条 `order not found` 告警，按物理流名和原 entry ID 一次批量查账本归档。须匹配环境、账户、网关、日期、外部编号和完整原错误，且原文明确为终态拒单、累计成交为零。读取失败、超时、缺证或冲突时只保留原告警；不读暂停账户的登录状态。不会在 `/v1/status`、交易或收件路径增加查档。隔离复验：`RELAY_TEST_BASELINE_PATTERN='Test(CurrentAccountBaselineUnmatchedExternalRejection|CheckpointRejection)' bash scripts/test-position-baseline-postgres.sh`。
+对当日或历史单条 `order not found` 告警，按物理流名和原 entry ID 一次批量查账本归档。须匹配环境、账户、网关、日期、外部编号和完整原错误，且原文明确为终态拒单、累计成交为零。读取失败、超时、缺证或冲突时只保留原告警；不读暂停账户的登录状态。不会在 `/v1/status`、交易或收件路径增加查档。隔离复验：`RELAY_TEST_BASELINE_PATTERN='Test(CurrentAccountBaselineUnmatchedExternalRejection|CheckpointRejection)' bash scripts/test-position-baseline-postgres.sh`。
+
+候选：`MULTIPLE_CHECKPOINT_ERRORS` 保存的是同一收件批次中第一条错误的 ID 和信息，不能据此还原其他错误。若首条身份与时间一致且处理位点已经越过该条，可按上述条件只展示这一条，`archived_rejection.batch_first_only=true`。批次仍为 `unverified`，不可用累计错误数推断拒单笔数，也不能用一个样本核销整批。
 
 ## Cron 任务管理
 
