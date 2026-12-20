@@ -412,7 +412,7 @@ DLQ 读取始终可用。审核动作使用以下接口，并写入不可变 `st
 
 对当日或历史单条 `order not found` 告警，按物理流名和原 entry ID 一次批量查账本归档。须匹配环境、账户、网关、日期、外部编号和完整原错误，且原文明确为终态拒单、累计成交为零。读取失败、超时、缺证或冲突时只保留原告警；不读暂停账户的登录状态。不会在 `/v1/status`、交易或收件路径增加查档。隔离复验：`RELAY_TEST_BASELINE_PATTERN='Test(CurrentAccountBaselineUnmatchedExternalRejection|CheckpointRejection)' bash scripts/test-position-baseline-postgres.sh`。
 
-候选：`MULTIPLE_CHECKPOINT_ERRORS` 保存的是同一收件批次中第一条错误的 ID 和信息，不能据此还原其他错误。若首条身份与时间一致且处理位点已经越过该条，可按上述条件只展示这一条，`archived_rejection.batch_first_only=true`。批次仍为 `unverified`，不可用累计错误数推断拒单笔数，也不能用一个样本核销整批。
+12月20日上线：`MULTIPLE_CHECKPOINT_ERRORS` 保存的是同一收件批次中第一条错误的 ID 和信息，不能据此还原其他错误。若首条身份与时间一致且处理位点已经越过该条，可按上述条件只展示这一条，`archived_rejection.batch_first_only=true`。批次仍为 `unverified`，不可用累计错误数推断拒单笔数，也不能用一个样本核销整批。
 
 ## Cron 任务管理
 

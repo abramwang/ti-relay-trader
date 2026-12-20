@@ -135,7 +135,7 @@ relay 每个交易日需要两个稳定流程：
 
 以下为常规任务的新报告口径。[12月15日晚固定盘后发布程序](RUNTIME_PROCESSES.md#12月15日-e1-发布)，12月16日两户的发布回执和账本已只读核对。尚未切换分组执行，旧报告不回填新证据。
 
-- 候选：盘后及权威任务中成本、净值两项只读预览各自使用 `RELAY_PERFORMANCE_PREVIEW_TIMEOUT_SECONDS`，未指定时沿用显式 `RELAY_PERFORMANCE_HTTP_TIMEOUT_SECONDS`，两者皆无时为 60 秒。其他请求默认仍为 30 秒；直接运行模块不传 `--preview-timeout-seconds` 时沿用 `--timeout`。发布前先检查复核参数。`accounts[].performance.preview_timing` 记录 HTTP 超时设置及各次调用耗时，非整批时限。预览失败仍独立回读账本，不重试发布。
+- 12月20日上线：盘后及权威任务中成本、净值两项只读预览各自使用 `RELAY_PERFORMANCE_PREVIEW_TIMEOUT_SECONDS`，未指定时沿用显式 `RELAY_PERFORMANCE_HTTP_TIMEOUT_SECONDS`，两者皆无时为 60 秒。其他请求默认仍为 30 秒；直接运行模块不传 `--preview-timeout-seconds` 时沿用 `--timeout`。发布前先检查复核参数。`accounts[].performance.preview_timing` 记录 HTTP 超时设置及各次调用耗时，非整批时限。预览失败仍独立回读账本，不重试发布。
 
 - [固定盘后发布程序](OPERATIONS.md#固定盘后发布程序)后，两条任务不按源码时间重建。执行前校验失败保留采集和结算，任务失败并报告 `publisher_not_started=true`；盘后逐户 `write_status=not_started`，不把旧发布回执用于本次核对。权威任务在需要写入且未通过校验时停止轮询并要求核对。发布程序成功返回时带回校验过的 `relayctl_sha256`，不据此认定账户已发布。
 - 盘后只发布配置名单中本轮 `broker_close` 和 `close` 均成功的账户。流水线持同一绩效锁调用本机 `relayctl performance-rebuild`，随后把同日回执传给 `performance_daily --publication-report`。发布程序异常退出时转入 `--publication-failed`，查看账本、标记写入未知并保留任务失败，不重试。成本与净值的提交范围以[固定 CLI 版本](#净值原子发布)为准。
@@ -180,9 +180,9 @@ relay 每个交易日需要两个稳定流程：
 | 12-17 | 暂定 v1 → 权威日线暂定 v2，692 行成本 | 成本前序缺口，未写 NAV | 1 / 2 |
 | 12-18 | 暂定 v1 → 权威日线暂定 v2，578 行成本 | 前序成本和 NAV 缺口，ETF 资产包含及私有清算覆盖未验证，未写 NAV | 1 / 0 |
 
-债享两日的 v1、v2 回执与账本主键、版本和当日对账一致。预览有触及 30 秒 HTTP 超时的记录，不推断发布失败或断言慢点在某个下游。候选只分离预览等待时间并记录耗时，未修改公式、补算历史或写回报告。
+债享两日的 v1、v2 回执与账本主键、版本和当日对账一致。预览有触及 30 秒 HTTP 超时的记录，不推断发布失败或断言慢点在某个下游。本次发布只分离预览等待时间并记录耗时，未修改公式、补算历史或写回报告。
 
-原采集报告中两户每日费用均只统计首 500 条。候选按交易日只读遍历 14 页，计数与独立账本聚合一致：12-17 债享 868/869、富盈 2922/2926；12-18 债享 698/699、富盈 1582/1590（费用及关联均完整 / 全部费用记录）。计数不表示费用金额、净值可用性或柜台数据完整性。
+原采集报告中两户每日费用均只统计首 500 条。上线后按交易日只读遍历 14 页，计数与独立账本聚合一致：12-17 债享 868/869、富盈 2922/2926；12-18 债享 698/699、富盈 1582/1590（费用及关联均完整 / 全部费用记录）。计数不表示费用金额、净值可用性或柜台数据完整性。
 
 ## 收盘后结算
 
@@ -190,7 +190,7 @@ relay 每个交易日需要两个稳定流程：
 
 1. 14:56 起停止策略侧新增交易，或将账户切换为只读/人工确认状态；常驻账本同步继续接收尾单回报。
 2. 等待 Redis `reply/event` 流短时间稳定，并持续消费到最新 checkpoint。
-3. `post_close_capture` 对每个启用账户重新查询资金、持仓、订单、成交和费用；这一阶段只依赖 OC、Redis、Relay 和 PostgreSQL，不依赖 Meridian。候选报告中 `orders_scope/fills_scope=sample` 仅指日任务摘要抽样，受 `--query-limit` 限制。`fees_scope=ledger_pages_complete` 表示已读完同户同日账本费用分页，`queries.fees.pages` 保留每页请求号和行数。`fees_count` 是独立费用记录数，`complete_fees_count` 要求费用及关联均完整。分页异常、重复身份或完成标识不明为 `unavailable`，未请求为 `not_requested`，两者计数均为 null；只有完整空页才报 0。该统计不证明跨页事务一致、柜台费用已结清或绩效可发布。
+3. `post_close_capture` 对每个启用账户重新查询资金、持仓、订单、成交和费用；这一阶段只依赖 OC、Redis、Relay 和 PostgreSQL，不依赖 Meridian。新版报告中 `orders_scope/fills_scope=sample` 仅指日任务摘要抽样，受 `--query-limit` 限制。`fees_scope=ledger_pages_complete` 表示已读完同户同日账本费用分页，`queries.fees.pages` 保留每页请求号和行数。`fees_count` 是独立费用记录数，`complete_fees_count` 要求费用及关联均完整。分页异常、重复身份或完成标识不明为 `unavailable`，未请求为 `not_requested`，两者计数均为 null；只有完整空页才报 0。该统计不证明跨页事务一致、柜台费用已结清或绩效可发布。
 4. 将订单状态更新到终态；仍未终态的订单写入异常列表，供人工复核。
 5. 先写入 `asset_snapshots(broker_close)` 和 `position_snapshots(broker_close)`，记录实际券商捕获时间；行情故障时到此即可安全结束并等待补跑。
 6. `post_close_settlement` 从 `broker_close` 读取资金持仓，补充 Meridian 行情后写入正式 `close`，并将持仓市值与当日逆回购本金应收聚合回资产快照；不再查询 OC，也不读取可能已被次日覆盖的 current positions。逆回购只补成交时间不晚于 `broker_close.captured_at` 的本金，晚于资金快照的成交不能叠加到尚未扣款的旧现金；利息不使用预估值提前入账。`broker_close` 始终保留 OC 原始资金/持仓字段，派生快照的 `raw_payload` 同时保存原始值、估值值、估值来源和估值交易日。
