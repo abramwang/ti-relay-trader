@@ -8744,7 +8744,7 @@
       if (!previous || compactDate(input.value) === previous) input.value = day;
     }
     resetLedgerPages();
-    loadAccountData().catch(err=>showToast(err.message,"error"));
+    if (state.initialized) loadAccountData().catch(err=>showToast(err.message,"error"));
   }
 
   async function boot() {
@@ -8795,6 +8795,8 @@
         await selectMarket("DCE");
       } else {
         await loadAccounts();
+        // Apply the simulator's login date before the initial ledger request.
+        if (controls?.paper) await controls.connect();
       }
       connectEventStream();
       if (state.activeView === "trade") {

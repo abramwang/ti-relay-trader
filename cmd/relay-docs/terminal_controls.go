@@ -29,15 +29,17 @@ import (
 
 const controlsPrefix = "/terminal-controls/v1/"
 const operatorHeader = "X-Relay-Operator-Key"
+const paperAccountHeader = "X-Relay-Test-Account"
 
 type controlGrant struct {
-	Scope   string `json:"scope"`
-	Account string `json:"account"`
-	Origin  string `json:"origin"`
-	Digest  string `json:"access_sha256"`
-	Routes  string `json:"routes,omitempty"`
-	Profile string `json:"profile,omitempty"`
-	Sender  string `json:"sender,omitempty"`
+	Scope          string `json:"scope"`
+	Account        string `json:"account"`
+	Origin         string `json:"origin"`
+	IntranetOrigin string `json:"intranet_origin,omitempty"`
+	Digest         string `json:"access_sha256"`
+	Routes         string `json:"routes,omitempty"`
+	Profile        string `json:"profile,omitempty"`
+	Sender         string `json:"sender,omitempty"`
 }
 type accountControls struct {
 	grant  controlGrant
@@ -140,6 +142,13 @@ func (s *portalServer) bindControls(mux *http.ServeMux, path string, deps api.De
 	}()
 	for _, g := range grants {
 		key := g.Scope + "/" + g.Account
+		if g.IntranetOrigin != "" {
+			u, err := url.Parse(g.IntranetOrigin)
+			if g.Scope != "test" || err != nil || u.Hostname() == "" || u.User != nil ||
+				g.IntranetOrigin != "http://"+u.Host || strings.Contains(u.Host, "*") {
+				return nil, errControls
+			}
+		}
 		u, e := url.Parse(g.Origin)
 		digest, err := hex.DecodeString(g.Digest)
 		if e != nil || u.Hostname() == "" || u.User != nil || g.Origin != u.Scheme+"://"+u.Host ||
@@ -199,7 +208,48 @@ func directLoopback(r *http.Request) bool {
 	return err == nil && net.ParseIP(ip).IsLoopback() && r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == ""
 }
 
+// This grant trusts the private network, not a browser-supplied address.
+// Forwarding headers can only disqualify a connection, never admit one.
+func (c *accountControls) intranet(r *http.Request) bool {
+	if c.paper == nil || c.grant.Scope != "test" || r.TLS != nil ||
+		c.grant.IntranetOrigin != "http://"+r.Host || len(r.Header.Values("Forwarded")) != 0 {
+		return false
+	}
+	private := func(addr string) bool {
+		ip := net.ParseIP(strings.TrimSpace(addr))
+		return ip.IsPrivate() || ip.IsLoopback()
+	}
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || !private(peer) {
+		return false
+	}
+	for _, header := range []string{"X-Forwarded-For", "X-Real-IP"} {
+		for _, value := range r.Header.Values(header) {
+			for _, addr := range strings.Split(value, ",") {
+				if !private(addr) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 func (c *accountControls) authorized(r *http.Request) bool {
+	if accounts := r.Header.Values(paperAccountHeader); len(accounts) != 0 {
+		if len(accounts) != 1 || accounts[0] != c.grant.Account || len(r.Header.Values(operatorHeader)) != 0 || !c.intranet(r) {
+			return false
+		}
+		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+			return false
+		}
+		origins := r.Header.Values("Origin")
+		if r.Method == http.MethodGet && len(origins) == 0 {
+			return true
+		}
+		return len(origins) == 1 && origins[0] == c.grant.IntranetOrigin &&
+			(r.Method == http.MethodGet || r.Method == http.MethodPost && r.Header.Get("Content-Type") == "application/json")
+	}
 	u, err := url.Parse(c.grant.Origin)
 	if err != nil || r.Host != u.Host || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 		return false

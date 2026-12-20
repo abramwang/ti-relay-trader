@@ -3,30 +3,36 @@
 window.createTradeControls = ({scope, account, changed, refresh, log, toast}) => {
   const el = id => document.getElementById(id);
   const dialog = el("trafficSettings"), paper = !!el("paperAccess");
+  const intranet = scope === "test" && el("paperAccess")?.dataset.intranet === "true";
   const prefix = document.body.dataset.terminalPrefix || "";
   let id = "", secret = "", view = null, busy = false, epoch = 0, loading = null;
+  let readError = "";
   const current = () => id && id === account();
+  const access = () => intranet || (!!secret && window.isSecureContext);
   const active = () => current() && view && !view.problem && view.counts && view.revision > 0;
   const notice = (msg, error = false) => {
     el("trafficNotice").textContent = msg;
     el("trafficNotice").dataset.error = String(error);
   };
-  function lock() {
+  function lock(error = "") {
     epoch++;
     secret = "";
     view = null;
-    el("trafficCredential").value = "";
+    readError = error;
+    if (!intranet) {
+      el("trafficCredential").value = "";
+      el("trafficLogin").hidden = false;
+    }
     el("trafficDay").textContent = "";
-    el("trafficLogin").hidden = false;
     el("trafficEditor").hidden = true;
     if (paper) el("paperLog").textContent = "";
-    notice("");
+    notice(error, !!error);
     sync();
   }
   function sync() {
     el("trafficSave").disabled = busy || !view;
     if (paper) {
-      el("paperAccess").textContent = secret ? "申报设置" : "解锁仿真";
+      el("paperAccess").textContent = access() ? "申报设置" : "解锁仿真";
       el("paperPause").disabled = busy || !view?.revision;
       el("paperPause").textContent = view?.paused ? "恢复报单" : "暂停报单";
       el("paperBalances").disabled = el("paperActivity").disabled = busy || !view;
@@ -38,11 +44,12 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
     changed();
   }
   async function request(action) {
-    if (!current() || !secret || !window.isSecureContext) throw new Error("需要 HTTPS 或本机安全连接和账户操作凭证");
+    if (!current() || !access()) throw new Error("当前入口未开放该账户操作");
     const path = prefix + "/terminal-controls/v1/" + scope + "/" + encodeURIComponent(id);
+    const headers = intranet ? {"X-Relay-Test-Account":id} : {"X-Relay-Operator-Key":secret};
     const res = await fetch(path, {
-      method: action ? "POST" : "GET", credentials: "omit", redirect: "error", cache: "no-store",
-      headers: {"Content-Type":"application/json", "X-Relay-Operator-Key":secret},
+      method: action ? "POST" : "GET", mode: "same-origin", credentials: "omit", redirect: "error", cache: "no-store",
+      headers: {"Content-Type":"application/json", ...headers},
       body: action ? JSON.stringify(action) : undefined,
       signal: AbortSignal.timeout(action ? 70000 : 8000)
     });
@@ -52,7 +59,7 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
     return data;
   }
   function render(edit) {
-    el("trafficLogin").hidden = true;
+    if (!intranet) el("trafficLogin").hidden = true;
     el("trafficEditor").hidden = false;
     el("trafficDay").textContent = view.day;
     const c = view.counts;
@@ -73,19 +80,20 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
     }
   }
   async function load(edit = false) {
-    if (!secret || loading === epoch || !current()) return;
+    if (!access() || loading === epoch || !current()) return;
     const seq = epoch;
     loading = seq;
     try {
       const data = await request();
       if (seq !== epoch || !current()) return;
       if (data.account !== id || !data.limits) throw new Error("账户不匹配");
+      const first = !view;
       view = data;
-      render(edit);
+      readError = "";
+      render(edit || first);
     } catch (err) {
       if (seq !== epoch) return;
-      lock();
-      notice(err.message, true);
+      lock(err.message);
     } finally {
       if (loading === seq) loading = null;
       if (seq === epoch) sync();
@@ -98,12 +106,19 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
     const paperAccount = scope === "test" && JSON.parse(document.body.dataset.testDirectory).find(a=>a.account_id===id);
     el("trafficAccount").textContent = (paperAccount?.alias || ({production:"实盘",test:"华鑫仿真",futures:"期货仿真"})[scope])+" · "+id;
     dialog.showModal();
-    if (!window.isSecureContext) {
+    if (!intranet && !window.isSecureContext) {
       el("trafficLogin").hidden = true;
-      notice("当前 HTTP 连接不支持凭证解锁，请使用本机或 HTTPS 入口", true);
+      notice("当前入口未开放该账户操作", true);
       return;
     }
-    if (secret && !busy) { epoch++; load(true); }
+    if (access() && !busy) {
+      if (!view) {
+        notice("正在读取申报设置");
+        if (loading === epoch) return;
+      }
+      epoch++;
+      load(true);
+    }
   }
   async function act(action, extra = {}) {
     if (busy || !view || !current()) return;
@@ -140,14 +155,16 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
   }
   el("trafficSettingsButton").addEventListener("click", open);
   document.querySelectorAll(".trade-settings [data-dismiss]").forEach(b=>b.addEventListener("click",()=>b.closest("dialog").close()));
-  el("trafficLock").onclick = lock;
-  el("trafficLogin").onsubmit = e=>{
-    e.preventDefault();
-    if (loading === epoch) return;
-    secret = el("trafficCredential").value;
-    el("trafficCredential").value = "";
-    load(true);
-  };
+  if (!intranet) {
+    el("trafficLock").onclick = () => lock();
+    el("trafficLogin").onsubmit = e=>{
+      e.preventDefault();
+      if (loading === epoch) return;
+      secret = el("trafficCredential").value;
+      el("trafficCredential").value = "";
+      load(true);
+    };
+  }
   el("trafficLimits").onsubmit = e=>{
     e.preventDefault();
     const limits = {daily:el("trafficDaily").valueAsNumber,second:el("trafficSecond").valueAsNumber,
@@ -173,14 +190,14 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
     };
     setInterval(()=>{if (!document.hidden && !busy && !dialog.open) load();}, 5000);
   }
-  window.addEventListener("pagehide",lock);
+  window.addEventListener("pagehide",()=>lock());
   return {
     paper,
     day:()=>current() && view?.day || "",
     ready:()=>paper && !busy && !!active() && !view.paused && view.gateway.submit,
-    unlocked:()=>!!secret && current(),
+    unlocked:()=>access() && current(),
     message:()=>{
-      if (!view) return secret?"正在核对仿真账户":"请解锁本账户的仿真操作";
+      if (!view) return readError || (access()?"正在核对仿真账户":"请解锁本账户的仿真操作");
       if (busy) return "操作处理中";
       if (view.problem) return view.problem;
       if (view.paused) return "新报单已暂停";
@@ -192,6 +209,12 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
     canCancel:target=>paper && !busy && !!active() && view.gateway.cancel && view.targets?.some(r=>r.id===target),
     cancel:target=>act("cancel",{target}),
     submit:order=>act("submit",{order}),
+    connect:()=>{
+      if (intranet && !id && account() === document.body.dataset.selectedAccount) {
+        id = account();
+        return load(true);
+      }
+    },
     reset:()=>{if (id && !current()) { id = ""; lock(); dialog.close(); }}
   };
 };

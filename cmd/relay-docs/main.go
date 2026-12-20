@@ -1265,9 +1265,13 @@ func (s *portalServer) handleTradeTerminal(w http.ResponseWriter, r *http.Reques
 	}
 	if len(s.controls) > 0 {
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
-		if s.controls["test/"+templateData["SelectedAccount"]] != nil && templateData["TestLedger"] != "" {
+		if c := s.controls["test/"+templateData["SelectedAccount"]]; c != nil && templateData["TestLedger"] != "" {
 			templateData["PaperTrading"] = "true"
 			templateData["EnvironmentLabel"] = "仿真 · 待解锁"
+			if c.intranet(r) {
+				templateData["PaperIntranet"] = "true"
+				templateData["EnvironmentLabel"] = "华鑫仿真"
+			}
 		}
 	}
 	if templateData["TestLedger"] != "" && s.cfg.Service.FuturesTestViewerURL != "" {

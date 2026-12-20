@@ -3,6 +3,7 @@
 import os
 import re
 import sys
+from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,6 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 
 def verify(browser, base, width, height, *, notifications=False, authorized=False, controls=False):
     page = browser.new_page(viewport={"width": width, "height": height})
+    intranet = urlsplit(base).hostname == "terminal.test"
     page.set_default_timeout(6000)
     errors = []
     calls = []
@@ -79,13 +81,20 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             if len(refreshes) == 6:
                 reply.update(state="blocked", positions={"state": "blocked", "problem": "batch_asset_superseded_or_stale"})
             return route.fulfill(json=reply)
+        if controls and path.startswith("/terminal-controls/") and intranet:
+            assert "x-relay-operator-key" not in route.request.headers
+            assert route.request.headers["x-relay-test-account"] == path.split("/")[-1]
+            if route.request.method == "POST":
+                assert route.request.headers["origin"] == base
         if controls and path == "/terminal-controls/v1/test/00000002" and url.netloc == urlsplit(base).netloc:
-            assert route.request.headers["x-relay-operator-key"] == "second-" * 5
+            if not intranet:
+                assert route.request.headers["x-relay-operator-key"] == "second-" * 5
             assert route.request.method == "GET"
             return route.fulfill(json=dict(policy, account="00000002", day="2045-08-06",
                                            paused=False, targets=[], gateway=dict(broker=True, session="S2", submit=True, cancel=True)))
         if controls and path == "/terminal-controls/v1/test/paper" and url.netloc == urlsplit(base).netloc:
-            assert route.request.headers["x-relay-operator-key"] == "fixture-" * 5
+            if not intranet:
+                assert route.request.headers["x-relay-operator-key"] == "fixture-" * 5
             if route.request.method == "GET":
                 return route.fulfill(json=policy)
             data = route.request.post_data_json
@@ -106,6 +115,16 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
         if path == "/trade" and authorized:
             return route.continue_(headers={**route.request.headers, "X-Relay-Test-Query-Access": "fixture-" * 5})
         if path == "/trade" or path.startswith("/assets/") or path == "/":
+            if intranet:
+                # Keep the real HTTP origin in Chromium; serve only from the
+                # loopback fixture, independently of machine DNS and proxies.
+                conn = HTTPConnection("127.0.0.1", url.port, timeout=5)
+                try:
+                    conn.request("GET", path + ("?" + url.query if url.query else ""), headers={"Host": url.netloc})
+                    res = conn.getresponse()
+                    return route.fulfill(status=res.status, content_type=res.getheader("Content-Type"), body=res.read())
+                finally:
+                    conn.close()
             return route.continue_()
         if path == "/favicon.ico":
             return route.fulfill(status=204)
@@ -183,12 +202,21 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
 
     try:
         if controls:
-            page.goto(base + "/trade?terminal_account=paper&terminal_scope=test#trade")
+            response = page.goto(base + "/trade?terminal_account=paper&terminal_scope=test#trade")
+            assert response and response.ok and page.locator("#orderAccount").count(), (
+                page.url, response and response.status, page.content()[:450])
             expect(page.locator("#orderAccount")).to_have_value("paper")
-            expect(page.locator("#submitOrderButton")).to_be_disabled()
+            if intranet:
+                assert not page.evaluate("window.isSecureContext")
+                expect(page.locator("#trafficLogin, #trafficCredential, #trafficLock")).to_have_count(0)
+                expect(page.locator("#submitOrderButton")).to_be_enabled()
+                assert not actions
+            else:
+                expect(page.locator("#submitOrderButton")).to_be_disabled()
             page.click("#trafficSettingsButton")
-            page.fill("#trafficCredential", "fixture-" * 5)
-            page.click("#trafficLogin button")
+            if not intranet:
+                page.fill("#trafficCredential", "fixture-" * 5)
+                page.click("#trafficLogin button")
             expect(page.locator("#trafficOrders")).to_have_text("22")
             page.fill("#trafficRatio", "25.50")
             page.click("#trafficSave")
@@ -226,9 +254,13 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             expect(page.locator("#orderAccount")).to_have_value("00000002")
             expect(page.locator("#paperCancelAll")).to_be_disabled()
             page.click("#trafficSettingsButton")
-            expect(page.locator("#trafficCredential")).to_have_value("")
-            page.fill("#trafficCredential", "second-" * 5)
-            page.click("#trafficLogin button")
+            if intranet:
+                expect(page.locator("#trafficLogin, #trafficCredential, #trafficLock")).to_have_count(0)
+                expect(page.locator("#paperAccess")).to_have_text("申报设置")
+            else:
+                expect(page.locator("#trafficCredential")).to_have_value("")
+                page.fill("#trafficCredential", "second-" * 5)
+                page.click("#trafficLogin button")
             expect(page.locator("#trafficDay")).to_have_text("2045-08-06")
             page.keyboard.press("Escape")
             expect(page.locator("#ordersTradeDate")).to_have_value("20450806")
@@ -237,6 +269,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             expect(page.locator("#paperCancelAll")).to_be_disabled()
             page.wait_for_function("() => window.paperStream?.path?.endsWith('account_id=00000002')")
             assert any(p.endswith("/history/orders") and q.get("trade_date") == ["20450806"] for p, q in counter_calls)
+            if intranet:
+                assert all(q.get("trade_date") == ["20450806"] for p, q in counter_calls if p.endswith("/orders"))
             screenshot("dual-account")
             assert not errors, errors
             return
@@ -438,6 +472,7 @@ if __name__ == "__main__":
         browser = p.chromium.launch(headless=True)
         for viewport in ((1440, 900), (390, 844)):
             verify(browser, sys.argv[4], *viewport, notifications=True, controls=True)
+            verify(browser, sys.argv[4].replace("127.0.0.1", "terminal.test"), *viewport, notifications=True, controls=True)
         for viewport in ((1440, 900), (390, 844)):
             verify(browser, sys.argv[1], *viewport)
         verify(browser, sys.argv[2], 1440, 900, notifications=True)

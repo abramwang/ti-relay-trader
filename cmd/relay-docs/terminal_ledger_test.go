@@ -296,7 +296,12 @@ func TestTerminalAccountBrowser(t *testing.T) {
 			second.AccountID, second.GatewayID, second.StreamPrefix = "00000002", "00000002", "relay:test:v1:huaxin:00000002"
 			second.Alias, second.CounterTradeDate = "华鑫 7×24", true
 			s.testAccounts = append(s.testAccounts, second)
-			s.controls = map[string]*accountControls{"test/paper": {}, "test/00000002": {}}
+			s.controls = map[string]*accountControls{}
+			origin := "http://" + strings.Replace(server.Listener.Addr().String(), "127.0.0.1", "terminal.test", 1)
+			for _, a := range s.testAccounts {
+				s.controls["test/"+a.AccountID] = &accountControls{paper: &hxTerminal{},
+					grant: controlGrant{Scope: "test", Account: a.AccountID, IntranetOrigin: origin}}
+			}
 		}
 		if query {
 			digest := sha256.Sum256([]byte(proxyFixture()))
