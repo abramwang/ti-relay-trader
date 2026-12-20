@@ -126,6 +126,9 @@ func comparePerformanceDay(item performanceRebuildItem, current []ledger.Perform
 		}
 		out.ChangedNAVFields = fields
 	}
+	if later && changesNAVBasis(out.Current, candidate) {
+		out.Flags = append(out.Flags, "later_days_require_nav_review")
+	}
 	if err := out.compareCosts(account, day, stored, item.Cost.Positions); err != nil {
 		return nil, err
 	}

@@ -55,7 +55,7 @@ func TestCompareCurrentPerformance(t *testing.T) {
 	got, err = comparePerformanceDay(item, current, []ledger.NAVReconciliation{old}, rows, true)
 	want := []string{"cumulative_nav", "pnl_components.market_valuation.external", "pnl_components.market_valuation.price_source"}
 	if err != nil || !slices.Equal(got.ChangedNAVFields, want) || len(got.CostChanges) != 0 ||
-		got.Reconciliation != nil || !slices.Equal(got.Flags, []string{"missing_current_reconciliation"}) {
+		got.Reconciliation != nil || !slices.Equal(got.Flags, []string{"missing_current_reconciliation", "later_days_require_nav_review"}) {
 		t.Fatalf("incorrect NAV changes: %+v %v", got, err)
 	}
 	rec.ReviewedBy, rec.ObservedTradeDate = "fixture", "2026-10-12"
@@ -64,7 +64,7 @@ func TestCompareCurrentPerformance(t *testing.T) {
 	got, err = comparePerformanceDay(item, current, []ledger.NAVReconciliation{rec}, rows, true)
 	if err != nil || len(got.CostChanges) != 3 || !slices.Equal(got.CostChanges[0].Fields, []string{"buy_fee"}) ||
 		got.CostChanges[1].Kind != "stored_only" || got.CostChanges[2].Kind != "preview_only" ||
-		!slices.Equal(got.Flags, []string{"reviewed_reconciliation", "different_observation_day", "later_days_require_cost_review"}) {
+		!slices.Equal(got.Flags, []string{"reviewed_reconciliation", "different_observation_day", "later_days_require_nav_review", "later_days_require_cost_review"}) {
 		t.Fatalf("missing changes: %+v %v", got, err)
 	}
 	got, err = comparePerformanceDay(item, nil, nil, rows, false)

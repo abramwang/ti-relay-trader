@@ -43,6 +43,22 @@ func publishPerformanceDay(ctx context.Context, db *sql.DB, options performance.
 	}
 	defer tx.Rollback()
 	repo := ledger.NewRepository(tx)
+	// Remember the current version before the service stages its replacement.
+	// A cash-only correction can break the next day even with identical costs.
+	later, err := hasLaterPerformance(ctx, tx, item.AccountID, item.TradeDate)
+	if err != nil {
+		return err
+	}
+	var current *ledger.PerformanceNAV
+	if later {
+		rows, err := repo.ListPerformanceNAVs(ctx, item.AccountID, item.TradeDate, item.TradeDate)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 1 {
+			current = &rows[0]
+		}
+	}
 	options.Store = repo
 	service, err := performance.New(options)
 	if err != nil {
@@ -60,7 +76,10 @@ func publishPerformanceDay(ctx context.Context, db *sql.DB, options performance.
 		*item = staged
 		return nil
 	}
-	rows, err := publishDayCosts(ctx, tx, &staged)
+	if later && staged.NAV.Publication == "created" && changesNAVBasis(current, staged.NAV.NAV) {
+		return fmt.Errorf("%w: later performance days require an explicit NAV review", ledger.ErrNAVConflict)
+	}
+	rows, err := publishDayCosts(ctx, tx, &staged, later)
 	if err != nil {
 		return fmt.Errorf("publish costs: %w", err)
 	}
@@ -72,7 +91,15 @@ func publishPerformanceDay(ctx context.Context, db *sql.DB, options performance.
 	return nil
 }
 
-func publishDayCosts(ctx context.Context, tx *sql.Tx, item *performanceRebuildItem) ([]ledger.PositionCostState, error) {
+func changesNAVBasis(old *ledger.PerformanceNAV, next ledger.PerformanceNAV) bool {
+	return old == nil || old.FormulaVersion != next.FormulaVersion || old.Status != next.Status ||
+		old.OpenEconomicNAV != next.OpenEconomicNAV || old.CloseEconomicNAV != next.CloseEconomicNAV ||
+		old.ExternalNetFlow != next.ExternalNetFlow || old.SettlementAdjustment != next.SettlementAdjustment ||
+		old.AccountDayPnL != next.AccountDayPnL || old.ReturnDenominator != next.ReturnDenominator ||
+		old.DailyReturn != next.DailyReturn || old.CumulativeNAV != next.CumulativeNAV
+}
+
+func publishDayCosts(ctx context.Context, tx *sql.Tx, item *performanceRebuildItem, later bool) ([]ledger.PositionCostState, error) {
 	if !performanceResultPublishable(item.Cost.Status, item.NAV.Status) ||
 		(item.NAV.Publication != "created" && item.NAV.Publication != "reused") || item.NAV.NAV.Version < 1 ||
 		item.Cost.AccountID != item.AccountID || item.Cost.TradeDate != item.TradeDate ||
@@ -99,7 +126,6 @@ func publishDayCosts(ctx context.Context, tx *sql.Tx, item *performanceRebuildIt
 		byKey[key{row.CostBucket, row.Symbol, row.Exchange}] = row
 	}
 	rows := make([]ledger.PositionCostState, len(item.Cost.Positions))
-	changed := false
 	for i, row := range item.Cost.Positions {
 		if row.AccountID != item.AccountID || row.TradeDate != item.TradeDate || !performanceCostPublishable(row.Status) {
 			return nil, ledger.ErrInvalidLedgerInput
@@ -124,15 +150,8 @@ func publishDayCosts(ctx context.Context, tx *sql.Tx, item *performanceRebuildIt
 				return nil, fmt.Errorf("%w: stored cost differs on NAV replay", ledger.ErrNAVConflict)
 			}
 		}
-		if !changed {
-			later, err := hasLaterPerformance(ctx, tx, item.AccountID, item.TradeDate)
-			if err != nil {
-				return nil, err
-			}
-			if later {
-				return nil, fmt.Errorf("%w: later performance days require an explicit cost review", ledger.ErrNAVConflict)
-			}
-			changed = true
+		if later {
+			return nil, fmt.Errorf("%w: later performance days require an explicit cost review", ledger.ErrNAVConflict)
 		}
 		rows[i], err = repo.UpsertPositionCostState(ctx, row)
 		if err != nil {

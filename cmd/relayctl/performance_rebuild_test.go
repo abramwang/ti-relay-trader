@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -232,8 +233,7 @@ func TestRebuildDayIsolated(t *testing.T) {
 	}
 	m.close = 12
 	changed := compare("900004")
-	if len(changed.CostChanges) != 2 || !changed.LaterDays || len(changed.Flags) != 1 ||
-		changed.Flags[0] != "later_days_require_cost_review" {
+	if len(changed.CostChanges) != 2 || !changed.LaterDays || !slices.Contains(changed.Flags, "later_days_require_cost_review") {
 		t.Fatalf("missed later row conflict: %+v", changed)
 	}
 	if _, err := run("900004"); !errors.Is(err, ledger.ErrNAVConflict) {
@@ -241,4 +241,63 @@ func TestRebuildDayIsolated(t *testing.T) {
 	}
 	check("900004", 3, 1)
 	check("900001", 2, 2)
+
+	// A cash correction can alter the NAV chain without touching a single
+	// position cost. The later day below deliberately has no costs.
+	prepare("900005", 1000)
+	base, err := run("900005")
+	if err != nil || !base.NAV.Persisted {
+		t.Fatalf("seed cash case: %v", err)
+	}
+	next := base.NAV.NAV
+	next.TradeDate = "2026-10-12"
+	next.PerformanceNAVPK = 0
+	if _, err := repo.UpsertPerformanceNAV(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := run("900005")
+	if err != nil || replay.NAV.Publication != "reused" {
+		t.Fatalf("historical idempotent replay: %v", err)
+	}
+	prepare("900005", 1001)
+	cash := compare("900005")
+	if len(cash.CostChanges) != 0 || !cash.LaterDays || !slices.Contains(cash.ChangedNAVFields, "cumulative_nav") ||
+		!slices.Contains(cash.Flags, "later_days_require_nav_review") {
+		t.Fatalf("expected a NAV-only difference: %+v", cash)
+	}
+	if result, err := run("900005"); !errors.Is(err, ledger.ErrNAVConflict) {
+		t.Fatalf("changed historical NAV under a later day: %v publication=%q cumulative=%v -> %v",
+			err, result.NAV.Publication, base.NAV.NAV.CumulativeNAV, result.NAV.NAV.CumulativeNAV)
+	}
+	unchanged := compare("900005")
+	if unchanged.Current.PerformanceNAVPK != base.NAV.NAV.PerformanceNAVPK || unchanged.Reconciliation.ID != base.NAV.Reconciliation.ReconciliationID {
+		t.Fatal("rejected historical change replaced NAV or reconciliation")
+	}
+	// A metadata-only revision must still go through the original cost guard.
+	prepare("900005", 1000)
+	exec("UPDATE performance_nav_versions SET source='fixture.old' WHERE account_id='900005' AND trade_date='2026-10-09'")
+	exec("UPDATE performance_position_cost_states SET buy_fee=1 WHERE account_id='900005' AND symbol='600001'")
+	if _, err := run("900005"); !errors.Is(err, ledger.ErrNAVConflict) || !strings.Contains(err.Error(), "cost review") {
+		t.Fatalf("unchanged NAV bypassed historical cost check: %v", err)
+	}
+	exec("UPDATE performance_position_cost_states SET buy_fee=0 WHERE account_id='900005' AND symbol='600001'")
+	metadata, err := run("900005")
+	if err != nil || metadata.NAV.Publication != "created" || metadata.NAV.NAV.CumulativeNAV != base.NAV.NAV.CumulativeNAV {
+		t.Fatalf("metadata-only revision: %v publication=%q", err, metadata.NAV.Publication)
+	}
+
+	// No stored cost positions, including a new empty account day, must not
+	// disable the guard when a later NAV has already been published.
+	prepare("900006", 1000)
+	exec("DELETE FROM position_snapshots WHERE account_id='900006'")
+	next.AccountID = "900006"
+	if _, err := repo.UpsertPerformanceNAV(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("900006"); !errors.Is(err, ledger.ErrNAVConflict) || !strings.Contains(err.Error(), "NAV review") {
+		t.Fatalf("new historical day with no cost rows: %v", err)
+	}
+	if got := compare("900006"); got.Current != nil || got.StoredRows != 0 || got.PreviewRows != 0 {
+		t.Fatalf("new historical day unexpectedly present: %+v", got)
+	}
 }
