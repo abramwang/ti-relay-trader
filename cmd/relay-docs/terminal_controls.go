@@ -2,10 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,25 +26,21 @@ import (
 )
 
 const controlsPrefix = "/terminal-controls/v1/"
-const operatorHeader = "X-Relay-Operator-Key"
-const paperAccountHeader = "X-Relay-Test-Account"
+const controlAccountHeader = "X-Relay-Control-Account"
 
 type controlGrant struct {
-	Scope          string `json:"scope"`
-	Account        string `json:"account"`
-	Origin         string `json:"origin"`
-	IntranetOrigin string `json:"intranet_origin,omitempty"`
-	Digest         string `json:"access_sha256"`
-	Routes         string `json:"routes,omitempty"`
-	Profile        string `json:"profile,omitempty"`
-	Sender         string `json:"sender,omitempty"`
+	Scope   string   `json:"scope"`
+	Account string   `json:"account"`
+	Origins []string `json:"origins"`
+	Routes  string   `json:"routes,omitempty"`
+	Profile string   `json:"profile,omitempty"`
+	Sender  string   `json:"sender,omitempty"`
 }
 type accountControls struct {
-	grant  controlGrant
-	digest []byte
-	scope  traffic.Scope
-	db     *sql.DB
-	paper  *hxTerminal
+	grant controlGrant
+	scope traffic.Scope
+	db    *sql.DB
+	paper *hxTerminal
 }
 
 var errControls = errors.New("cannot verify account controls configuration")
@@ -124,7 +118,6 @@ func (s *portalServer) bindControls(mux *http.ServeMux, path string, deps api.De
 		return nil, errControls
 	}
 	handlers := map[string]*accountControls{}
-	usedKeys := map[string]bool{}
 	closeAll := func() {
 		for _, c := range handlers {
 			if h := c.paper; h != nil {
@@ -142,22 +135,17 @@ func (s *portalServer) bindControls(mux *http.ServeMux, path string, deps api.De
 	}()
 	for _, g := range grants {
 		key := g.Scope + "/" + g.Account
-		if g.IntranetOrigin != "" {
-			u, err := url.Parse(g.IntranetOrigin)
-			if g.Scope != "test" || err != nil || u.Hostname() == "" || u.User != nil ||
-				g.IntranetOrigin != "http://"+u.Host || strings.Contains(u.Host, "*") {
+		if len(g.Origins) == 0 || g.Account == "" || g.Account == "." || g.Account == ".." || url.PathEscape(g.Account) != g.Account || handlers[key] != nil {
+			return nil, errControls
+		}
+		for _, origin := range g.Origins {
+			u, err := url.Parse(origin)
+			if err != nil || u.Hostname() == "" || u.User != nil || strings.Contains(u.Host, "*") ||
+				(u.Scheme != "http" && u.Scheme != "https") || origin != u.Scheme+"://"+u.Host {
 				return nil, errControls
 			}
 		}
-		u, e := url.Parse(g.Origin)
-		digest, err := hex.DecodeString(g.Digest)
-		if e != nil || u.Hostname() == "" || u.User != nil || g.Origin != u.Scheme+"://"+u.Host ||
-			(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) ||
-			err != nil || len(digest) != sha256.Size || usedKeys[string(digest)] || g.Account == "" || g.Account == "." || g.Account == ".." || url.PathEscape(g.Account) != g.Account || handlers[key] != nil {
-			return nil, errControls
-		}
-		usedKeys[string(digest)] = true
-		c := &accountControls{grant: g, digest: digest}
+		c := &accountControls{grant: g}
 		handlers[key] = c
 		if g.Scope == "test" {
 			c.paper, err = s.openPaper(g)
@@ -203,69 +191,66 @@ func (s *portalServer) bindControls(mux *http.ServeMux, path string, deps api.De
 	return closeAll, nil
 }
 
-func directLoopback(r *http.Request) bool {
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	return err == nil && net.ParseIP(ip).IsLoopback() && r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == ""
-}
-
-// This grant trusts the private network, not a browser-supplied address.
-// Forwarding headers can only disqualify a connection, never admit one.
-func (c *accountControls) intranet(r *http.Request) bool {
-	if c.paper == nil || c.grant.Scope != "test" || r.TLS != nil ||
-		c.grant.IntranetOrigin != "http://"+r.Host || len(r.Header.Values("Forwarded")) != 0 {
-		return false
-	}
+// The network is the access boundary. A proxy must not hide an outside client
+// behind a private address or turn a forwarded request into a local request.
+func controlOrigin(r *http.Request) string {
 	private := func(addr string) bool {
 		ip := net.ParseIP(strings.TrimSpace(addr))
 		return ip.IsPrivate() || ip.IsLoopback()
 	}
 	peer, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil || !private(peer) {
-		return false
+	if err != nil || !private(peer) || len(r.Header.Values("Forwarded")) != 0 {
+		return ""
 	}
+	local := net.ParseIP(peer).IsLoopback()
 	for _, header := range []string{"X-Forwarded-For", "X-Real-IP"} {
 		for _, value := range r.Header.Values(header) {
+			local = false
 			for _, addr := range strings.Split(value, ",") {
 				if !private(addr) {
-					return false
+					return ""
 				}
 			}
 		}
 	}
-	return true
+	host := r.Host
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
+	}
+	if !local && (strings.EqualFold(host, "localhost") || net.ParseIP(strings.Trim(host, "[]")).IsLoopback()) {
+		return ""
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	} else if proto := r.Header.Values("X-Forwarded-Proto"); len(proto) > 0 {
+		if len(proto) != 1 || (proto[0] != "http" && proto[0] != "https") {
+			return ""
+		}
+		scheme = proto[0]
+	}
+	return scheme + "://" + r.Host
+}
+
+func (c *accountControls) allows(r *http.Request) bool {
+	origin := controlOrigin(r)
+	return origin != "" && slices.Contains(c.grant.Origins, origin)
 }
 
 func (c *accountControls) authorized(r *http.Request) bool {
-	if accounts := r.Header.Values(paperAccountHeader); len(accounts) != 0 {
-		if len(accounts) != 1 || accounts[0] != c.grant.Account || len(r.Header.Values(operatorHeader)) != 0 || !c.intranet(r) {
-			return false
-		}
-		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
-			return false
-		}
-		origins := r.Header.Values("Origin")
-		if r.Method == http.MethodGet && len(origins) == 0 {
-			return true
-		}
-		return len(origins) == 1 && origins[0] == c.grant.IntranetOrigin &&
-			(r.Method == http.MethodGet || r.Method == http.MethodPost && r.Header.Get("Content-Type") == "application/json")
-	}
-	u, err := url.Parse(c.grant.Origin)
-	if err != nil || r.Host != u.Host || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+	accounts := r.Header.Values(controlAccountHeader)
+	if len(accounts) != 1 || accounts[0] != c.grant.Account || !c.allows(r) {
 		return false
 	}
-	if u.Scheme == "http" && !directLoopback(r) {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
 		return false
 	}
-	if r.Method == "POST" && (r.Header.Get("Origin") != c.grant.Origin || r.Header.Get("Content-Type") != "application/json") {
-		return false
+	origins := r.Header.Values("Origin")
+	if r.Method == http.MethodGet && len(origins) == 0 {
+		return true
 	}
-	keys := r.Header.Values(operatorHeader)
-	if len(keys) != 1 || len(keys[0]) < 32 || len(keys[0]) > 256 {
-		return false
-	}
-	sum := sha256.Sum256([]byte(keys[0]))
-	return subtle.ConstantTimeCompare(c.digest, sum[:]) == 1
+	return len(origins) == 1 && origins[0] == controlOrigin(r) &&
+		(r.Method == http.MethodGet || r.Method == http.MethodPost && r.Header.Get("Content-Type") == "application/json")
 }
 
 func (c *accountControls) serve(w http.ResponseWriter, r *http.Request) {
@@ -274,7 +259,7 @@ func (c *accountControls) serve(w http.ResponseWriter, r *http.Request) {
 	out := json.NewEncoder(w)
 	fail := func(code int, msg string) { w.WriteHeader(code); out.Encode(hxResponse{Message: msg}) }
 	if !c.authorized(r) {
-		fail(403, "操作凭证或终端来源不匹配")
+		fail(403, "当前终端来源或账户未获授权")
 		return
 	}
 	if r.Method == "GET" {
@@ -315,7 +300,7 @@ func (c *accountControls) serve(w http.ResponseWriter, r *http.Request) {
 			h.mu.Unlock()
 		}
 	} else {
-		// A settings credential never grants production or futures order authority.
+		// A settings grant never authorizes production or futures orders.
 		if a.Action != "limits" {
 			fail(403, "此入口仅允许更新申报阈值")
 			return

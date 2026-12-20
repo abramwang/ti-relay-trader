@@ -316,17 +316,15 @@ func TestFuturesViewerWriteRejectsCrossOriginAndNonFutures(t *testing.T) {
 	}
 }
 
-func TestFuturesSettingsPreserveOperatorBoundary(t *testing.T) {
+func TestFuturesSettingsPreserveOriginAndAccount(t *testing.T) {
 	path := controlsPrefix + "futures/demo"
 	s, _ := viewerFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(futuresViewerHeader, futuresExecutionMode)
 		if r.URL.Path == "/v1/status" {
 			return
 		}
-		if r.URL.Path != path || r.Host != "127.0.0.1:9092" || r.Header.Get(operatorHeader) != "fixture" || r.Header.Get("Origin") != "http://127.0.0.1:9092" {
-			t.Error("wrong operator scope")
-		}
-		if !directLoopback(r) {
+		c := accountControls{grant: controlGrant{Scope: "futures", Account: "demo", Origins: []string{"http://127.0.0.1:9092", "http://terminal.test"}}}
+		if r.URL.Path != path || r.Header.Get("X-Relay-Operator-Key") != "" || !c.authorized(r) {
 			w.WriteHeader(403)
 		}
 	}))
@@ -336,18 +334,23 @@ func TestFuturesSettingsPreserveOperatorBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		addr, via string
-		want      int
+		host, addr, via string
+		want            int
 	}{
-		{"127.0.0.1:9999", "", 200},
-		{"127.0.0.1:9999", "192.0.2.1", 403},
-		{"192.0.2.1:9999", "", 403},
+		{"127.0.0.1:9092", "127.0.0.1:9999", "", 200},
+		{"127.0.0.1:9092", "127.0.0.1:9999", "192.168.0.2", 403},
+		{"127.0.0.1:9092", "192.168.1.9:9999", "", 403},
+		{"terminal.test", "192.168.1.9:9999", "10.1.2.3", 200},
+		{"terminal.test", "192.168.1.9:9999", "192.0.2.1", 403},
+		{"terminal.test", "192.0.2.1:9999", "", 403},
+		{"other.test", "192.168.1.9:9999", "", 403},
 	} {
-		r := httptest.NewRequest("POST", "http://127.0.0.1:9092"+futuresViewerPrefix+path, strings.NewReader("{}"))
+		r := httptest.NewRequest("POST", "http://"+tc.host+futuresViewerPrefix+path, strings.NewReader("{}"))
 		r.RemoteAddr = tc.addr
 		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Origin", "http://127.0.0.1:9092")
-		r.Header.Set(operatorHeader, "fixture")
+		r.Header.Set("Origin", "http://"+tc.host)
+		r.Header.Set(controlAccountHeader, "demo")
+		r.Header.Set("X-Relay-Operator-Key", "stale")
 		if tc.via != "" {
 			r.Header.Set("X-Forwarded-For", tc.via)
 		}

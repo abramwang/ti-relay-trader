@@ -1,28 +1,20 @@
-// One account-bound settings dialog on the existing terminal. Credentials
-// never survive a navigation or leave this closure.
+// Settings and permissions follow the selected account, never a browser credential.
 window.createTradeControls = ({scope, account, changed, refresh, log, toast}) => {
   const el = id => document.getElementById(id);
   const dialog = el("trafficSettings"), paper = !!el("paperAccess");
-  const intranet = scope === "test" && el("paperAccess")?.dataset.intranet === "true";
   const prefix = document.body.dataset.terminalPrefix || "";
-  let id = "", secret = "", view = null, busy = false, epoch = 0, loading = null;
+  let id = "", view = null, busy = false, epoch = 0, loading = null;
   let readError = "";
   const current = () => id && id === account();
-  const access = () => intranet || (!!secret && window.isSecureContext);
   const active = () => current() && view && !view.problem && view.counts && view.revision > 0;
   const notice = (msg, error = false) => {
     el("trafficNotice").textContent = msg;
     el("trafficNotice").dataset.error = String(error);
   };
-  function lock(error = "") {
+  function clearView(error = "") {
     epoch++;
-    secret = "";
     view = null;
     readError = error;
-    if (!intranet) {
-      el("trafficCredential").value = "";
-      el("trafficLogin").hidden = false;
-    }
     el("trafficDay").textContent = "";
     el("trafficEditor").hidden = true;
     if (paper) el("paperLog").textContent = "";
@@ -32,7 +24,6 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
   function sync() {
     el("trafficSave").disabled = busy || !view;
     if (paper) {
-      el("paperAccess").textContent = access() ? "申报设置" : "解锁仿真";
       el("paperPause").disabled = busy || !view?.revision;
       el("paperPause").textContent = view?.paused ? "恢复报单" : "暂停报单";
       el("paperBalances").disabled = el("paperActivity").disabled = busy || !view;
@@ -44,22 +35,21 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
     changed();
   }
   async function request(action) {
-    if (!current() || !access()) throw new Error("当前入口未开放该账户操作");
+    if (!current()) throw new Error("当前入口未开放该账户操作");
     const path = prefix + "/terminal-controls/v1/" + scope + "/" + encodeURIComponent(id);
-    const headers = intranet ? {"X-Relay-Test-Account":id} : {"X-Relay-Operator-Key":secret};
     const res = await fetch(path, {
       method: action ? "POST" : "GET", mode: "same-origin", credentials: "omit", redirect: "error", cache: "no-store",
-      headers: {"Content-Type":"application/json", ...headers},
+      headers: {"Content-Type":"application/json", "X-Relay-Control-Account":id},
       body: action ? JSON.stringify(action) : undefined,
       signal: AbortSignal.timeout(action ? 70000 : 8000)
     });
     if (res.status === 404) throw new Error("当前账户未配置操作权限");
+    if (res.status === 403) throw new Error("当前入口未获该账户授权");
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || "读取失败");
     return data;
   }
   function render(edit) {
-    if (!intranet) el("trafficLogin").hidden = true;
     el("trafficEditor").hidden = false;
     el("trafficDay").textContent = view.day;
     const c = view.counts;
@@ -80,7 +70,7 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
     }
   }
   async function load(edit = false) {
-    if (!access() || loading === epoch || !current()) return;
+    if (loading === epoch || !current()) return;
     const seq = epoch;
     loading = seq;
     try {
@@ -93,7 +83,7 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
       render(edit || first);
     } catch (err) {
       if (seq !== epoch) return;
-      lock(err.message);
+      clearView(err.message);
     } finally {
       if (loading === seq) loading = null;
       if (seq === epoch) sync();
@@ -101,17 +91,12 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
   }
   function open(e) {
     e.preventDefault();
-    if (id !== account()) { lock(); id = account(); }
+    if (id !== account()) { clearView(); id = account(); }
     if (!id) return toast("请先选择账户", "error");
     const paperAccount = scope === "test" && JSON.parse(document.body.dataset.testDirectory).find(a=>a.account_id===id);
     el("trafficAccount").textContent = (paperAccount?.alias || ({production:"实盘",test:"华鑫仿真",futures:"期货仿真"})[scope])+" · "+id;
     dialog.showModal();
-    if (!intranet && !window.isSecureContext) {
-      el("trafficLogin").hidden = true;
-      notice("当前入口未开放该账户操作", true);
-      return;
-    }
-    if (access() && !busy) {
+    if (!busy) {
       if (!view) {
         notice("正在读取申报设置");
         if (loading === epoch) return;
@@ -155,16 +140,6 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
   }
   el("trafficSettingsButton").addEventListener("click", open);
   document.querySelectorAll(".trade-settings [data-dismiss]").forEach(b=>b.addEventListener("click",()=>b.closest("dialog").close()));
-  if (!intranet) {
-    el("trafficLock").onclick = () => lock();
-    el("trafficLogin").onsubmit = e=>{
-      e.preventDefault();
-      if (loading === epoch) return;
-      secret = el("trafficCredential").value;
-      el("trafficCredential").value = "";
-      load(true);
-    };
-  }
   el("trafficLimits").onsubmit = e=>{
     e.preventDefault();
     const limits = {daily:el("trafficDaily").valueAsNumber,second:el("trafficSecond").valueAsNumber,
@@ -190,14 +165,13 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
     };
     setInterval(()=>{if (!document.hidden && !busy && !dialog.open) load();}, 5000);
   }
-  window.addEventListener("pagehide",()=>lock());
+  window.addEventListener("pagehide",()=>clearView());
   return {
     paper,
     day:()=>current() && view?.day || "",
     ready:()=>paper && !busy && !!active() && !view.paused && view.gateway.submit,
-    unlocked:()=>access() && current(),
     message:()=>{
-      if (!view) return readError || (access()?"正在核对仿真账户":"请解锁本账户的仿真操作");
+      if (!view) return readError || "正在核对仿真账户";
       if (busy) return "操作处理中";
       if (view.problem) return view.problem;
       if (view.paused) return "新报单已暂停";
@@ -210,11 +184,11 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
     cancel:target=>act("cancel",{target}),
     submit:order=>act("submit",{order}),
     connect:()=>{
-      if (intranet && !id && account() === document.body.dataset.selectedAccount) {
+      if (paper && !id && account() === document.body.dataset.selectedAccount) {
         id = account();
         return load(true);
       }
     },
-    reset:()=>{if (id && !current()) { id = ""; lock(); dialog.close(); }}
+    reset:()=>{if (id && !current()) { id = ""; clearView(); dialog.close(); }}
   };
 };

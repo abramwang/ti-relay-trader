@@ -63,15 +63,18 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 			p.Out.URL.RawPath = ""
 			p.SetURL(target)
 			p.Out.Host = target.Host
+			p.Out.Header.Del("X-Relay-Operator-Key")
 			if isFuturesSettingsPath(p.In.URL.Path) {
 				p.Out.Host = p.In.Host
-				// The viewer itself connects over loopback. Preserve a non-local
-				// origin so it can never inherit a local operator's grant.
-				if !directLoopback(p.In) {
+				// Preserve the original request boundary across the loopback hop.
+				peer, _, _ := net.SplitHostPort(p.In.RemoteAddr)
+				if !net.ParseIP(peer).IsLoopback() || len(p.In.Header.Values("X-Forwarded-For")) != 0 {
 					p.SetXForwarded()
 				}
+				scheme, _, _ := strings.Cut(controlOrigin(p.In), "://")
+				p.Out.Header.Set("X-Forwarded-Proto", scheme)
 			} else {
-				p.Out.Header.Del(operatorHeader)
+				p.Out.Header.Del(controlAccountHeader)
 			}
 			p.Out.Header.Del("Cookie")
 			p.Out.Header.Del("Authorization")
@@ -113,6 +116,10 @@ func (s *portalServer) futuresViewerHandler() (http.Handler, error) {
 		}
 		if r.URL.EscapedPath() != r.URL.Path {
 			http.NotFound(w, r)
+			return
+		}
+		if isFuturesSettingsPath(r.URL.Path) && controlOrigin(r) == "" {
+			httpx.WriteError(w, r, http.StatusForbidden, httpx.CodeBadRequest, "terminal origin not allowed", nil)
 			return
 		}
 		if write {

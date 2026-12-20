@@ -300,7 +300,7 @@ func TestTerminalAccountBrowser(t *testing.T) {
 			origin := "http://" + strings.Replace(server.Listener.Addr().String(), "127.0.0.1", "terminal.test", 1)
 			for _, a := range s.testAccounts {
 				s.controls["test/"+a.AccountID] = &accountControls{paper: &hxTerminal{},
-					grant: controlGrant{Scope: "test", Account: a.AccountID, IntranetOrigin: origin}}
+					grant: controlGrant{Scope: "test", Account: a.AccountID, Origins: []string{origin, "http://" + server.Listener.Addr().String()}}}
 			}
 		}
 		if query {

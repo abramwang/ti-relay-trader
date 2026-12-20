@@ -1540,7 +1540,7 @@
       els.environmentBadge.title = testLedger ? "华鑫仿真账本 · 未开放交易" : "当前证券账户为实盘";
       if (controls?.paper) {
         const counter = state.accounts.some(a => a.account_id === selectedID && a.counter_trade_date);
-        els.environmentBadge.textContent = controls.unlocked() ? (counter ? "仿真 · 7×24" : "仿真 · 华鑫") : "仿真 · 待解锁";
+        els.environmentBadge.textContent = counter ? "仿真 · 7×24" : "仿真 · 华鑫";
         els.environmentBadge.title = controls.message();
       }
     }

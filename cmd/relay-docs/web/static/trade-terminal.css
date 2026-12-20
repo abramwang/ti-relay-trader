@@ -4177,8 +4177,8 @@ tr.selected,
   border-radius: 6px; font-size: 13px; font-variant-numeric: tabular-nums;
 }
 .trade-settings::backdrop { background: rgb(7 10 16 / 64%); }
-.trade-settings [hidden], #trafficLogin[hidden] { display: none; }
-.trade-settings :is(header, footer, label), .traffic-meta, .traffic-totals, .paper-controls, #trafficLogin {
+.trade-settings [hidden] { display: none; }
+.trade-settings :is(header, footer, label), .traffic-meta, .traffic-totals, .paper-controls {
   display: flex; align-items: center; gap: 8px; justify-content: space-between;
 }
 .trade-settings header { margin-bottom: 12px; }
@@ -4189,8 +4189,7 @@ tr.selected,
 .trade-settings input { background: var(--canvas); color: var(--text); border: 1px solid var(--line); border-radius: 4px; color-scheme: dark; width: 120px; text-align: right; height: 32px; padding: 4px 8px; }
 .trade-settings label { flex-wrap: wrap; }
 #trafficLimits { display: grid; gap: 10px; }
-#trafficLogin label { flex: 1; }
-#trafficLogin input { flex: 1; min-width: 0; text-align: left; }
+.trade-settings footer button:only-child { margin-left: auto; }
 .trade-settings button, .paper-controls button {
   background: var(--panel-high); color: var(--text); padding: 0 12px; min-height: 32px;
   border: 1px solid var(--line); border-radius: 4px; font-weight: 600;

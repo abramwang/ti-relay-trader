@@ -81,20 +81,16 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             if len(refreshes) == 6:
                 reply.update(state="blocked", positions={"state": "blocked", "problem": "batch_asset_superseded_or_stale"})
             return route.fulfill(json=reply)
-        if controls and path.startswith("/terminal-controls/") and intranet:
+        if controls and path.startswith("/terminal-controls/"):
             assert "x-relay-operator-key" not in route.request.headers
-            assert route.request.headers["x-relay-test-account"] == path.split("/")[-1]
+            assert route.request.headers["x-relay-control-account"] == path.split("/")[-1]
             if route.request.method == "POST":
                 assert route.request.headers["origin"] == base
         if controls and path == "/terminal-controls/v1/test/00000002" and url.netloc == urlsplit(base).netloc:
-            if not intranet:
-                assert route.request.headers["x-relay-operator-key"] == "second-" * 5
             assert route.request.method == "GET"
             return route.fulfill(json=dict(policy, account="00000002", day="2045-08-06",
                                            paused=False, targets=[], gateway=dict(broker=True, session="S2", submit=True, cancel=True)))
         if controls and path == "/terminal-controls/v1/test/paper" and url.netloc == urlsplit(base).netloc:
-            if not intranet:
-                assert route.request.headers["x-relay-operator-key"] == "fixture-" * 5
             if route.request.method == "GET":
                 return route.fulfill(json=policy)
             data = route.request.post_data_json
@@ -196,6 +192,7 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             assert box and box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (selector, box)
 
     def check_live():
+        expect(page.locator("#trafficLogin, #trafficCredential, #trafficLock")).to_have_count(0)
         expect(page.locator("#environmentBadge")).to_have_text("实盘")
         expect(page.locator("#isolatedFuturesLink, #futuresAccountEntry, a[href^='/futures-test/']")).to_have_count(0)
         assert "/v1/futures/terminal" not in calls
@@ -208,15 +205,10 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             expect(page.locator("#orderAccount")).to_have_value("paper")
             if intranet:
                 assert not page.evaluate("window.isSecureContext")
-                expect(page.locator("#trafficLogin, #trafficCredential, #trafficLock")).to_have_count(0)
-                expect(page.locator("#submitOrderButton")).to_be_enabled()
-                assert not actions
-            else:
-                expect(page.locator("#submitOrderButton")).to_be_disabled()
+            expect(page.locator("#trafficLogin, #trafficCredential, #trafficLock")).to_have_count(0)
+            expect(page.locator("#submitOrderButton")).to_be_enabled()
+            assert not actions
             page.click("#trafficSettingsButton")
-            if not intranet:
-                page.fill("#trafficCredential", "fixture-" * 5)
-                page.click("#trafficLogin button")
             expect(page.locator("#trafficOrders")).to_have_text("22")
             page.fill("#trafficRatio", "25.50")
             page.click("#trafficSave")
@@ -254,13 +246,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             expect(page.locator("#orderAccount")).to_have_value("00000002")
             expect(page.locator("#paperCancelAll")).to_be_disabled()
             page.click("#trafficSettingsButton")
-            if intranet:
-                expect(page.locator("#trafficLogin, #trafficCredential, #trafficLock")).to_have_count(0)
-                expect(page.locator("#paperAccess")).to_have_text("申报设置")
-            else:
-                expect(page.locator("#trafficCredential")).to_have_value("")
-                page.fill("#trafficCredential", "second-" * 5)
-                page.click("#trafficLogin button")
+            expect(page.locator("#trafficLogin, #trafficCredential, #trafficLock")).to_have_count(0)
+            expect(page.locator("#paperAccess")).to_have_text("申报设置")
             expect(page.locator("#trafficDay")).to_have_text("2045-08-06")
             page.keyboard.press("Escape")
             expect(page.locator("#ordersTradeDate")).to_have_value("20450806")
@@ -269,8 +256,7 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             expect(page.locator("#paperCancelAll")).to_be_disabled()
             page.wait_for_function("() => window.paperStream?.path?.endsWith('account_id=00000002')")
             assert any(p.endswith("/history/orders") and q.get("trade_date") == ["20450806"] for p, q in counter_calls)
-            if intranet:
-                assert all(q.get("trade_date") == ["20450806"] for p, q in counter_calls if p.endswith("/orders"))
+            assert all(q.get("trade_date") == ["20450806"] for p, q in counter_calls if p.endswith("/orders"))
             screenshot("dual-account")
             assert not errors, errors
             return
