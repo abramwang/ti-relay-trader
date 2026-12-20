@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,16 +11,16 @@ import (
 
 func TestHuaxinTerminalTicket(t *testing.T) {
 	meta := `{"meta":{"schema_version":"metadata_instrument.v2"},"data":[{"security_id":"600000.SH","instrument_type":"stock","price_tick":0.01}]}`
-	tick, err := hxReadTick(strings.NewReader(meta), "600000.SH")
-	if err != nil || tick != "0.01" {
-		t.Fatal(tick, err)
+	rulesFor := func(id string) (hxOrderRules, error) { return hxReadOrderRules([]byte(meta), id) }
+	rules, err := rulesFor("600000.SH")
+	if err != nil || rules.tick != "0.01" || rules.lot != 100 {
+		t.Fatal(rules, err)
 	}
-	if _, err := hxReadTick(strings.NewReader(meta), "600001.SH"); err == nil {
+	if _, err := rulesFor("600001.SH"); err == nil {
 		t.Fatal("wrong security")
 	}
 	ticket := hxTicket{"600000.SH", "B", "limit", "10.010", "100"}
-	tickFor := func(string) (string, error) { return tick, nil }
-	if p, q, err := ticket.validate(tickFor); err != nil || p != 10.01 || q != 100 {
+	if p, q, err := ticket.validate(rulesFor); err != nil || p != 10.01 || q != 100 {
 		t.Fatal(p, q, err)
 	}
 	for _, bad := range []hxTicket{
@@ -27,8 +28,44 @@ func TestHuaxinTerminalTicket(t *testing.T) {
 		{"600000.SH", "S", "limit", "10.005", "100"}, {"600000.SH", "B", "limit", "10", "115"},
 		{"600000.SH", "B", "limit", "10", "100.5"}, {"600000.SH", "P", "limit", "10", "100"},
 	} {
-		if _, _, err := bad.validate(tickFor); err == nil {
+		if _, _, err := bad.validate(rulesFor); err == nil {
 			t.Fatal(bad)
+		}
+	}
+}
+
+const hxETFMeta = `{"meta":{"schema_version":"metadata_instrument.v2"},"data":[{"security_id":"515300.SH","exchange":"SH","instrument_type":"etf","price_tick":0.001,"round_lot":100}]}`
+
+func TestHuaxinTerminalETF(t *testing.T) {
+	for _, tc := range []struct {
+		id, exchange, kind, side, price, qty string
+		lot                                  int
+		wantErr                              string
+	}{
+		{"515300.SH", "SH", "etf", "B", "1.335", "100", 100, ""},
+		{"159915.SZ", "SZ", "etf", "S", "1.335", "100", 100, ""},
+		{"515300", "SH", "etf", "B", "1.335", "100", 100, "代码格式错误"},
+		{"515300.SH", "SZ", "etf", "B", "1.335", "100", 100, "市场与代码后缀不一致"},
+		{"515300.SH", "SH", "etf", "B", "1.3355", "100", 100, "最小变动价位 0.001"},
+		{"515300.SH", "SH", "etf", "B", "1.335", "101", 100, "100 的正整数倍"},
+		{"515300.SH", "SH", "etf", "B", "1.335", "100", 200, "200 的正整数倍"},
+		{"515300.SH", "SH", "etf", "B", "1.335", "100", 0, "未取得证券每手数量"},
+		{"515300.SH", "SH", "etf", "P", "1.335", "100", 100, "方向错误"},
+		{"515300.SH", "SH", "etf", "R", "1.335", "100", 100, "方向错误"},
+		{"515300.SH", "SH", "fund", "B", "1.335", "100", 100, "不支持的证券品种"},
+		{"688001.SH", "SH", "stock", "B", "1.335", "100", 100, "不支持的证券品种"},
+	} {
+		ticket := hxTicket{tc.id, tc.side, "limit", tc.price, tc.qty}
+		p, q, err := ticket.validate(func(id string) (hxOrderRules, error) {
+			meta := fmt.Sprintf(`{"meta":{"schema_version":"metadata_instrument.v2"},"data":[{"security_id":%q,"exchange":%q,"instrument_type":%q,"price_tick":0.001,"round_lot":%d}]}`, tc.id, tc.exchange, tc.kind, tc.lot)
+			return hxReadOrderRules([]byte(meta), id)
+		})
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%+v: got %v, want %q", tc, err, tc.wantErr)
+			}
+		} else if err != nil || p != 1.335 || q != 100 {
+			t.Errorf("%+v: got %v, %v, %v", tc, p, q, err)
 		}
 	}
 }

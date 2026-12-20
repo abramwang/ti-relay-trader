@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"regexp"
 	"strings"
@@ -26,24 +24,21 @@ import (
 
 var hxMainBoard = regexp.MustCompile(`^(60[0135][0-9]{3}\.SH|00[0-3][0-9]{3}\.SZ)$`)
 
-func (t *hxTerminal) priceTick(ctx context.Context, security string) (string, error) {
-	if !hxMainBoard.MatchString(security) {
-		return "", errors.New("证券代码或市场不匹配：本次测评仅限沪深主板股票，格式 600000.SH / 000001.SZ")
-	}
+func (t *hxTerminal) orderRules(ctx context.Context, security string) (hxOrderRules, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	data, err := t.market.MetadataInstruments(ctx, url.Values{"security_ids": {security}, "limit": {"100"}})
 	if err != nil || data.StatusCode != 200 {
-		return "", errors.New("未取得 Meridian 证券目录")
+		return hxOrderRules{}, errors.New("未取得 Meridian 证券目录")
 	}
 	raw, err := json.Marshal(data.Payload)
 	if err != nil {
-		return "", errors.New("Meridian 证券目录无效")
+		return hxOrderRules{}, errors.New("Meridian 证券目录无效")
 	}
-	return hxReadTick(bytes.NewReader(raw), security)
+	return hxReadOrderRules(raw, security)
 }
 
-func hxReadTick(r io.Reader, security string) (string, error) {
+func hxReadOrderRules(raw []byte, security string) (hxOrderRules, error) {
 	var result struct {
 		Error any `json:"error"`
 		Meta  struct {
@@ -51,15 +46,44 @@ func hxReadTick(r io.Reader, security string) (string, error) {
 		} `json:"meta"`
 		Rows []struct {
 			Security string      `json:"security_id"`
+			Exchange string      `json:"exchange"`
 			Type     string      `json:"instrument_type"`
 			Tick     json.Number `json:"price_tick"`
+			Lot      int64       `json:"round_lot"`
 		} `json:"data"`
 	}
-	if json.NewDecoder(r).Decode(&result) != nil || result.Error != nil || result.Meta.Schema != "metadata_instrument.v2" ||
-		len(result.Rows) != 1 || result.Rows[0].Security != security || result.Rows[0].Type != "stock" {
-		return "", errors.New("证券代码未在 Meridian 唯一匹配主板股票")
+	if json.Unmarshal(raw, &result) != nil || result.Error != nil || result.Meta.Schema != "metadata_instrument.v2" {
+		return hxOrderRules{}, errors.New("Meridian 证券目录无效")
 	}
-	return result.Rows[0].Tick.String(), nil
+	if len(result.Rows) != 1 || result.Rows[0].Security != security {
+		return hxOrderRules{}, fmt.Errorf("Meridian 证券目录未唯一匹配 %s", security)
+	}
+	row := result.Rows[0]
+	_, exchange, _ := strings.Cut(security, ".")
+	if row.Exchange != "" && row.Exchange != exchange {
+		return hxOrderRules{}, errors.New("Meridian 证券市场与代码后缀不一致")
+	}
+	switch {
+	case row.Type == "stock" && hxMainBoard.MatchString(security):
+		return hxOrderRules{tick: row.Tick.String(), lot: 100}, nil
+	case row.Type == "etf":
+		return hxOrderRules{tick: row.Tick.String(), lot: row.Lot}, nil
+	default:
+		return hxOrderRules{}, fmt.Errorf("不支持的证券品种 %s：华鑫仿真仅支持沪深主板股票和场内 ETF 二级市场买卖", security)
+	}
+}
+
+func (t *hxTerminal) submitRequest(ctx context.Context, a hxAction) (trading.SubmitOrderRequest, error) {
+	price, qty, err := a.Order.validate(func(security string) (hxOrderRules, error) { return t.orderRules(ctx, security) })
+	if err != nil {
+		return trading.SubmitOrderRequest{}, err
+	}
+	symbol, exchange, _ := strings.Cut(a.Order.Security, ".")
+	id := "hx-" + a.ID
+	// Secondary-market ETF trades use S, not ETF creation/redemption (E).
+	return trading.SubmitOrderRequest{AccountID: t.account, TradeDate: t.day, Symbol: symbol, Exchange: trading.Exchange(exchange),
+		Price: price, Qty: qty, TradeSide: trading.TradeSide(a.Order.Side), BusinessType: trading.BusinessTypeStock,
+		GatewayOrderID: id, ClientOrderID: id, IdempotencyKey: "order:" + t.account + ":" + id}, nil
 }
 
 func (t *hxTerminal) gateway(ctx context.Context, conn *redis.Conn) (redisstream.HuaxinTerminalState, error) {
@@ -77,15 +101,10 @@ func (t *hxTerminal) trade(ctx context.Context, a hxAction) (hxResponse, error) 
 	}
 	var order trading.SubmitOrderRequest
 	if !cancel {
-		price, qty, err := a.Order.validate(func(security string) (string, error) { return t.priceTick(ctx, security) })
+		order, err = t.submitRequest(ctx, a)
 		if err != nil {
 			return hxResponse{}, err
 		}
-		symbol, exchange, _ := strings.Cut(a.Order.Security, ".")
-		id := "hx-" + a.ID
-		order = trading.SubmitOrderRequest{AccountID: t.account, TradeDate: t.day, Symbol: symbol, Exchange: trading.Exchange(exchange),
-			Price: price, Qty: qty, TradeSide: trading.TradeSide(a.Order.Side), BusinessType: trading.BusinessTypeStock,
-			GatewayOrderID: id, ClientOrderID: id, IdempotencyKey: "order:" + t.account + ":" + id}
 	}
 	conn := t.cache.Conn()
 	defer conn.Close()

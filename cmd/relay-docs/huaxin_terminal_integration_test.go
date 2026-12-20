@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +18,7 @@ import (
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/huaxin"
 	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/market"
 	"ti-relay-trader/internal/orderflow"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/trading"
@@ -275,6 +279,45 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	if targets, err := h.targets(ctx, "now", "", ""); err != nil || len(targets) != 1 || targets[0].ID != draft.GatewayOrderID {
 		t.Fatal("working order not available for cancellation", targets, err)
 	}
+	t.Run("secondary_market_etf", func(t *testing.T) {
+		catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/metadata/instruments" || r.URL.Query().Get("security_ids") != "515300.SH" {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprint(w, hxETFMeta)
+		}))
+		defer catalog.Close()
+		h.market, err = market.NewMeridianClient(config.MarketConfig{BaseURL: catalog.URL, TimeoutSeconds: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := hxAction{Action: "submit", Session: "now", ID: strings.Repeat("e", 32), Day: v.Day,
+			Order: hxTicket{"515300.SH", "B", "limit", "1.335", "100"}}
+		order, err := h.submitRequest(ctx, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := h.dispatch(ctx, sender, a, order, 0, hxTarget{ID: order.GatewayOrderID}); r.Status != "sent" {
+			t.Fatal(r)
+		}
+		entries, err := c.XRevRangeN(ctx, s.CmdTrade, "+", "-", 1).Result()
+		if err != nil || len(entries) != 1 {
+			t.Fatal(entries, err)
+		}
+		var wire struct {
+			Action  string                     `json:"action"`
+			Payload trading.SubmitOrderRequest `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(entries[0].Values["body"].(string)), &wire); err != nil {
+			t.Fatal(err)
+		}
+		p := wire.Payload
+		if wire.Action != "order.submit" || p.Symbol != "515300" || p.Exchange != "SH" || p.BusinessType != "S" ||
+			p.TradeSide != "B" || p.Price != 1.335 || p.Qty != 100 || p.TradeDate != v.Day || p.AccountID != h.account {
+			t.Fatalf("unexpected ETF command: %+v", wire)
+		}
+	})
 	mismatch := strings.Replace(next, `"20450806"`, `"20450807"`, 1)
 	if err := c.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": mismatch}}).Err(); err != nil {
 		t.Fatal(err)
@@ -282,7 +325,7 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	if v := h.snapshot(ctx); v.Day != "" || v.Gateway.Submit || v.Gateway.Cancel || v.Problem == "" {
 		t.Fatal("counter date conflict", v.Day, v.Gateway)
 	}
-	if n := c.XLen(ctx, s.CmdTrade).Val(); n != 7 {
+	if n := c.XLen(ctx, s.CmdTrade).Val(); n != 8 {
 		t.Fatal("wrong command count", n)
 	}
 }
