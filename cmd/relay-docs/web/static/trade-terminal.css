@@ -496,7 +496,7 @@ button {
 .futures-order-preview button:hover:not(:disabled) { background: var(--panel-high); }
 .futures-order-preview button:disabled { opacity: 0.5; cursor: not-allowed; }
 .futures-order-preview output { white-space: pre-line; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; }
-.market-futures .order-form > * { flex-shrink: 0; }
+.order-form > * { flex-shrink: 0; }
 .market-futures .order-form > label:not(.stock-order-account):not(.symbol-field) { grid-template-columns: 60px minmax(0, 1fr); align-items: center; }
 .market-futures .quote-head { flex-wrap: wrap; gap: 8px; }
 .market-futures .quote-head > div:first-child { flex: 1 1 100%; min-width: 0; }
@@ -3232,6 +3232,16 @@ body[data-test-directory] .account-tabs button { flex-shrink: 0; }
 
 .terminal-shell.view-trade .terminal-main {
   grid-column: 2 / -1;
+}
+
+@media (min-width: 1101px) {
+  .view-trade:not(.market-futures) .market-panel {
+    grid-row: 1 / -1;
+    overflow-y: auto;
+  }
+  .view-trade:not(.market-futures) .market-panel > * { flex-shrink: 0; }
+  .view-trade:not(.market-futures) .order-form { overflow: visible; }
+  .view-trade:not(.market-futures) .blotter-panel { grid-column: 2 / -1; }
 }
 
 .terminal-shell.view-trade .detail-panel {

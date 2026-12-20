@@ -203,6 +203,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
 
     try:
         if controls:
+            paper_positions = [{"account_id": "paper", "symbol": "600001", "exchange": "SH",
+                                "quantity": 200, "sellable_qty": 100, "updated_at": asset_time}]
             response = page.goto(base + "/trade?terminal_account=paper&terminal_scope=test#trade")
             assert response and response.ok and page.locator("#orderAccount").count(), (
                 page.url, response and response.status, page.content()[:450])
@@ -214,6 +216,18 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             expect(page.locator("#tradeDate")).to_have_text("柜台 2026-12-18")
             expect(page.locator("#assetTradeDate")).to_have_value("20261218")
             expect(page.locator("#ordersTradeDate")).to_have_value("20261218")
+            page.locator('.side-switch [data-side="S"]').click()
+            expect(page.locator("#submitOrderButton")).to_have_text("仿真卖出")
+            page.locator('.side-switch [data-side="B"]').click()
+            expect(page.locator("#submitOrderButton")).to_have_text("仿真买入")
+            page.click('.terminal-nav [data-view-link="asset"]')
+            page.locator('[data-sell-security-id="600001.SH"]').click()
+            expect(page.locator("#symbolInput")).to_have_value("600001")
+            expect(page.locator("#submitOrderButton")).to_have_text("仿真卖出")
+            expect(page.locator("#orderAccount")).to_have_value("paper")
+            page.locator('.side-switch [data-side="S"]').scroll_into_view_if_needed()
+            screenshot("sell-side")
+            page.locator('.side-switch [data-side="B"]').click()
             assert not actions
             page.click("#trafficSettingsButton")
             expect(page.locator("#trafficDay")).to_have_text("2026-12-18")
