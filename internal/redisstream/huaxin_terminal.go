@@ -3,6 +3,7 @@ package redisstream
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -17,11 +18,32 @@ import (
 // HuaxinTerminalState is an observation, not an execution credential. The
 // actual publishing connection has to repeat these checks inside WATCH.
 type HuaxinTerminalState struct {
-	Session string    `json:"session"`
-	At      time.Time `json:"at"`
-	Broker  bool      `json:"broker"`
-	Submit  bool      `json:"submit"`
-	Cancel  bool      `json:"cancel"`
+	Session           string    `json:"session"`
+	TradeDate         string    `json:"trade_date,omitempty"`
+	CredentialVersion int64     `json:"credential_version,omitempty"`
+	At                time.Time `json:"at"`
+	Broker            bool      `json:"broker"`
+	Submit            bool      `json:"submit"`
+	Cancel            bool      `json:"cancel"`
+}
+
+// Only OC's mirrored login TradingDay establishes a 7x24 trading date.
+// Simulator dates can be years away from the heartbeat timestamp.
+func huaxinCounterDate(body string) string {
+	var msg struct {
+		Date    string `json:"trade_date"`
+		Payload struct {
+			Date string `json:"trade_date"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal([]byte(body), &msg) != nil || msg.Date == "" || msg.Date != msg.Payload.Date {
+		return ""
+	}
+	d, err := time.Parse("20060102", msg.Date)
+	if err != nil || d.Year() == 0 {
+		return ""
+	}
+	return d.Format(time.DateOnly)
 }
 
 func InspectHuaxinTerminal(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (HuaxinTerminalState, error) {
@@ -54,6 +76,16 @@ func InspectHuaxinTerminal(ctx context.Context, conn *redis.Conn, cfg config.Con
 	state.Session, state.At = hb.CounterSessionID, at
 	state.Broker = hb.State == "UP" && boolIsTrue(hb.RedisReady) && boolIsTrue(hb.BrokerReady)
 	ready := state.Broker && boolIsTrue(hb.OrderSnapshotReady) && hb.CredentialStatus == "loaded" && hb.CredentialVersion > 0 && hb.CredentialKeyID != "" && hb.CredentialSource == "relay_redis_encrypted"
+	if hb.CredentialStatus == "loaded" {
+		state.CredentialVersion = hb.CredentialVersion
+	}
+	if a.CounterTradeDate {
+		if state.Broker {
+			body, _ := bodyString(rows[0].Values["body"])
+			state.TradeDate = huaxinCounterDate(body)
+		}
+		ready = ready && state.TradeDate != ""
+	}
 	// Huaxin can stop order entry after a global rejection but still
 	// explicitly accept cancellations for the active session.
 	state.Submit = ready && hb.StateText == "running" && boolIsTrue(hb.AcceptingTradeCommands)

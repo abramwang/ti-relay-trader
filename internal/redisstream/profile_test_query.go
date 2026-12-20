@@ -159,7 +159,11 @@ func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, 
 	db := stdlib.OpenDB(*pg)
 	defer db.Close()
 	binding := profileBinding(cfg, opt.DB, a.StreamPrefix)
-	q, err := ledger.BeginTestReceiptQuery(ctx, db, pg.Database, a.StreamPrefix, account, binding, execute)
+	begin := ledger.BeginTestReceiptQuery
+	if cfg.AllowFirstAssetQuery() && kind == "asset" {
+		begin = ledger.BeginTestAssetProbe
+	}
+	q, err := begin(ctx, db, pg.Database, a.StreamPrefix, account, binding, execute)
 	if err != nil {
 		return r.block("receipt_ledger_unverified")
 	}
@@ -215,7 +219,11 @@ func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, 
 	if execute {
 		// Conn is pinned for WATCH, verification and EXEC. Never retry a
 		// transaction conflict or create a missing command stream.
-		if conn.Do(ctx, "WATCH", ProfileSourceKey, streams.CmdQuery, streams.Reply, streams.HB).Err() != nil {
+		watched := []any{"WATCH", ProfileSourceKey, streams.CmdQuery, streams.Reply, streams.HB}
+		if cfg.AllowFirstAssetQuery() && history.Rows == 0 {
+			watched = append(watched, streams.CmdTrade)
+		}
+		if conn.Do(ctx, watched...).Err() != nil {
 			return r.block("query_watch_failed")
 		}
 	}
@@ -279,6 +287,21 @@ func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q
 	for _, role := range []string{SuffixReply, SuffixHB} {
 		key := a.StreamPrefix + ":" + role
 		b, err := q.Boundary(ctx, key)
+		// A newly provisioned TEST account has no reply until the first
+		// query. Never treat a missing checkpoint on a used route as new.
+		if cfg.AllowFirstAssetQuery() && role == SuffixReply && err == nil && b.WriterActive && !b.Dedicated &&
+			b.Checkpoint == nil && b.ArchiveID == "" && boundary.commands.Rows == 0 && boundary.commands.Tail == "0-0" {
+			reply := historyBoundary(ctx, conn, key, false)
+			trade := historyBoundary(ctx, conn, NewStreams(a.StreamPrefix).CmdTrade, true)
+			if reply.Problem != "" || reply.Rows != 0 || trade.Problem != "" || trade.Rows != 0 {
+				return "reply_checkpoint_unverified"
+			}
+			trade.compare(ctx, q.ProfileReview, conn, cfg, SuffixCmdTrade, true)
+			if trade.Problem != "" {
+				return "trade_history_unverified"
+			}
+			continue
+		}
 		if err != nil || !b.WriterActive || b.Dedicated || b.ParseFailed || b.Checkpoint == nil ||
 			b.Role != role || b.Direction != "out" || b.AccountID != a.AccountID || b.ArchiveID == "" || b.ArchiveID != b.Checkpoint.LastStreamID ||
 			b.Checkpoint.Metadata["profile_binding_sha256"] != binding || b.Checkpoint.Metadata["profile_body_sha256"] != profileDigest(b.Body) {

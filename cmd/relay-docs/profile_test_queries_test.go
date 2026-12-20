@@ -24,6 +24,97 @@ import (
 	"ti-relay-trader/internal/worker"
 )
 
+func TestHuaxinTrialIsolatedFirstQuery(t *testing.T) {
+	pg, binary := profileTestInputs(t)
+	ctx := t.Context()
+	url, client, _, _ := profileRedis(t, binary)
+	dsn, db := profilePG(t, pg, "new_account_test")
+	if err := client.Set(ctx, redisstream.ProfileSourceKey, "test:fixture", 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	type account struct {
+		cfg     config.Config
+		streams redisstream.Streams
+		verify  func(context.Context, string) error
+	}
+	start := func(id string, counter bool) account {
+		profile := "p" + id
+		health := worker.NewProfileHealthState("test", profile)
+		srv := httptest.NewServer(health.Handler())
+		t.Cleanup(srv.Close)
+		catalog := fmt.Sprintf(`redis_profiles:
+  %s: {source_id: fixture, worker_health_addr: %q, test_receive_only: true, allow_first_asset_query: true, environment: test, asset_class: securities, url: %q, database: {dsn: %q, expected_name: new_account_test}}
+accounts:
+  - {account_id: %q, environment: test, asset_class: securities, broker_id: huaxin, gateway_id: %q, redis_profile: %s, enabled: true, counter_trade_date: %t}
+`, profile, srv.Listener.Addr().String(), url, dsn, id, id, profile, counter)
+		r, e := config.DecodeAccountRoutes(strings.NewReader(catalog))
+		if e != nil {
+			t.Fatal(e)
+		}
+		cfg, e := r.SecuritiesReviewConfig(profile)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = db.ExecContext(ctx, "INSERT INTO accounts(account_id,broker_id,enabled,trading_enabled) VALUES($1,'huaxin',true,false)", id); e != nil {
+			t.Fatal(e)
+		}
+		s := redisstream.NewStreams(cfg.Accounts[0].StreamPrefix)
+		for _, k := range []string{s.CmdTrade, s.CmdQuery} {
+			if err := client.XGroupCreateMkStream(ctx, k, "oc", "0-0").Err(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		startProfile(t, cfg, health)
+		body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"heartbeat","message_id":"hb-%s","produced_at":%q,"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},"payload":{"state":"UP","counter_session_id":%q,"broker_ready":true,"redis_ready":true,"managed_account_id":%q,"pending_query_count":0}}`, id, time.Now().Format(time.RFC3339Nano), id, id, "s"+id, id)
+		entry, e := client.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": body}}).Result()
+		if e != nil {
+			t.Fatal(e)
+		}
+		waitProfile(t, "heartbeat "+id, func() bool {
+			cp, err := ledger.NewRepository(db).GetStreamCheckpoint(ctx, s.HB)
+			return err == nil && cp.LastStreamID == entry
+		})
+		return account{cfg, s, worker.ProfileBindingCheckURL(cfg.Worker.HealthURL, "test", profile)}
+	}
+	day := start("00000001", false)
+	all := start("00000002", true)
+	if r := redisstream.ProbeTestQuery(ctx, day.cfg, "00000001", "initial", "positions", false, day.verify); r.Problem != "receipt_ledger_unverified" {
+		t.Fatal(r)
+	}
+	if r := redisstream.ProbeTestQuery(ctx, all.cfg, "00000002", "initial", "asset", false, day.verify); r.Problem != "receiver_binding_unverified" {
+		t.Fatal(r)
+	}
+	first := redisstream.ProbeTestQuery(ctx, all.cfg, "00000002", "initial", "asset", true, all.verify)
+	if !first.Published {
+		t.Fatal(first)
+	}
+	if r := redisstream.ProbeTestQuery(ctx, all.cfg, "00000002", "again", "asset", true, all.verify); r.Published || r.State != "blocked" {
+		t.Fatal(r)
+	}
+	if client.XLen(ctx, day.streams.CmdQuery).Val() != 0 || client.XLen(ctx, all.streams.CmdQuery).Val() != 1 || client.Exists(ctx, all.streams.Reply).Val() != 0 {
+		t.Fatal("unexpected side effects")
+	}
+	// Only a real response may establish the normal reply checkpoint.
+	s := all.streams
+	reads, err := client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: "oc", Consumer: "owner", Streams: []string{s.CmdQuery, ">"}, Count: 1, Block: -1}).Result()
+	if err != nil || len(reads) != 1 || len(reads[0].Messages) != 1 || reads[0].Messages[0].ID != first.CommandID {
+		t.Fatal("first command not delivered", err)
+	}
+	body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"reply","message_id":"new-asset","origin_message_id":%q,"request_id":%q,"produced_at":%q,"action":%q,"result_type":"asset_page","status":"completed","chunk":{"is_last":true},"routing":{"env":"test","broker_id":"huaxin","gateway_id":"00000002","account_id":"00000002"},"payload":{"account":{"account_id":"00000002","cash_total":800,"cash_available":701,"net_asset":889}}}`,
+		first.MessageID, first.RequestID, time.Now().Format(time.RFC3339Nano), first.Action)
+	entry, err := client.XAdd(ctx, &redis.XAddArgs{Stream: s.Reply, Values: map[string]any{"body": body}}).Result()
+	if err != nil || client.XAck(ctx, s.CmdQuery, "oc", first.CommandID).Val() != 1 {
+		t.Fatal("first reply/ACK", err)
+	}
+	waitProfile(t, "first reply", func() bool {
+		cp, err := ledger.NewRepository(db).GetStreamCheckpoint(ctx, s.Reply)
+		return err == nil && cp.LastStreamID == entry && cp.Metadata["receive_only"] == true
+	})
+	if r := redisstream.ProbeTestQuery(ctx, all.cfg, "00000002", "initial", "positions", false, all.verify); r.State != "ready" {
+		t.Fatal(r)
+	}
+}
+
 // Continue the already bound TEST history with a real receiver, the portal
 // listener, and a synthetic OC consumer on the harness's private Redis only.
 func checkTestReceiptQueries(t *testing.T, cfg config.Config, db *sql.DB, client *redis.Client) {

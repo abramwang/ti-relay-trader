@@ -28,19 +28,20 @@ const (
 )
 
 type Config struct {
-	accountProfile  string
-	testReceiveOnly bool
-	Service         ServiceConfig         `yaml:"service"`
-	Database        DatabaseConfig        `yaml:"database"`
-	Redis           RedisConfig           `yaml:"redis"`
-	Market          MarketConfig          `yaml:"market"`
-	Performance     PerformanceConfig     `yaml:"performance"`
-	Operations      OperationsConfig      `yaml:"operations"`
-	Worker          WorkerConfig          `yaml:"worker"`
-	AutoRefresh     AutoRefreshConfig     `yaml:"auto_refresh"`
-	Accounts        []AccountRouteConfig  `yaml:"accounts"`
-	Jobs            map[string]JobConfig  `yaml:"jobs"`
-	FuturesTerminal FuturesTerminalConfig `yaml:"futures_terminal"`
+	accountProfile       string
+	testReceiveOnly      bool
+	allowFirstAssetQuery bool
+	Service              ServiceConfig         `yaml:"service"`
+	Database             DatabaseConfig        `yaml:"database"`
+	Redis                RedisConfig           `yaml:"redis"`
+	Market               MarketConfig          `yaml:"market"`
+	Performance          PerformanceConfig     `yaml:"performance"`
+	Operations           OperationsConfig      `yaml:"operations"`
+	Worker               WorkerConfig          `yaml:"worker"`
+	AutoRefresh          AutoRefreshConfig     `yaml:"auto_refresh"`
+	Accounts             []AccountRouteConfig  `yaml:"accounts"`
+	Jobs                 map[string]JobConfig  `yaml:"jobs"`
+	FuturesTerminal      FuturesTerminalConfig `yaml:"futures_terminal"`
 }
 
 // Separate TEST storage with optional execution; never a securities account route.
@@ -139,6 +140,7 @@ type AccountRouteConfig struct {
 	Enabled            bool                      `yaml:"enabled"`
 	TradingEnabled     bool                      `yaml:"trading_enabled"`
 	Simulated          bool                      `yaml:"simulated"`
+	CounterTradeDate   bool                      `yaml:"counter_trade_date,omitempty" json:"-"`
 	OrderEntrySchedule *OrderEntryScheduleConfig `yaml:"order_entry_schedule"`
 
 	// A legacy configuration has no performance flag, unlike explicit false.
@@ -489,6 +491,9 @@ func validateAccountRoute(i int, account AccountRouteConfig, environment Environ
 	}
 	if environment == EnvironmentProduction && account.TradingEnabled && account.Simulated {
 		return fmt.Errorf("accounts[%d].simulated must be false when production trading is enabled", i)
+	}
+	if account.CounterTradeDate && (environment != EnvironmentTest || account.BrokerID != "huaxin" || account.GatewayID != account.AccountID || account.OrderEntrySchedule != nil) {
+		return fmt.Errorf("accounts[%d].counter_trade_date requires a dedicated Huaxin TEST account without a wall-clock schedule", i)
 	}
 	if account.OrderEntrySchedule != nil {
 		if environment != EnvironmentTest {

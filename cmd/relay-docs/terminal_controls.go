@@ -67,6 +67,15 @@ func (s *portalServer) openPaper(g controlGrant) (*hxTerminal, error) {
 		s.testQueryScopes[g.Account] == "" || terminalquery.Scope(cfg, g.Account) != s.testQueryScopes[g.Account] {
 		return nil, errControls
 	}
+	seen := false
+	for _, a := range s.testAccounts {
+		if a.AccountID == g.Account {
+			seen = a.CounterTradeDate == cfg.Accounts[0].CounterTradeDate
+		}
+	}
+	if !seen {
+		return nil, errControls
+	}
 	if _, err = huaxin.Sender(g.Sender, cfg); err != nil {
 		return nil, errControls
 	}
@@ -80,7 +89,7 @@ func (s *portalServer) openPaper(g controlGrant) (*hxTerminal, error) {
 		return nil, errControls
 	}
 	db.SetMaxOpenConns(8)
-	h := &hxTerminal{account: g.Account, day: hxToday(), senderFile: g.Sender, receiver: cfg, db: db, cache: redis.NewClient(opts),
+	h := &hxTerminal{account: g.Account, senderFile: g.Sender, receiver: cfg, db: db, cache: redis.NewClient(opts),
 		verify: worker.ProfileBindingCheckURL(cfg.Worker.HealthURL, "test", cfg.AccountProfile())}
 	if err = h.openLog(filepath.Join(filepath.Dir(g.Sender), "huaxin-terminal.log")); err != nil {
 		db.Close()
@@ -240,7 +249,7 @@ func (c *accountControls) serve(w http.ResponseWriter, r *http.Request) {
 	var a hxAction
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	d.DisallowUnknownFields()
-	if d.Decode(&a) != nil || d.Decode(new(any)) != io.EOF || !hxID.MatchString(a.ID) || a.Day != hxToday() {
+	if d.Decode(&a) != nil || d.Decode(new(any)) != io.EOF || !hxID.MatchString(a.ID) || (c.paper == nil && a.Day != hxToday()) {
 		fail(400, "请求或业务日期错误")
 		return
 	}

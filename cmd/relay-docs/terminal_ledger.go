@@ -110,6 +110,7 @@ func (s *portalServer) testDirectory() string {
 		rows = append(rows, map[string]any{
 			"account_id": a.AccountID, "alias": a.Alias, "broker_id": a.BrokerID, "gateway_id": a.GatewayID,
 			"environment": "test", "asset_class": "securities", "enabled": a.Enabled, "trading_enabled": false,
+			"manual_controls": s.controls["test/"+a.AccountID] != nil, "counter_trade_date": a.CounterTradeDate,
 		})
 	}
 	data, _ := json.Marshal(rows)

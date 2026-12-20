@@ -3,7 +3,10 @@ package orderflow
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"time"
 
+	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/traffic"
 )
 
@@ -11,12 +14,24 @@ import (
 // sender that wraps Repository. In-memory unit-test ledgers have no PG.
 type trafficLedger interface{ TrafficDB() *sql.DB }
 
+func (s *Service) checkCounterDay(a config.AccountRouteConfig, day string) error {
+	if !a.CounterTradeDate {
+		return nil
+	}
+	d, err := time.Parse(time.DateOnly, s.verifiedCounterDay)
+	if err != nil || d.Year() == 0 || submitTradeDate(day, time.Time{}) != s.verifiedCounterDay {
+		return fmt.Errorf("%w：柜台交易日未核实或与委托不一致", traffic.ErrBlocked)
+	}
+	return nil
+}
+
 func (s *Service) Traffic(account string) (traffic.Scope, *sql.DB) {
 	repo, ok := s.ledger.(trafficLedger)
-	if _, found := s.cfg.AccountRoute(account); !found || !ok {
+	a, found := s.cfg.AccountRoute(account)
+	if !found || !ok {
 		return traffic.Scope{}, nil
 	}
-	return traffic.Scope{Environment: string(s.cfg.Service.Environment), Account: account}, repo.TrafficDB()
+	return traffic.Scope{Environment: string(s.cfg.Service.Environment), Account: account, CounterTradeDate: a.CounterTradeDate, Day: s.verifiedCounterDay}, repo.TrafficDB()
 }
 
 func (s *Service) admit(ctx context.Context, account string, cancel bool, n int64) (func(), string, error) {

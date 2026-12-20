@@ -209,4 +209,38 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	if h, err := h.gateway(ctx, conn); err != nil || h.Submit || !h.Cancel {
 		t.Fatal(h, err)
 	}
+	// A new login reports a simulated day independent of Shanghai time.
+	h.receiver.Accounts[0].CounterTradeDate = true
+	sender.Accounts[0].CounterTradeDate = true
+	if v := h.snapshot(ctx); v.Day != "" || v.Gateway.Cancel || v.Gateway.Submit || len(v.Targets) != 0 || v.Counts != nil {
+		t.Fatal("missing counter date inherited old state", v.Day, v.Gateway)
+	}
+	next := strings.NewReplacer(`"hb-1"`, `"hb-3"`, `"payload":{`, `"trade_date":"20450806","payload":{"trade_date":"20450806",`).Replace(body)
+	if err := c.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": next}}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	v := h.snapshot(ctx)
+	if v.Day != "2045-08-06" || v.Problem != "" || v.Counts == nil || v.Counts.Orders != 0 || v.Counts.Cancels != 0 || !v.Gateway.Submit || !v.Gateway.Cancel || len(v.Targets) != 0 {
+		t.Fatal("unexpected counter snapshot", v.Day, v.Problem, v.Counts, v.Gateway)
+	}
+	if r := submit("stale-order-day"); r.Status != "blocked" {
+		t.Fatal(r)
+	}
+	first.TradeDate = v.Day
+	if r := submit("counter-day"); r.Status != "sent" {
+		t.Fatal(r)
+	}
+	if got, e := hxFlow(); e != nil || got.Orders != 1 || got.Cancels != 0 {
+		t.Fatal(got, e)
+	}
+	mismatch := strings.Replace(next, `"20450806"`, `"20450807"`, 1)
+	if err := c.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": mismatch}}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if v := h.snapshot(ctx); v.Day != "" || v.Gateway.Submit || v.Gateway.Cancel || v.Problem == "" {
+		t.Fatal("counter date conflict", v.Day, v.Gateway)
+	}
+	if n := c.XLen(ctx, s.CmdTrade).Val(); n != 7 {
+		t.Fatal("wrong command count", n)
+	}
 }

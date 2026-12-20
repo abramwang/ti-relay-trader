@@ -42,6 +42,46 @@ accounts:
     performance_enabled: true
 `
 
+func TestHuaxinCounterTradeDateIsAccountScoped(t *testing.T) {
+	const paper = `redis_profiles:
+  test-24:
+    source_id: fixture
+    environment: test
+    asset_class: securities
+    url: redis://fixture.invalid
+    worker_health_addr: 127.0.0.1:19110
+    test_receive_only: true
+    database: {dsn: "postgres://db.invalid/paper_test", expected_name: paper_test}
+accounts:
+  - account_id: "00000002"
+    environment: test
+    broker_id: huaxin
+    gateway_id: "00000002"
+    asset_class: securities
+    redis_profile: test-24
+    enabled: true
+    counter_trade_date: true
+`
+	r, err := DecodeAccountRoutes(strings.NewReader(paper))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := r.SecuritiesReviewConfig("test-24")
+	if err != nil || len(c.Accounts) != 1 || !c.Accounts[0].CounterTradeDate || c.AllowFirstAssetQuery() || c.Accounts[0].StreamPrefix != "relay:test:v1:huaxin:00000002" {
+		t.Fatal("invalid TEST projection", err)
+	}
+	for _, bad := range []string{
+		paper + `    order_entry_schedule: {counter_mode: test, windows: [{start: "09:00", end: "11:30"}]}`,
+		strings.Replace(paper, `gateway_id: "00000002"`, `gateway_id: "00000003"`, 1),
+		strings.Replace(routingPlan, "performance_enabled: true", "counter_trade_date: true", 1),
+		strings.Replace(paper, "test_receive_only: true", "allow_first_asset_query: true", 1),
+	} {
+		if _, err := DecodeAccountRoutes(strings.NewReader(bad)); err == nil {
+			t.Error("invalid counter calendar allowed")
+		}
+	}
+}
+
 func TestTestReceiptProfileCannotBePromoted(t *testing.T) {
 	catalog := strings.NewReplacer("source_id: fixture-paper", "source_id: fixture-paper\n    worker_health_addr: 127.0.0.1:19111\n    test_receive_only: true", "broker_id: broker", "broker_id: huaxin").Replace(routingPlan)
 	routes, err := DecodeAccountRoutes(strings.NewReader(catalog))

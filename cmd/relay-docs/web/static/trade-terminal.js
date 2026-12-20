@@ -607,11 +607,11 @@
   }
 
   function defaultLedgerDate() {
-    return terminalDefaultDate();
+    return counterLedgerDate || terminalDefaultDate();
   }
 
   function defaultOrderLedgerDate() {
-    return state.environment === "test" ? currentBusinessDate() : defaultLedgerDate();
+    return counterLedgerDate || (state.environment === "test" ? currentBusinessDate() : defaultLedgerDate());
   }
 
   function isCurrentBusinessDate(value) {
@@ -677,8 +677,8 @@
     }
     const orderDate = compactDate(options.orderDate) || nextDate;
     result.ledgerChanged = [
-      applyDefaultDateInput(els.ordersTradeDate, orderDate, previousDefault),
-      applyDefaultDateInput(els.assetTradeDate, nextDate, previousDefault)
+      applyDefaultDateInput(els.ordersTradeDate, counterLedgerDate || orderDate, previousDefault),
+      applyDefaultDateInput(els.assetTradeDate, counterLedgerDate || nextDate, previousDefault)
     ].some(Boolean);
     result.chartChanged = [
       applyDefaultDateInput(els.chartTradeDateInput, nextDate, previousDefault),
@@ -1539,7 +1539,8 @@
       els.environmentBadge.textContent = testQueryButton ? "仿真 · 仅查询" : testLedger ? "仿真 · 只读账本" : normalized === "production" ? "实盘" : "账户未核验";
       els.environmentBadge.title = testLedger ? "华鑫仿真账本 · 未开放交易" : "当前证券账户为实盘";
       if (controls?.paper) {
-        els.environmentBadge.textContent = controls.unlocked() ? "仿真 · 华鑫" : "仿真 · 待解锁";
+        const counter = state.accounts.some(a => a.account_id === selectedID && a.counter_trade_date);
+        els.environmentBadge.textContent = controls.unlocked() ? (counter ? "仿真 · 7×24" : "仿真 · 华鑫") : "仿真 · 待解锁";
         els.environmentBadge.title = controls.message();
       }
     }
@@ -3109,6 +3110,10 @@
     editButton.disabled = !state.activeAccount;
     editButton.addEventListener("click", editActiveAccountAlias);
     if (!testLedger) els.accountTabs.appendChild(editButton);
+    if (testLedger) {
+      const active = els.accountTabs.querySelector("button.active");
+      if (active) els.accountTabs.scrollLeft += active.getBoundingClientRect().left - els.accountTabs.getBoundingClientRect().left;
+    }
     if (state.activeAccount && /^manual-batch-account-/.test(els.batchIdempotencyKey.value)) {
       els.batchIdempotencyKey.value = newBatchIdempotencyKey();
       invalidateBatchValidation("账户上下文已就绪，请校验批次。");
@@ -3131,7 +3136,7 @@
       parts.push(accountBrokerLabel(account));
     }
     if (account && account.trading_enabled === false) {
-      parts.push(controls?.paper && account.account_id === selectedID ? "仿真" :
+      parts.push(account.environment === "test" && account.manual_controls ? "仿真" :
         testQueryButton && account.account_id === selectedID ? "仅查询" : "只读");
     }
     if (account && account.simulated) {
@@ -8726,12 +8731,29 @@
     });
   }
 
+  let counterLedgerDate = "";
+  function syncCounterDate() {
+    if (!testLedger || !state.accounts.some(a => a.account_id === selectedID && a.counter_trade_date)) return;
+    const day = compactDate(controls.day());
+    if (day === counterLedgerDate) return;
+    const previous = counterLedgerDate;
+    counterLedgerDate = day;
+    if (!day) return;
+    // Leave Meridian chart dates alone. The simulator can be years ahead.
+    for (const input of [els.ordersTradeDate, els.assetTradeDate]) {
+      if (!previous || compactDate(input.value) === previous) input.value = day;
+    }
+    resetLedgerPages();
+    loadAccountData().catch(err=>showToast(err.message,"error"));
+  }
+
   async function boot() {
     controls = window.createTradeControls?.({
       scope: futuresOnly ? "futures" : testLedger ? "test" : "production",
       account: () => futuresOnly ? byID("futuresAccount").value : state.activeAccount,
       changed: () => {
         if (!controls?.paper || switchingAccount) return;
+        syncCounterDate();
         updateEnvironmentBadge("test");
         updateRisk();
         if (state.selectedTab === "orders") renderBlotter();

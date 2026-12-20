@@ -69,13 +69,14 @@ type Clock interface {
 }
 
 type Service struct {
-	cfg            config.Config
-	ledger         LedgerWriter
-	publisher      CommandPublisher
-	ids            IDGenerator
-	clock          Clock
-	cancelMu       sync.Mutex
-	commandJournal SecuritiesCommandJournal
+	cfg                config.Config
+	ledger             LedgerWriter
+	publisher          CommandPublisher
+	ids                IDGenerator
+	clock              Clock
+	cancelMu           sync.Mutex
+	commandJournal     SecuritiesCommandJournal
+	verifiedCounterDay string
 }
 
 type Options struct {
@@ -85,6 +86,9 @@ type Options struct {
 	IDs            IDGenerator
 	Clock          Clock
 	CommandJournal SecuritiesCommandJournal
+	// Set by the account-bound sender after authenticating the live OC session,
+	// never from an API client's proposed trade date.
+	VerifiedCounterDay string
 }
 
 type SubmitOptions struct {
@@ -212,12 +216,13 @@ func New(opts Options) (*Service, error) {
 		return nil, err
 	}
 	return &Service{
-		cfg:            opts.Config,
-		ledger:         opts.Ledger,
-		publisher:      opts.Publisher,
-		ids:            opts.IDs,
-		clock:          opts.Clock,
-		commandJournal: journal,
+		cfg:                opts.Config,
+		ledger:             opts.Ledger,
+		publisher:          opts.Publisher,
+		ids:                opts.IDs,
+		clock:              opts.Clock,
+		commandJournal:     journal,
+		verifiedCounterDay: opts.VerifiedCounterDay,
 	}, nil
 }
 
@@ -251,6 +256,9 @@ func (service *Service) SubmitOrder(ctx context.Context, req trading.SubmitOrder
 	}
 
 	now := service.clock.Now().UTC()
+	if err := service.checkCounterDay(route, normalized.TradeDate); err != nil {
+		return SubmitOrderResult{}, err
+	}
 	normalized.TradeDate = submitTradeDate(normalized.TradeDate, now)
 	requestID := strings.TrimSpace(opts.RequestID)
 	if existing, replayed, err := service.preflightSubmitOrder(ctx, normalized); err != nil {
@@ -397,6 +405,9 @@ func (service *Service) BatchSubmitOrders(ctx context.Context, req trading.Batch
 		}
 		if strings.TrimSpace(orderReq.IdempotencyKey) == "" {
 			orderReq.IdempotencyKey = normalized.IdempotencyKey + ":" + orderReq.GatewayOrderID
+		}
+		if err := service.checkCounterDay(route, orderReq.TradeDate); err != nil {
+			return BatchSubmitOrderResult{}, err
 		}
 		orderReq.TradeDate = submitTradeDate(orderReq.TradeDate, now)
 		if previousGatewayOrderID, ok := seenIdempotencyKeys[orderReq.IdempotencyKey]; ok && previousGatewayOrderID != orderReq.GatewayOrderID {
@@ -571,6 +582,9 @@ func (service *Service) CancelOrder(ctx context.Context, req trading.CancelOrder
 	}
 
 	now := service.clock.Now().UTC()
+	if err := service.checkCounterDay(route, order.TradeDate); err != nil {
+		return CancelOrderResult{}, err
+	}
 	release, warning, err := service.admit(ctx, normalized.AccountID, true, 1)
 	if err != nil {
 		return CancelOrderResult{}, err

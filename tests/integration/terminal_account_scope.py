@@ -16,6 +16,7 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
     calls = []
     refreshes = []
     actions = []
+    counter_calls = []
     policy = dict(account="paper", day="2026-12-20", revision=1, paused=False, key="snapshot",
                   counts=dict(orders=22, cancels=4, second=0), limits=dict(daily=1000, second=20, cancel_bp=10000),
                   gateway=dict(broker=True, session="S", submit=True, cancel=True),
@@ -78,6 +79,11 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             if len(refreshes) == 6:
                 reply.update(state="blocked", positions={"state": "blocked", "problem": "batch_asset_superseded_or_stale"})
             return route.fulfill(json=reply)
+        if controls and path == "/terminal-controls/v1/test/00000002" and url.netloc == urlsplit(base).netloc:
+            assert route.request.headers["x-relay-operator-key"] == "second-" * 5
+            assert route.request.method == "GET"
+            return route.fulfill(json=dict(policy, account="00000002", day="2045-08-06",
+                                           paused=False, targets=[], gateway=dict(broker=True, session="S2", submit=True, cancel=True)))
         if controls and path == "/terminal-controls/v1/test/paper" and url.netloc == urlsplit(base).netloc:
             assert route.request.headers["x-relay-operator-key"] == "fixture-" * 5
             if route.request.method == "GET":
@@ -122,6 +128,9 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
         else:
             paper = path.startswith(paper_prefix + "/")
             account = "paper" if paper else "live"
+            if controls and paper and "terminal_account=00000002" in page.url:
+                account = "00000002"
+                counter_calls.append((path, query))
             if path.endswith("/asset"):
                 if not path.endswith(f"/{account}/asset"):
                     errors.append(f"crossed asset {path}")
@@ -211,6 +220,24 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             assert actions[-1]["target"] == "snapshot"
             assert [a["action"] for a in actions] == ["limits", "submit", "pause", "cancel-all"]
             assert len({a["id"] for a in actions}) == 4
+            page.keyboard.press("Escape")
+            expect(page.locator("#accountScopes")).to_contain_text("仿真 2")
+            page.locator("#accountTabs button").filter(has_text="华鑫 7×24").click()
+            expect(page.locator("#orderAccount")).to_have_value("00000002")
+            expect(page.locator("#paperCancelAll")).to_be_disabled()
+            page.click("#trafficSettingsButton")
+            expect(page.locator("#trafficCredential")).to_have_value("")
+            page.fill("#trafficCredential", "second-" * 5)
+            page.click("#trafficLogin button")
+            expect(page.locator("#trafficDay")).to_have_text("2045-08-06")
+            page.keyboard.press("Escape")
+            expect(page.locator("#ordersTradeDate")).to_have_value("20450806")
+            expect(page.locator("#environmentBadge")).to_have_text("仿真 · 7×24")
+            expect(page.locator("#accountTabs button.active")).to_be_in_viewport(ratio=0.9)
+            expect(page.locator("#paperCancelAll")).to_be_disabled()
+            page.wait_for_function("() => window.paperStream?.path?.endsWith('account_id=00000002')")
+            assert any(p.endswith("/history/orders") and q.get("trade_date") == ["20450806"] for p, q in counter_calls)
+            screenshot("dual-account")
             assert not errors, errors
             return
         page.goto(base + "/trade")

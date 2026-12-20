@@ -5,12 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
 
 type Scope struct {
 	Environment, Account string
 	// For CTP this is the server's canonical route key, never a browser value.
-	FuturesRoute string
+	FuturesRoute     string
+	CounterTradeDate bool
+	Day              string
 }
 
 func (s Scope) key() string {
@@ -114,6 +117,28 @@ unknown AS (
  AND NOT EXISTS(SELECT FROM securities_command_publications p WHERE p.command_id=i.command_id AND p.account_id=i.account_id)) AS pending
 )`
 
+// A simulated day can span midnight or be years away from wall time.
+// New orders carry their verified date; a cancel belongs to its original
+// order. Ambiguous attribution cannot be counted as spare capacity.
+const counterFlow = `WITH t AS (SELECT statement_timestamp() AS now),
+units AS (
+ SELECT r.action,r.received_at AS at,
+ CASE WHEN r.action='order.cancel' THEN (
+   SELECT CASE WHEN count(*)=1 THEN min(o.trade_date)::text END FROM orders o
+   WHERE o.account_id=r.account_id AND o.gateway_order_id=r.gateway_order_id
+ ) ELSE item->>'trade_date' END AS day
+ FROM raw_stream_messages r
+ LEFT JOIN LATERAL jsonb_array_elements(CASE WHEN r.action='order.batch.submit'
+ THEN r.body#>'{payload,orders}' ELSE jsonb_build_array(r.body->'payload') END) item ON true
+ WHERE r.account_id=$1 AND r.stream_role='cmd.trade' AND r.direction='in'
+),
+flow AS (SELECT action,at,1 AS n FROM units WHERE day=$3),
+unknown AS (
+ SELECT EXISTS(SELECT FROM units WHERE day IS NULL OR day !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+ OR EXISTS(SELECT FROM securities_command_intents i WHERE i.environment=$2 AND i.account_id=$1
+ AND NOT EXISTS(SELECT FROM securities_command_publications p WHERE p.command_id=i.command_id AND p.account_id=i.account_id)) AS pending
+)`
+
 const futuresFlow = `WITH t AS (SELECT statement_timestamp() AS now),
 pub AS (
  SELECT p.action,p.finished_at,p.state FROM futures_test_trade_publications p
@@ -136,10 +161,19 @@ func (s Scope) counts(ctx context.Context, db reader) (string, Counts, error) {
 	var c Counts
 	var uncertain bool
 	query, args := securitiesFlow, []any{s.Account, s.Environment}
-	if s.FuturesRoute != "" {
+	if s.CounterTradeDate {
+		d, err := time.Parse(time.DateOnly, s.Day)
+		if err != nil || d.Year() == 0 || s.Environment != "test" || s.FuturesRoute != "" {
+			return "", Counts{}, ErrUnavailable
+		}
+		query, args = counterFlow, append(args, s.Day)
+	} else if s.FuturesRoute != "" {
 		query, args = futuresFlow, []any{s.FuturesRoute}
 	}
 	err := db.QueryRowContext(ctx, query+totals, args...).Scan(&day, &c.Orders, &c.Cancels, &c.Second, &uncertain)
+	if s.CounterTradeDate {
+		day = s.Day
+	}
 	if err != nil || uncertain {
 		return day, Counts{}, ErrUnavailable
 	}

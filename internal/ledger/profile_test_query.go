@@ -32,6 +32,16 @@ type TestReceiptQuery struct {
 }
 
 func BeginTestReceiptQuery(ctx context.Context, db *sql.DB, expected, prefix, account, binding string, execute bool) (*TestReceiptQuery, error) {
+	return beginTestReceiptQuery(ctx, db, expected, prefix, account, binding, execute, false)
+}
+
+// BeginTestAssetProbe permits an empty reply archive only for a new TEST
+// receiver. The caller must also verify the live streams before publishing.
+func BeginTestAssetProbe(ctx context.Context, db *sql.DB, expected, prefix, account, binding string, execute bool) (*TestReceiptQuery, error) {
+	return beginTestReceiptQuery(ctx, db, expected, prefix, account, binding, execute, true)
+}
+
+func beginTestReceiptQuery(ctx context.Context, db *sql.DB, expected, prefix, account, binding string, execute, allowFirst bool) (*TestReceiptQuery, error) {
 	if !strings.HasSuffix(expected, "_test") || !strings.HasPrefix(prefix, "relay:test:v1:huaxin:") ||
 		account == "" || !validHandoffToken(binding) {
 		return nil, ErrLedgerCaptureBinding
@@ -57,8 +67,12 @@ func BeginTestReceiptQuery(ctx context.Context, db *sql.DB, expected, prefix, ac
 	}
 	reply := prefix + ":reply"
 	cp, err := NewRepository(tx).GetStreamCheckpoint(ctx, reply)
-	if err != nil || cp.Metadata["receive_only"] != true || v.verifyProfileReply(ctx, reply, binding) != nil ||
-		NewRepository(tx).RequireReceiptAccount(ctx, account, "huaxin") != nil {
+	verified := err == nil && cp.Metadata["receive_only"] == true && v.verifyProfileReply(ctx, reply, binding) == nil
+	if allowFirst && errors.Is(err, ErrStreamCheckpointNotFound) && prefix == "relay:test:v1:huaxin:"+account {
+		b, e := v.Boundary(ctx, reply)
+		verified = e == nil && b.WriterActive && !b.Dedicated && b.Checkpoint == nil && b.ArchiveID == ""
+	}
+	if !verified || NewRepository(tx).RequireReceiptAccount(ctx, account, "huaxin") != nil {
 		v.Close()
 		return nil, ErrLedgerCaptureBinding
 	}

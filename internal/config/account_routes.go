@@ -38,6 +38,7 @@ type AccountBinding struct {
 
 type RouteProfile struct {
 	TestReceiveOnly           bool           `yaml:"test_receive_only,omitempty"`
+	AllowFirstAssetQuery      bool           `yaml:"allow_first_asset_query,omitempty"`
 	SourceID                  string         `yaml:"source_id" json:"-"`
 	Environment               Environment    `yaml:"environment"`
 	AssetClass                AssetClass     `yaml:"asset_class"`
@@ -225,6 +226,9 @@ func validateRouteProfiles(profiles map[string]RouteProfile) error {
 		if !routeToken.MatchString(name) || !p.Environment.Valid() || (p.AssetClass != AssetSecurities && p.AssetClass != AssetFutures) {
 			return errors.New("invalid redis_profiles key, environment or asset_class")
 		}
+		if p.AllowFirstAssetQuery && !p.TestReceiveOnly {
+			return errors.New("allow_first_asset_query requires test_receive_only")
+		}
 		if p.TestReceiveOnly && (p.Environment != EnvironmentTest || p.AssetClass != AssetSecurities ||
 			p.CredentialAdminTokenEnv != "" || p.WorkerHealthAddr == "" || p.SourceID == "") {
 			return errors.New("test_receive_only requires a dedicated TEST securities worker without credential administration")
@@ -331,6 +335,11 @@ func (cfg Config) AccountProfile() string { return cfg.accountProfile }
 // TestReceiveOnly cannot be selected by legacy service YAML or projected as an API.
 func (cfg Config) TestReceiveOnly() bool { return cfg.testReceiveOnly }
 
+// A new TEST receiver can be provisioned before there is a reply to import.
+func (cfg Config) AllowFirstAssetQuery() bool {
+	return cfg.testReceiveOnly && cfg.allowFirstAssetQuery && len(cfg.Accounts) == 1
+}
+
 // SecuritiesWorkerConfig projects exactly one connection and its accounts.
 // Disabled accounts remain in the receiver to collect late broker outputs.
 func (routes *AccountRoutes) SecuritiesWorkerConfig(name, healthAddr string) (Config, error) {
@@ -401,13 +410,14 @@ func (routes *AccountRoutes) securitiesConfig(name, healthAddr string, mode Mode
 	}
 	// Do not inherit a default account, Redis URL, jobs or automatic queries.
 	cfg := Config{
-		accountProfile:  name,
-		testReceiveOnly: p.TestReceiveOnly,
-		Service:         ServiceConfig{Mode: mode, Environment: p.Environment},
-		Redis:           RedisConfig{URL: p.URL, Env: env, ProfileSourceID: p.SourceID},
-		Database:        p.Database,
-		Worker:          WorkerConfig{HealthAddr: healthAddr, HealthURL: "http://" + healthAddr + "/readyz", EmbeddedLedgerSync: new(bool)},
-		AutoRefresh:     AutoRefreshConfig{Enabled: new(bool)},
+		accountProfile:       name,
+		testReceiveOnly:      p.TestReceiveOnly,
+		allowFirstAssetQuery: p.AllowFirstAssetQuery,
+		Service:              ServiceConfig{Mode: mode, Environment: p.Environment},
+		Redis:                RedisConfig{URL: p.URL, Env: env, ProfileSourceID: p.SourceID},
+		Database:             p.Database,
+		Worker:               WorkerConfig{HealthAddr: healthAddr, HealthURL: "http://" + healthAddr + "/readyz", EmbeddedLedgerSync: new(bool)},
+		AutoRefresh:          AutoRefreshConfig{Enabled: new(bool)},
 	}
 	if mode == ModeAPI {
 		cfg.Performance.ProfilePublishEnabled = p.PerformancePublishEnabled
@@ -429,6 +439,9 @@ func (routes *AccountRoutes) securitiesConfig(name, healthAddr string, mode Mode
 	}
 	if len(cfg.Accounts) == 0 {
 		return Config{}, errors.New("profile has no assigned accounts")
+	}
+	if p.AllowFirstAssetQuery && (len(cfg.Accounts) != 1 || cfg.Accounts[0].GatewayID != cfg.Accounts[0].AccountID) {
+		return Config{}, errors.New("allow_first_asset_query requires a single dedicated TEST account")
 	}
 	cfg.ApplyDefaults()
 	if err := cfg.Validate(); err != nil {

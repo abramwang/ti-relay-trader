@@ -96,6 +96,9 @@ func (t *hxTerminal) trade(ctx context.Context, a hxAction) (hxResponse, error) 
 	if h.Session != a.Session || a.Session == "" {
 		return hxResponse{}, errors.New("柜台会话已变化，未发送，请重新核对")
 	}
+	if t.day == "" || t.day != t.tradingDay(h) {
+		return hxResponse{}, errors.New("柜台交易日未核实或已变化，未发送")
+	}
 	if cancel && !h.Cancel || !cancel && !h.Submit {
 		return hxResponse{}, errors.New("柜台未开放本操作，未发送")
 	}
@@ -189,7 +192,7 @@ func (t *hxTerminal) dispatch(ctx context.Context, sender config.Config, a hxAct
 	}
 	guard := func(ctx context.Context, c *redis.Conn) error {
 		h, err := t.gateway(ctx, c)
-		if err != nil || h.Session != a.Session || (cancel && !h.Cancel) || (!cancel && !h.Submit) || t.day != hxToday() ||
+		if err != nil || h.Session != a.Session || (cancel && !h.Cancel) || (!cancel && !h.Submit) || t.day == "" || t.day != t.tradingDay(h) ||
 			!current() || lock.QueryRowContext(ctx, "SELECT true").Scan(&held) != nil || !held {
 			return ledger.ErrLedgerCaptureBinding
 		}
@@ -200,7 +203,7 @@ func (t *hxTerminal) dispatch(ctx context.Context, sender config.Config, a hxAct
 		return fail("华鑫仿真发送通道未配置")
 	}
 	defer pub.Close()
-	s, err := orderflow.New(orderflow.Options{Config: sender, Ledger: huaxin.Ledger{Repository: ledger.NewRepository(t.db)}, Publisher: pub})
+	s, err := orderflow.New(orderflow.Options{Config: sender, Ledger: huaxin.Ledger{Repository: ledger.NewRepository(t.db)}, Publisher: pub, VerifiedCounterDay: t.day})
 	if err != nil || pub.Ready(ctx) != nil {
 		return fail("会话、命令流或撤单目标已变化，未发")
 	}

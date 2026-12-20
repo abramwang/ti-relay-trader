@@ -95,8 +95,14 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
     e.preventDefault();
     if (id !== account()) { lock(); id = account(); }
     if (!id) return toast("请先选择账户", "error");
-    el("trafficAccount").textContent = ({production:"实盘",test:"华鑫仿真",futures:"期货仿真"})[scope]+" · "+id;
+    const paperAccount = scope === "test" && JSON.parse(document.body.dataset.testDirectory).find(a=>a.account_id===id);
+    el("trafficAccount").textContent = (paperAccount?.alias || ({production:"实盘",test:"华鑫仿真",futures:"期货仿真"})[scope])+" · "+id;
     dialog.showModal();
+    if (!window.isSecureContext) {
+      el("trafficLogin").hidden = true;
+      notice("当前 HTTP 连接不支持凭证解锁，请使用本机或 HTTPS 入口", true);
+      return;
+    }
     if (secret && !busy) { epoch++; load(true); }
   }
   async function act(action, extra = {}) {
@@ -170,16 +176,18 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
   window.addEventListener("pagehide",lock);
   return {
     paper,
+    day:()=>current() && view?.day || "",
     ready:()=>paper && !busy && !!active() && !view.paused && view.gateway.submit,
     unlocked:()=>!!secret && current(),
     message:()=>{
       if (!view) return secret?"正在核对仿真账户":"请解锁本账户的仿真操作";
       if (busy) return "操作处理中";
+      if (view.problem) return view.problem;
       if (view.paused) return "新报单已暂停";
       if (!view.revision) return "请先保存本账户的申报阈值";
-      if (view.problem || !view.gateway.submit) return view.problem || "柜台未开放报单";
+      if (!view.gateway.submit) return "柜台未开放报单";
       const c=view.counts;
-      return "申报 "+(c.orders+c.cancels)+"/"+view.limits.daily+" · 1 秒 "+c.second+"/"+view.limits.second+" · 撤单 "+c.cancels;
+      return view.day+" · 申报 "+(c.orders+c.cancels)+"/"+view.limits.daily+" · 1 秒 "+c.second+"/"+view.limits.second+" · 撤单 "+c.cancels;
     },
     canCancel:target=>paper && !busy && !!active() && view.gateway.cancel && view.targets?.some(r=>r.id===target),
     cancel:target=>act("cancel",{target}),

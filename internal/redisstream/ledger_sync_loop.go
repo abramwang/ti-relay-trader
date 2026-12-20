@@ -62,11 +62,12 @@ type LedgerChange struct {
 }
 
 type ledgerStreamCursor struct {
-	name    string
-	role    string
-	lastID  string
-	binding string
-	anchor  string
+	receiptOnly bool
+	name        string
+	role        string
+	lastID      string
+	binding     string
+	anchor      string
 }
 
 func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWriter, opts LedgerSyncLoopOptions, logger *slog.Logger) error {
@@ -148,14 +149,25 @@ func RunLedgerSyncLoop(ctx context.Context, cfg config.Config, writer LedgerWrit
 			if name == "" {
 				continue
 			}
-			cursor := ledgerStreamCursor{name: name, role: role, lastID: startID}
+			cursor := ledgerStreamCursor{name: name, role: role, lastID: startID, receiptOnly: cfg.TestReceiveOnly() && role == SuffixReply}
 			if scoped {
 				cursor.binding = profileBinding(cfg, redisOptions.DB, prefix)
 			}
 			if opts.Checkpoints != nil {
 				checkpoint, err := opts.Checkpoints.GetStreamCheckpoint(ctx, name)
-				if cfg.TestReceiveOnly() && role == SuffixReply && (err != nil || checkpoint.Metadata["receive_only"] != true) {
-					return fmt.Errorf("receipt-only import not verified for %s: %w", name, ledger.ErrLedgerCaptureBinding)
+				if cursor.receiptOnly && (err != nil || checkpoint.Metadata["receive_only"] != true) {
+					// Newly provisioned Huaxin TEST routes have no import. Require
+					// an empty Redis reply stream AND the zero archive verified below.
+					if !errors.Is(err, ledger.ErrStreamCheckpointNotFound) || !cfg.AllowFirstAssetQuery() ||
+						lease.Repository().RequireReceiptAccount(ctx, cfg.Accounts[0].AccountID, "huaxin") != nil {
+						return fmt.Errorf("receipt-only import not verified for %s: %w", name, ledger.ErrLedgerCaptureBinding)
+					}
+					conn := client.Conn()
+					h := historyBoundary(ctx, conn, name, false)
+					conn.Close()
+					if h.Problem != "" || h.Rows != 0 {
+						return fmt.Errorf("unbound reply history for %s: %w", name, ledger.ErrLedgerCaptureBinding)
+					}
 				}
 				switch {
 				case err == nil && scoped:
@@ -435,6 +447,9 @@ func saveLedgerCheckpoint(ctx context.Context, store LedgerCheckpointStore, curs
 	if cursor.binding != "" {
 		checkpoint.Metadata["profile_binding_sha256"] = cursor.binding
 		checkpoint.Metadata["profile_body_sha256"] = cursor.anchor
+		if cursor.receiptOnly {
+			checkpoint.Metadata["receive_only"] = true
+		}
 	}
 	if len(report.Errors) > 0 {
 		last := report.Errors[0]

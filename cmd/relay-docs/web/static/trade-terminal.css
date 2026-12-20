@@ -3087,6 +3087,9 @@ body[data-test-ledger="true"] .terminal-nav [hidden],
 body[data-test-ledger="true"] .status-strip { display: none; }
 body[data-test-directory] .account-tabs { min-width: 0; }
 body[data-test-directory] .account-tabs button { flex-shrink: 0; }
+@media (max-width: 620px) {
+  body[data-test-ledger="true"] .account-tabs button { min-width: 0; width: 100%; padding-inline: 6px; }
+}
 
 .status-pill {
   color: #aeb1bb;
