@@ -290,6 +290,23 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	if targets, err := h.targets(ctx, "now", "", ""); err != nil || len(targets) != 1 || targets[0].ID != draft.GatewayOrderID {
 		t.Fatal("working order not available for cancellation", targets, err)
 	}
+	// A query can replace the projected session without replacing the
+	// original event. Check both the full list and single-target checks.
+	for _, session := range []string{"now", "later", "now"} {
+		if _, err := db.ExecContext(ctx, `UPDATE orders SET adapter_context=jsonb_build_object(
+			'counter_session_id',$1::text,'relay_reply_status','completed')
+			WHERE account_id=$2 AND trade_date=$3::date AND gateway_order_id=$4`,
+			session, h.account, v.Day, draft.GatewayOrderID); err != nil {
+			t.Fatal(err)
+		}
+		for _, only := range []string{"", draft.GatewayOrderID} {
+			current, held, err := h.cancelScope(ctx, session, only, "")
+			if err != nil || (session == "now" && (len(current) != 1 || len(held) != 0)) ||
+				(session == "later" && (len(current) != 0 || held[draft.GatewayOrderID] != "other_session")) {
+				t.Fatal("projected session overrode event", session, only, current, held, err)
+			}
+		}
+	}
 	t.Run("secondary_market_etf", func(t *testing.T) {
 		catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/v1/metadata/instruments" || r.URL.Query().Get("security_ids") != "515300.SH" {

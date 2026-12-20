@@ -158,6 +158,8 @@ type hxTarget struct {
 
 // Classify the whole working set in one read, not just the displayed page.
 // Exclusions are diagnostic only and never enter the confirmed cancel set.
+// A query page can carry the reader's session rather than the order's.
+// Corroborate query projections against the original order events.
 func (t *hxTerminal) cancelScope(ctx context.Context, session, only, ownCancelKey string) ([]hxTarget, map[string]string, error) {
 	if session == "" {
 		return nil, nil, nil
@@ -165,7 +167,17 @@ func (t *hxTerminal) cancelScope(ctx context.Context, session, only, ownCancelKe
 	rows, err := t.db.QueryContext(ctx, `SELECT o.gateway_order_id,o.symbol||'.'||o.exchange,o.leaves_qty,
 	CASE
 	WHEN COALESCE(o.adapter_context->>'counter_session_id','')='' THEN 'missing_session'
-	WHEN o.adapter_context->>'counter_session_id'<>$3 THEN 'other_session'
+	WHEN o.adapter_context->>'counter_session_id'<>$3
+	OR EXISTS (SELECT 1 FROM order_events e WHERE
+		e.account_id=o.account_id AND e.trade_date=o.trade_date AND e.gateway_order_id=o.gateway_order_id
+		AND NULLIF(e.adapter_context->>'counter_session_id','')<>$3)
+	THEN 'other_session'
+	WHEN o.adapter_context ? 'relay_reply_status'
+	AND NOT EXISTS (SELECT 1 FROM order_events e WHERE
+		e.account_id=o.account_id AND e.trade_date=o.trade_date AND e.gateway_order_id=o.gateway_order_id
+		AND e.event_type='order.event' AND e.gateway_status='working' AND NOT e.is_terminal
+		AND e.adapter_context->>'counter_session_id'=$3)
+	THEN 'missing_session'
 	WHEN EXISTS (SELECT 1 FROM order_cancel_attempts a WHERE
 		a.account_id=o.account_id AND a.trade_date=o.trade_date AND a.gateway_order_id=o.gateway_order_id
 		AND (a.status<>'rejected' OR a.reconciliation_required))

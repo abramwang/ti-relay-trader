@@ -240,8 +240,9 @@ func checkHuaxinActiveOrderQuery(t *testing.T, db *sql.DB, client *redis.Client,
 		add(s.Reply, fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"reply","message_id":%q,
 			"origin_message_id":%q,"request_id":%q,"produced_at":%q,"action":%q,"result_type":%q,
 			"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},
+			"adapter_context":{"counter_session_id":%q},
 			"status":"completed","chunk":{"is_last":true},"payload":{"items":%s}}`,
-			"reply-"+page.kind, sent.MessageID, sent.RequestID, time.Now().Format(time.RFC3339Nano), sent.Action, page.kind, account, account, page.items))
+			"reply-"+page.kind, sent.MessageID, sent.RequestID, time.Now().Format(time.RFC3339Nano), sent.Action, page.kind, account, account, a.Session, page.items))
 		if client.XAck(ctx, s.CmdQuery, "oc", m.ID).Val() != 1 {
 			t.Fatal("activity ACK")
 		}
@@ -254,6 +255,9 @@ func checkHuaxinActiveOrderQuery(t *testing.T, db *sql.DB, client *redis.Client,
 	}
 	if ids := terminal.workingIDs(ctx, a); len(ids) != 2 || !ids["local"] || !ids["external"] {
 		t.Fatal("incorrect working set after query", ids)
+	}
+	if view := terminal.snapshot(ctx); len(view.Targets) != 0 || view.Excluded["external"] != "missing_session" {
+		t.Fatal("query session alone must not authorize cancellation", view.Targets, view.Excluded)
 	}
 	sent := redisstream.ProbeTestQuery(ctx, cfg, account, "fresh", "asset", true, verify)
 	if !sent.Published || sent.State != "published" {
