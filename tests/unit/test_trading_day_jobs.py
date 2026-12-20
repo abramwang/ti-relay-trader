@@ -24,6 +24,7 @@ from relay.jobs.common import (  # noqa: E402
     run_post_close_capture,
     run_post_close_settlement,
     run_pre_open_init,
+    refreshed_ledger_status,
     refreshed_query_terminal_status,
     retryable_query_failure_steps,
     select_accounts,
@@ -31,7 +32,7 @@ from relay.jobs.common import (  # noqa: E402
     summarize_snapshot,
 )
 from relay_sdk import RelayClient, RelayError  # noqa: E402
-from relay_sdk.models import OrderFeeRecord  # noqa: E402
+from relay_sdk.models import OrderFeeRecord, PositionPage  # noqa: E402
 
 
 class FakeReceipt:
@@ -202,9 +203,14 @@ class FakeClient:
         self.raw_ledger_reads.append(("asset", account_id))
         return self.get_asset(account_id)
 
-    def get_positions_raw(self, account_id: str):
+    def iter_position_pages(self, account_id: str, *, page_size: int, enrich: bool):
+        if enrich:
+            raise AssertionError("job must not request position quotes")
         self.raw_ledger_reads.append(("positions", account_id))
-        return self.get_positions(account_id)
+        rows = [dict(vars(item), exchange="SH") for item in self.get_positions(account_id)]
+        yield PositionPage.from_envelope({"request_id": "positions-1", "data": {
+            "positions": rows, "count": len(rows), "query": {"account_id": account_id, "limit": page_size},
+        }})
 
     def list_orders(self, *, account_id: str, limit: int, trade_date: str | None = None, history: bool | None = None):
         if account_id in self.empty_accounts:
@@ -366,6 +372,75 @@ def trading_day(is_trading_day: bool = True) -> TradingDayInfo:
 
 
 class TradingDayJobTest(unittest.TestCase):
+    def test_position_summary_and_freshness_require_complete_current_pages(self):
+        now = datetime.now(BUSINESS_TZ)
+        earlier = now - timedelta(minutes=10)
+        rows = [dict(account_id="acct-1", symbol=f"{i:06d}", exchange="SH", quantity=1,
+                     updated_at=(earlier if i < 500 else now).isoformat()) for i in range(601)]
+
+        def read(n, fault=""):
+            client = FakeClient()
+            client.asset_updated_at["acct-1"] = now
+            sdk = RelayClient("http://localhost")
+            calls = []
+
+            def page(method, path, *, query):
+                self.assertEqual((method, path), ("GET", "/v1/accounts/acct-1/positions"))
+                self.assertIs(query["enrich"], False)
+                self.assertEqual(query["limit"], 500)
+                start = int(query["cursor"] or 0)
+                calls.append(start)
+                batch = rows[start:min(start + 500, n)]
+                echoed = {"account_id": "acct-1", "limit": 500}
+                if start:
+                    echoed["cursor"] = str(start)
+                data = {"positions": batch, "count": len(batch), "query": echoed}
+                if start + 500 < n:
+                    data["next_cursor"] = str(start + 500)
+                if start and fault == "timeout":
+                    raise TimeoutError("missing page")
+                if start and fault == "duplicate":
+                    batch[-1] = rows[0]
+                if start and fault == "account":
+                    batch[-1] = dict(batch[-1], account_id="other")
+                if start and fault == "cursor":
+                    echoed["cursor"] = "0"
+                if fault == "skip":
+                    data["next_cursor"] = "600"
+                if fault == "missing":
+                    del data["positions"]
+                if fault == "history":
+                    echoed["history"] = True
+                return {"request_id": f"page-{start}", "data": data}
+
+            sdk._request_envelope = page
+            client.iter_position_pages = sdk.iter_position_pages
+            report = {"account_id": "acct-1", "errors": []}
+            complete_account_flow(client, report, trade_date="20260615", query_limit=2,
+                                  check_non_terminal_orders=True)
+            fresh = refreshed_ledger_status(client, "acct-1", ("asset", "positions"), now, raw_ledger_reads=True)
+            return report, fresh, calls
+
+        for n, offsets in [(0, [0]), (500, [0]), (601, [0, 500])]:
+            report, fresh, calls = read(n)
+            self.assertEqual(calls, offsets * 2)
+            self.assertEqual(report["snapshot"]["positions_count"], n)
+            self.assertEqual(report["snapshot"]["positions_scope"], "ledger_pages_complete")
+            self.assertEqual(fresh["positions_count"], n)
+            self.assertEqual(fresh["ok"], n != 500)
+            self.assertEqual([p["request_id"] for p in report["queries"]["positions"]["pages"]],
+                             [f"page-{i}" for i in offsets])
+            self.assertNotIn("symbol", json.dumps(report))
+        for fault in ("timeout", "duplicate", "account", "cursor", "skip", "missing", "history"):
+            with self.subTest(fault=fault):
+                report, fresh, _ = read(601, fault)
+                self.assertFalse(report["queries"]["positions"]["ok"])
+                self.assertEqual(report["snapshot"]["positions_scope"], "unavailable")
+                self.assertIsNone(report["snapshot"]["positions_count"])
+                self.assertIsNone(fresh["positions_count"])
+                self.assertFalse(fresh["positions_fresh"])
+                self.assertFalse(fresh["ok"])
+
     def test_daily_fee_counts_require_distinct_records_and_verified_end_of_pages(self):
         def read(rows, *, fault="", include=True):
             client = FakeClient()

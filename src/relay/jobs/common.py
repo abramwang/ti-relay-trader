@@ -502,7 +502,7 @@ def performance_account_not_applicable(
     flags: list[str],
 ) -> bool:
     """Identify a clean-start account with no capital or trading activity."""
-    if errors or cost_status == "blocked" or nav_status != "blocked":
+    if account_report.get("errors") or errors or cost_status == "blocked" or nav_status != "blocked":
         return False
     if "empty_clean_start_continuation" not in flags or "missing_positive_economic_nav" not in flags:
         return False
@@ -802,6 +802,50 @@ def start_account_flow(
     return account_report
 
 
+@dataclass(frozen=True)
+class PositionRead:
+    count: int
+    latest: datetime | None
+    pages: list[dict[str, Any]]
+
+
+def read_current_positions(client: Any, account_id: str) -> PositionRead:
+    """Read the local ledger only. A completed traversal is not a frozen baseline."""
+    seen: set[tuple[str, str]] = set()
+    latest = None
+    pages = []
+    limit = 500
+    for page in client.iter_position_pages(account_id, page_size=limit, enrich=False):
+        # PositionPage tolerates absent fields for legacy callers. A job needs
+        # explicit evidence of an empty list and the exact current-account scope.
+        data = page.raw["data"]
+        query = {"account_id": account_id, "limit": limit}
+        if seen:
+            query["cursor"] = str(len(seen))
+        if page.query != query or not page.request_id.strip():
+            raise ValueError("unexpected current position page scope or missing request id")
+        rows = data.get("positions")
+        if (not isinstance(rows, list) or type(data.get("count")) is not int
+                or data["count"] != len(rows) or len(rows) != len(page.items) or len(rows) > limit):
+            raise ValueError("invalid position page or row count")
+        for row in rows:
+            key = (row.get("symbol"), row.get("exchange"))
+            if (row.get("account_id") != account_id
+                    or any(not isinstance(s, str) or not s or s != s.strip() for s in key)
+                    or key in seen):
+                raise ValueError("invalid or repeated position identity")
+            seen.add(key)
+        stamp = latest_model_datetime(page.items, fields=("updated_at", "captured_at"))
+        if stamp is not None and (latest is None or stamp > latest):
+            latest = stamp
+        pages.append({"request_id": page.request_id, "count": page.count})
+        if data.get("next_cursor", "") == "":
+            return PositionRead(len(seen), latest, pages)
+        if page.count != limit or data["next_cursor"] != str(len(seen)):
+            raise ValueError("unexpected next position offset")
+    raise ValueError("position pagination ended without a final page")
+
+
 def read_fee_totals(client: Any, account_id: str, trade_date: str) -> dict[str, Any]:
     """Count ledger rows once across pages; don't retain the raw fee payloads."""
     seen: set[str] = set()
@@ -836,9 +880,12 @@ def complete_account_flow(
 ) -> None:
     account_id = str(account_report["account_id"])
     asset_reader = raw_ledger_reader(client, "asset") if raw_ledger_reads else client.get_asset
-    positions_reader = raw_ledger_reader(client, "positions") if raw_ledger_reads else client.get_positions
     asset_value, asset_report = capture_call("get_asset", asset_reader, account_id, include_result=False)
-    positions_value, positions_report = capture_call("get_positions", positions_reader, account_id, include_result=False)
+    positions, positions_report = capture_call(
+        "iter_position_pages", read_current_positions, client, account_id, include_result=False,
+    )
+    if positions is not None:
+        positions_report["pages"] = positions.pages
     orders_value, orders_report = capture_call(
         "list_orders",
         client.list_orders,
@@ -865,7 +912,6 @@ def complete_account_flow(
     }
     snapshot_values = {
         "asset": asset_value,
-        "positions": positions_value,
         "orders": orders_value,
         "fills": fills_value,
     }
@@ -876,6 +922,9 @@ def complete_account_flow(
         trade_date=trade_date,
     )
     summary.update(
+        positions_scope="ledger_pages_complete" if positions else "unavailable",
+        positions_count=positions.count if positions else None,
+        positions_latest_updated_at=format_optional_datetime(positions.latest if positions else None),
         orders_scope="sample" if orders_report["ok"] else "unavailable",
         fills_scope="sample" if fills_report["ok"] else "unavailable",
         sample_limit=query_limit,
@@ -907,7 +956,6 @@ def summarize_snapshot(
     observed_at: datetime | None = None,
 ) -> dict[str, Any]:
     asset = snapshot.get("asset")
-    positions = snapshot.get("positions") or []
     orders = snapshot.get("orders") or []
     fills = snapshot.get("fills") or []
     classify_expiry_now = classify_day_end_expiry and trade_date_is_closed(
@@ -928,10 +976,6 @@ def summarize_snapshot(
     ]
     summary = {
         "asset": model_summary(asset, fields=("account_id", "net_asset", "cash_available", "market_value")),
-        "positions_count": len(positions),
-        "positions_latest_updated_at": format_optional_datetime(
-            latest_model_datetime(positions, fields=("updated_at", "captured_at"))
-        ),
         "orders_count": len(orders),
         "fills_count": len(fills),
         "non_terminal_orders": len(non_terminal_orders),
@@ -1302,16 +1346,15 @@ def refreshed_ledger_status(
     report["asset_fresh"] = asset_fresh
     report["asset_updated_at"] = format_optional_datetime(asset_updated_at)
 
-    positions: list[Any] | None = None
+    positions: PositionRead | None = None
     positions_error = ""
     if "positions" in required:
         try:
-            positions_reader = raw_ledger_reader(client, "positions") if raw_ledger_reads else client.get_positions
-            positions = list(positions_reader(account_id) or [])
+            positions = read_current_positions(client, account_id)
         except Exception as exc:  # noqa: BLE001 - report and keep polling.
-            positions_error = str(exc)
-    positions_latest_updated_at = latest_model_datetime(positions or [], fields=("updated_at", "captured_at"))
-    positions_count = len(positions or [])
+            positions_error = str(exc) or type(exc).__name__
+    positions_latest_updated_at = positions.latest if positions else None
+    positions_count = positions.count if positions else None
     if "positions" in required:
         if positions_count == 0 and asset_fresh:
             positions_fresh = True
@@ -1321,6 +1364,8 @@ def refreshed_ledger_status(
         positions_fresh = True
     if positions_error:
         report["positions_error"] = positions_error
+    if positions is not None:
+        report["positions_pages"] = positions.pages
     report["positions_fresh"] = positions_fresh
     report["positions_count"] = positions_count
     report["positions_latest_updated_at"] = format_optional_datetime(positions_latest_updated_at)
