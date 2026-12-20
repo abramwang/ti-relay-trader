@@ -75,6 +75,8 @@ class CanonicalPerformanceScriptTest(unittest.TestCase):
             "RELAY_JOB_REPORT_DIR": str(temp / "reports"),
             "RELAY_JOB_STATE_DIR": str(temp / "state"),
             "RELAY_PERFORMANCE_ACCOUNT_IDS": accounts,
+            "RELAY_PERFORMANCE_HTTP_TIMEOUT_SECONDS": "",
+            "RELAY_PERFORMANCE_PREVIEW_TIMEOUT_SECONDS": "",
             "RELAY_PERFORMANCE_LOCK": str(temp / "performance.lock"),
             "MODE": mode,
             "RELAY_TARGET_DATE": "20260826",
@@ -95,6 +97,7 @@ class CanonicalPerformanceScriptTest(unittest.TestCase):
             temp = Path(temp_dir)
             result = self.run_script(complete=False, temp=temp)
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("--timeout 30 --preview-timeout-seconds 60", (temp / "calls.log").read_text())
             self.assertFalse((temp / "state" / "performance-canonical-20260826.done").exists())
 
     def test_completed_run_creates_marker_and_suppresses_retries(self) -> None:

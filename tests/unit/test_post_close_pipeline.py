@@ -15,7 +15,8 @@ PIPELINE = ROOT / "scripts" / "run-post-close-pipeline.sh"
 
 
 class PostClosePipelineTest(unittest.TestCase):
-    def run_pipeline(self, capture_state: str, settlement_state: str = "ready", accounts: str = "acct-1,acct-2") -> tuple[subprocess.CompletedProcess[str], str]:
+    def run_pipeline(self, capture_state: str, settlement_state: str = "ready", accounts: str = "acct-1,acct-2",
+                     *, http_timeout: str = "", preview_timeout: str = "") -> tuple[subprocess.CompletedProcess[str], str]:
         with tempfile.TemporaryDirectory() as temp_dir:
             temp = Path(temp_dir)
             fake_python = temp / "python"
@@ -138,6 +139,8 @@ class PostClosePipelineTest(unittest.TestCase):
                 "RELAY_JOB_REPORT_DIR": str(temp / "reports"),
                 "RELAY_PERFORMANCE_LOCK": str(temp / "performance.lock"),
                 "RELAY_PERFORMANCE_ACCOUNT_IDS": accounts,
+                "RELAY_PERFORMANCE_HTTP_TIMEOUT_SECONDS": http_timeout,
+                "RELAY_PERFORMANCE_PREVIEW_TIMEOUT_SECONDS": preview_timeout,
                 "RELAYCTL_BIN": str(fake_relayctl),
                 "RELAYCTL_SHA256": "0" * 64 if capture_state == "wrong_release" else digest,
                 "PIPELINE_CALLS": str(calls),
@@ -176,8 +179,21 @@ class PostClosePipelineTest(unittest.TestCase):
         self.assertIn("relayctl performance-rebuild", calls)
         self.assertIn("-accounts acct-1,acct-2", calls)
         daily_call = next(line for line in calls.splitlines() if "relay.jobs.performance_daily" in line)
+        self.assertIn("--timeout 30 --preview-timeout-seconds 60", daily_call)
         self.assertRegex(daily_call, r"--publication-report \S+/performance_publish\.json ")
         self.assertRegex(daily_call, r"--publisher-sha256 [0-9a-f]{64} ")
+
+    def test_invalid_review_budget_stops_before_publication(self) -> None:
+        for http, preview in [("0", ""), ("", "nan"), ("", "-1"), ("", "bad")]:
+            result, calls = self.run_pipeline("ready", http_timeout=http, preview_timeout=preview)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("no publication attempted", result.stderr)
+            self.assertIn("relay.jobs.post_close_settlement", calls)
+            self.assertNotIn("relayctl performance-rebuild", calls)
+        for preview, expected in [("", "45"), ("75", "75")]:
+            result, calls = self.run_pipeline("ready", http_timeout="45", preview_timeout=preview)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"--timeout 45 --preview-timeout-seconds {expected}", calls)
 
     def test_unapproved_release_keeps_snapshots_without_running_the_publisher(self) -> None:
         result, calls = self.run_pipeline("wrong_release")

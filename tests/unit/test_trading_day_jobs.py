@@ -369,6 +369,37 @@ def trading_day(is_trading_day: bool = True) -> TradingDayInfo:
 
 
 class TradingDayJobTest(unittest.TestCase):
+    def test_preview_timeout_is_local_to_read_only_calculations(self):
+        opener = Mock()
+        client = RelayClient("http://localhost", timeout=30, opener=opener)
+        timeouts = []
+
+        def respond(req, timeout):
+            timeouts.append(timeout)
+            if req.full_url.split("?")[0].endswith("/cost-ledger/preview"):
+                raise TimeoutError("cost timed out")
+            if req.full_url.split("?")[0].endswith("/economic-nav/preview"):
+                data = {"account_id": "acct-1", "trade_date": "20260615", "status": "provisional"}
+            else:
+                data = {}
+            return Mock(read=lambda: json.dumps({"data": data}).encode())
+
+        opener.open.side_effect = respond
+        batch = {"ok": True, "accounts": [{"account_id": "acct-1"}],
+                 "selected_account_ids": ["acct-1"], "trading_day": trading_day().to_dict()}
+        with patch("relay.jobs.common.run_daily_job", return_value=batch), patch(
+            "relay.jobs.common.time.monotonic_ns", side_effect=[0, 32_000_000_000, 32_022_000_000],
+        ):
+            result = run_daily_performance(
+                JobOptions(job_name="performance_daily", preview_timeout_seconds=60), client=client,
+            )
+        self.assertEqual(timeouts, [60, 60, 30])
+        self.assertEqual(client.timeout, 30)
+        self.assertEqual(result["accounts"][0]["performance"]["preview_timing"],
+                         {"http_timeout_seconds": 60, "cost_ledger_ms": 32000, "economic_nav_ms": 22})
+        self.assertEqual(result["performance_review_error_accounts"], ["acct-1"])
+        self.assertEqual(result["publication_summary"]["business_blocked"], 0)
+
     def test_mixed_list_separates_refresh_snapshot_and_performance(self) -> None:
         client = FakeClient()
         live = dict(enabled=True, environment="production", asset_class="securities", trading_enabled=False)

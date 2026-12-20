@@ -135,6 +135,8 @@ relay 每个交易日需要两个稳定流程：
 
 以下为常规任务的新报告口径。[12月15日晚固定盘后发布程序](RUNTIME_PROCESSES.md#12月15日-e1-发布)，12月16日两户的发布回执和账本已只读核对。尚未切换分组执行，旧报告不回填新证据。
 
+- 候选：盘后及权威任务中成本、净值两项只读预览各自使用 `RELAY_PERFORMANCE_PREVIEW_TIMEOUT_SECONDS`，未指定时沿用显式 `RELAY_PERFORMANCE_HTTP_TIMEOUT_SECONDS`，两者皆无时为 60 秒。其他请求默认仍为 30 秒；直接运行模块不传 `--preview-timeout-seconds` 时沿用 `--timeout`。发布前先检查复核参数。`accounts[].performance.preview_timing` 记录 HTTP 超时设置及各次调用耗时，非整批时限。预览失败仍独立回读账本，不重试发布。
+
 - [固定盘后发布程序](OPERATIONS.md#固定盘后发布程序)后，两条任务不按源码时间重建。执行前校验失败保留采集和结算，任务失败并报告 `publisher_not_started=true`；盘后逐户 `write_status=not_started`，不把旧发布回执用于本次核对。权威任务在需要写入且未通过校验时停止轮询并要求核对。发布程序成功返回时带回校验过的 `relayctl_sha256`，不据此认定账户已发布。
 - 盘后只发布配置名单中本轮 `broker_close` 和 `close` 均成功的账户。流水线持同一绩效锁调用本机 `relayctl performance-rebuild`，随后把同日回执传给 `performance_daily --publication-report`。发布程序异常退出时转入 `--publication-failed`，查看账本、标记写入未知并保留任务失败，不重试。成本与净值的提交范围以[固定 CLI 版本](#净值原子发布)为准。
 - `ok` 是任务执行结果。`performance_summary` 保留兼容的试算分类，`blocked` 包含复核异常；`publication_summary.business_blocked/review_errors` 分列业务阻断和复核异常，二者不重复计数。已证实没有资金或交易活动的干净起点才算 `not_applicable`。

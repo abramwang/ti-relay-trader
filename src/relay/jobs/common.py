@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
 import time
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -105,6 +107,7 @@ class JobOptions:
     publication_blocked: bool = False
     publisher_sha256: str = ""
     post_close_report: str = ""
+    preview_timeout_seconds: float | None = None
 
 
 def parse_args(job_name: str, description: str) -> JobOptions:
@@ -118,6 +121,9 @@ def parse_args(job_name: str, description: str) -> JobOptions:
     parser.add_argument("--account-id", action="append", default=[], help="account id to process; can be repeated")
     parser.add_argument("--target-date", default="", help="business date in YYYYMMDD or YYYY-MM-DD; defaults to today in Asia/Shanghai")
     parser.add_argument("--timeout", type=float, default=10.0, help="HTTP timeout in seconds")
+    if job_name in ("performance_daily", "performance_canonical"):
+        parser.add_argument("--preview-timeout-seconds", type=float,
+                            help="HTTP timeout only for cost/NAV previews (default: --timeout)")
     parser.add_argument(
         "--dependency-ready-timeout-seconds",
         type=float,
@@ -200,6 +206,11 @@ def parse_args(job_name: str, description: str) -> JobOptions:
     parser.add_argument("--output", default="", help="optional JSON report path")
     parser.add_argument("--indent", type=int, default=2, help="JSON indentation; use 0 for compact output")
     args = parser.parse_args()
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be finite and positive")
+    preview_timeout = getattr(args, "preview_timeout_seconds", None)
+    if preview_timeout is not None and (not math.isfinite(preview_timeout) or preview_timeout <= 0):
+        parser.error("--preview-timeout-seconds must be finite and positive")
     if getattr(args, "post_close_report", "") and args.trigger != "meridian_watermark_poll":
         parser.error("--post-close-report is only for scheduled watermark polls")
     if (job_name == "performance_canonical" and args.trigger == "meridian_watermark_poll"
@@ -215,6 +226,7 @@ def parse_args(job_name: str, description: str) -> JobOptions:
         account_ids=account_ids,
         target_date=normalize_trade_date(args.target_date),
         timeout=args.timeout,
+        preview_timeout_seconds=preview_timeout,
         dependency_ready_timeout_seconds=max(args.dependency_ready_timeout_seconds, 0.0),
         dependency_retry_seconds=max(args.dependency_retry_seconds, 0.1),
         settlement_timeout_seconds=max(args.settlement_timeout_seconds, args.timeout, 0.1),
@@ -350,22 +362,30 @@ def run_daily_performance(options: JobOptions, *, client: Any | None = None, tra
             receipts = {account: {"error": "invalid receipt"} for account in selected}
             report["ok"] = False
             report["errors"].append("publication receipt unavailable or wrong batch")
+    # Keep the same opener and credentials without changing other requests on this client.
+    preview_client = relay_client
+    if options.preview_timeout_seconds is not None and isinstance(relay_client, RelayClient):
+        preview_client = copy(relay_client)
+        preview_client.timeout = options.preview_timeout_seconds
     for account_report in report["accounts"]:
         account_id = str(account_report["account_id"])
+        started = time.monotonic_ns()
         cost_value, cost_report = capture_call(
             "preview_cost_ledger",
-            relay_client.preview_cost_ledger,
+            preview_client.preview_cost_ledger,
             account_id=account_id,
             trade_date=target_trade_date,
             include_result=False,
         )
+        cost_finished = time.monotonic_ns()
         nav_value, nav_report = capture_call(
             "preview_economic_nav",
-            relay_client.preview_economic_nav,
+            preview_client.preview_economic_nav,
             account_id=account_id,
             trade_date=target_trade_date,
             include_result=False,
         )
+        nav_finished = time.monotonic_ns()
         cost = result_to_jsonable(cost_value) if cost_value is not None else {}
         nav = result_to_jsonable(nav_value) if nav_value is not None else {}
         cost_status = str(cost.get("status") or "error" if isinstance(cost, Mapping) else "error")
@@ -431,6 +451,11 @@ def run_daily_performance(options: JobOptions, *, client: Any | None = None, tra
             "status": status,
             "cost_ledger_status": cost_status,
             "economic_nav_status": nav_status,
+            "preview_timing": {
+                "http_timeout_seconds": getattr(preview_client, "timeout", None),
+                "cost_ledger_ms": (cost_finished - started) // 1_000_000,
+                "economic_nav_ms": (nav_finished - cost_finished) // 1_000_000,
+            },
             "fee_complete": not fee_incomplete if not errors else None,
             "quality_flags": flags,
             "errors": errors,

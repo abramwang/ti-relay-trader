@@ -78,6 +78,7 @@ set +e
   "${account_args[@]}" \
   --target-date "$target_date" \
   --timeout "${RELAY_PERFORMANCE_HTTP_TIMEOUT_SECONDS:-30}" \
+  --preview-timeout-seconds "${RELAY_PERFORMANCE_PREVIEW_TIMEOUT_SECONDS:-${RELAY_PERFORMANCE_HTTP_TIMEOUT_SECONDS:-60}}" \
   --persist \
   --trigger meridian_watermark_poll \
   --post-close-report "$daily" \

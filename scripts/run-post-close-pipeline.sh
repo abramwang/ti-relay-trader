@@ -200,6 +200,20 @@ if [[ ${#performance_args[@]} -eq 0 ]]; then
 fi
 
 performance_accounts_csv="$(IFS=,; echo "${performance_account_ids[*]}")"
+review_args=(
+  --target-date "$trade_date" --timeout "$PERFORMANCE_HTTP_TIMEOUT_SECONDS"
+  --preview-timeout-seconds "${RELAY_PERFORMANCE_PREVIEW_TIMEOUT_SECONDS:-${RELAY_PERFORMANCE_HTTP_TIMEOUT_SECONDS:-60}}"
+  --persist --trigger post_close_success --output "$performance_report"
+)
+# Parse the same arguments before publishing; this does not execute the job.
+if ! "$PYTHON_BIN" - "${performance_args[@]}" "${review_args[@]}" <<'PY'
+from relay.jobs.common import parse_args
+parse_args("performance_daily", "check post-close review arguments")
+PY
+then
+  echo "relay post-close pipeline: invalid review configuration; no publication attempted" >&2
+  exit 2
+fi
 exec 9>"$PERFORMANCE_LOCK"
 if ! flock -n 9; then
   echo "relay post-close pipeline: performance lock busy; no publication attempted" >&2
@@ -226,11 +240,7 @@ echo "relay post-close pipeline: verifying account publication status"
 if ! "$PYTHON_BIN" -m relay.jobs.performance_daily \
   "${performance_args[@]}" \
   "${publication_args[@]}" \
-  --target-date "$trade_date" \
-  --timeout "$PERFORMANCE_HTTP_TIMEOUT_SECONDS" \
-  --persist \
-  --trigger post_close_success \
-  --output "$performance_report"; then
+  "${review_args[@]}"; then
   echo "relay post-close pipeline: performance failed" >&2
   exit 1
 fi
