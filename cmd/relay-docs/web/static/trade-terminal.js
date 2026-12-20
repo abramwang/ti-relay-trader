@@ -1158,7 +1158,7 @@
   async function selectMarket(market) {
     const futures = market !== "stock";
     els.exchangeInput.value = futures ? market : "SH";
-    els.symbolInput.value = futures ? "" : "600000";
+    els.symbolInput.value = futures ? "" : "600000.SH";
     state.futuresChartManualDate = false;
     els.chartTradeDateInput.value = defaultQueryDate();
     clearSelectedMarketData();
@@ -1184,15 +1184,13 @@
   }
 
   function currentSecurityID() {
-    if (/[^\x00-\x7F]/.test(els.symbolInput.value)) return "";
-    const raw = normalizeSymbol(els.symbolInput.value);
-    if (!raw) {
-      return "";
-    }
-    if (raw.includes(".")) {
-      return normalizeSecurityID(raw);
-    }
-    return raw + "." + normalizeExchangeCode(els.exchangeInput.value, raw);
+    const raw = els.symbolInput.value.trim();
+    const market = els.exchangeInput.value;
+    // Never infer a different market from a partial or malformed suffix.
+    if (!market || !/^[a-z0-9]+(?:\.[a-z][a-z0-9]{0,7})?$/i.test(raw)) return "";
+    if (!raw.includes(".")) return raw.toUpperCase() + "." + market;
+    const {symbol, exchange} = splitSecurityID(raw);
+    return exchange === market ? symbol + "." + exchange : "";
   }
 
   function normalizeSecurityID(value) {
@@ -1209,7 +1207,7 @@
 
   function setSymbolFromSecurityID(securityID) {
     const parsed = splitSecurityID(securityID);
-    els.symbolInput.value = parsed.symbol;
+    els.symbolInput.value = parsed.symbol + "." + parsed.exchange;
     els.exchangeInput.value = parsed.exchange;
   }
 
@@ -2768,7 +2766,11 @@
   }
 
   async function loadSymbolSuggestions() {
-    const query = String(els.symbolInput.value || "").trim().toUpperCase().replace(/\..*$/, "");
+    const [query, suffix] = els.symbolInput.value.trim().toUpperCase().split(".");
+    if (suffix !== undefined && !currentSecurityID()) {
+      hideSuggestions();
+      return;
+    }
     const seq = ++state.suggestionSeq;
     if (futuresMarketSelected() || /^[A-Z]/.test(query)) {
       try {
@@ -2793,21 +2795,22 @@
         return;
       }
     }
+    const exchange = suffix ? els.exchangeInput.value : inferExchange(query);
+    const local = localSymbolSuggestions(query).filter(item => !suffix || item.exchange === exchange);
     if (query.length < 3) {
-      state.symbolSuggestions = localSymbolSuggestions(query);
+      state.symbolSuggestions = local;
       state.activeSuggestion = state.symbolSuggestions.length > 0 ? 0 : -1;
       renderSymbolSuggestions();
       return;
     }
-    const exchange = inferExchange(query);
     try {
       const instruments = await loadInstruments(exchange);
       if (seq !== state.suggestionSeq) {
         return;
       }
       state.symbolSuggestions = mergeSuggestions(
-        instruments.filter((item) => item.symbol.startsWith(query)).map(instrumentSuggestion),
-        localSymbolSuggestions(query)
+        instruments.filter((item) => item.exchange === exchange && item.symbol.startsWith(query)).map(instrumentSuggestion),
+        local
       );
       state.activeSuggestion = state.symbolSuggestions.length > 0 ? 0 : -1;
       renderSymbolSuggestions();
@@ -2816,7 +2819,7 @@
         pushLog("warn", "代码补全失败", err.message);
       }
       if (seq === state.suggestionSeq) {
-        state.symbolSuggestions = localSymbolSuggestions(query);
+        state.symbolSuggestions = local;
         state.activeSuggestion = state.symbolSuggestions.length > 0 ? 0 : -1;
         renderSymbolSuggestions();
       }
@@ -2940,10 +2943,10 @@
       .concat(state.orders || [])
       .concat(state.fills || []);
     return mergeSuggestions(rows.map((item) => {
-      const symbol = normalizeSymbol(item.symbol);
-      const exchange = String(item.exchange || inferExchange(symbol)).toUpperCase();
+      const securityID = itemSecurityID(item);
+      const {symbol, exchange} = splitSecurityID(securityID);
       return {
-        security_id: symbol && exchange ? symbol + "." + exchange : "",
+        security_id: securityID,
         symbol,
         exchange,
         name: item.name || "",
@@ -7205,7 +7208,6 @@
     if (!item) {
       return;
     }
-    window.clearTimeout(state.symbolSuggestionTimer);
     window.clearTimeout(state.quoteInputTimer);
     setSymbolFromSecurityID(item.security_id);
     state.futuresChartManualDate = false;
@@ -7218,6 +7220,7 @@
   }
 
   function hideSuggestions() {
+    window.clearTimeout(state.symbolSuggestionTimer);
     state.suggestionSeq += 1;
     state.symbolSuggestions = [];
     state.activeSuggestion = -1;
@@ -7959,7 +7962,7 @@
     event.preventDefault();
     if (testLedger && !switchingAccount && controls?.ready() && state.activeAccount === selectedID && els.orderAccount.value === selectedID) {
       return controls.submit({
-        security: els.symbolInput.value.trim() + "." + els.exchangeInput.value,
+        security: currentSecurityID(),
         side: state.side, method: byID("priceTypeInput").value,
         price: els.priceInput.value, qty: els.qtyInput.value
       });
@@ -7977,15 +7980,16 @@
       showToast("当前账户为只读，未发送下单请求", "error");
       return;
     }
-    if (!/^\d{6}$/.test(els.symbolInput.value.trim()) || !["SH", "SZ", "BJ"].includes(els.exchangeInput.value)) {
+    const [symbol, exchange] = currentSecurityID().split(".");
+    if (!/^\d{6}$/.test(symbol) || !["SH", "SZ", "BJ"].includes(exchange)) {
       showToast("请选择有效证券代码；期货交易未开放", "error");
       return;
     }
     const body = {
       account_id: accountID,
       client_order_id: "manual-" + Date.now(),
-      symbol: els.symbolInput.value.trim(),
-      exchange: els.exchangeInput.value,
+      symbol,
+      exchange,
       trade_side: state.side,
       business_type: "S",
       offset_type: "O",
@@ -8502,19 +8506,20 @@
     els.symbolInput.addEventListener("input", (event) => {
       if (event.isComposing) return;
       const typed = String(els.symbolInput.value || "").trim();
-      const codeOnly = /^[A-Za-z0-9.]*$/.test(typed);
-      const normalized = codeOnly ? normalizeSymbol(typed) : typed;
-      if (codeOnly) els.symbolInput.value = normalized.replace(/\..*$/, "");
-      if (codeOnly && normalized.includes(".")) els.exchangeInput.value = splitSecurityID(normalized).exchange;
-      if (codeOnly && els.symbolInput.value.length >= 1 && !normalized.includes(".")) {
-        els.exchangeInput.value = inferExchange(els.symbolInput.value);
+      if (/^[A-Za-z0-9.]+$/.test(typed)) {
+        els.symbolInput.value = typed.toUpperCase();
+        const {exchange} = splitSecurityID(typed);
+        if (Array.from(els.exchangeInput.options).some(option => option.value === exchange)) {
+          els.exchangeInput.value = exchange;
+        }
       }
+      hideSuggestions();
       state.futuresChartManualDate = false;
       clearSelectedMarketData();
-      window.clearTimeout(state.symbolSuggestionTimer);
       window.clearTimeout(state.quoteInputTimer);
       state.symbolSuggestionTimer = window.setTimeout(loadSymbolSuggestions, 220);
-      if (/^\d{6}$/.test(els.symbolInput.value) || isFuturesSecurityID(currentSecurityID())) {
+      const securityID = currentSecurityID();
+      if (/^\d{6}\.(SH|SZ|BJ)$/.test(securityID) || isFuturesSecurityID(securityID)) {
         state.priceEdited = false;
         state.quoteInputTimer = window.setTimeout(() => {
           loadQuoteForInput().catch((err) => pushLog("warn", "行情刷新失败", err.message));
@@ -8524,6 +8529,8 @@
     });
     els.symbolInput.addEventListener("compositionend", () => els.symbolInput.dispatchEvent(new Event("input")));
     els.symbolInput.addEventListener("keydown", (event) => {
+      if (event.isComposing) return;
+      if (event.key === "Enter") event.preventDefault();
       if (!els.symbolSuggest.classList.contains("open")) {
         return;
       }
@@ -8537,7 +8544,6 @@
         renderSymbolSuggestions();
       } else if (event.key === "Enter") {
         if (state.activeSuggestion >= 0) {
-          event.preventDefault();
           selectSuggestion(state.activeSuggestion);
         }
       } else if (event.key === "Escape") {
@@ -8555,6 +8561,10 @@
       }
     });
     els.exchangeInput.addEventListener("change", () => {
+      const raw = els.symbolInput.value.trim();
+      if (/^[A-Z0-9]+\.[A-Z0-9]*$/i.test(raw)) {
+        els.symbolInput.value = raw.split(".")[0] + "." + els.exchangeInput.value;
+      }
       state.priceEdited = false;
       state.futuresChartManualDate = false;
       clearSelectedMarketData();
@@ -8568,8 +8578,7 @@
     els.orderForm.addEventListener("change", updateRisk);
     window.addEventListener("relay-futures-execution-change", () => { if (futuresMarketSelected()) updateRisk(); });
     els.resetOrderButton.addEventListener("click", () => {
-      els.symbolInput.value = "600000";
-      els.exchangeInput.value = "SH";
+      setSymbolFromSecurityID("600000.SH");
       els.qtyInput.value = "100";
       state.priceEdited = false;
       updateSide("B");

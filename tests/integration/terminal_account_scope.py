@@ -140,6 +140,10 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
                      broker_id="huaxin", gateway_id=name, enabled=True, trading_enabled=not idx)
                 for idx, name in enumerate(["live", "two", "three", "four", "five", "six"])
             ]}
+        elif controls and path == "/v1/meridian/metadata/instruments" and query.get("instrument_type") == ["stock"]:
+            codes = {"SH": "600000", "SZ": "000001", "BJ": "920001"}
+            market = query["exchange"][0]
+            data = {"data": [{"security_id": codes[market] + "." + market, "instrument_type": "stock"}]}
         elif path.startswith("/v1/meridian/") or path.startswith("/v1/futures/"):
             data = {}
         elif path.endswith("/events/stream"):
@@ -222,7 +226,9 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             expect(page.locator("#submitOrderButton")).to_have_text("仿真买入")
             page.click('.terminal-nav [data-view-link="asset"]')
             page.locator('[data-sell-security-id="600001.SH"]').click()
-            expect(page.locator("#symbolInput")).to_have_value("600001")
+            symbol = page.locator("#symbolInput")
+            market = page.locator("#exchangeInput")
+            expect(symbol).to_have_value("600001.SH")
             expect(page.locator("#submitOrderButton")).to_have_text("仿真卖出")
             expect(page.locator("#orderAccount")).to_have_value("paper")
             page.locator('.side-switch [data-side="S"]').scroll_into_view_if_needed()
@@ -239,11 +245,29 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             assert actions[-1]["limits"] == dict(daily=1000, second=20, cancel_bp=2550)
             screenshot("traffic")
             page.keyboard.press("Escape")
-            page.fill("#symbolInput", "600000")
+            symbol.fill("0000")
+            page.locator("#symbolSuggest button").filter(has_text="000001.SZ").click()
+            expect(symbol).to_have_value("000001.SZ")
+            expect(market).to_have_value("SZ")
+            expect(page.locator("#quoteSymbol")).to_have_text("000001.SZ")
+            symbol.fill("920001.bj")
+            expect(symbol).to_have_value("920001.BJ")
+            expect(market).to_have_value("BJ")
+            symbol.fill("600000")
+            symbol.press_sequentially(".sh")
+            expect(symbol).to_have_value("600000.SH")
+            market.select_option("SZ")
+            expect(symbol).to_have_value("600000.SZ")
+            symbol.fill("60000")
+            expect(page.locator("#symbolSuggest button.active strong")).to_have_text("600000.SH")
+            symbol.press("Enter")
+            expect(symbol).to_have_value("600000.SH")
+            expect(market).to_have_value("SH")
             page.fill("#priceInput", "10.12")
             page.fill("#qtyInput", "100")
             page.click("#submitOrderButton")
             expect(page.locator("#paperReceipt")).to_be_visible()
+            assert actions[-1]["order"]["security"] == "600000.SH"
             assert actions[-1]["order"]["price"] == "10.12"
             page.keyboard.press("Escape")
             page.click("#paperPause")

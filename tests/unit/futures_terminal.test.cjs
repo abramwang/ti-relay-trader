@@ -274,7 +274,7 @@ test("a query-enabled TEST ledger or account switch cannot submit even via the f
   for (const switchingAccount of [false, true]) {
     let writes = 0;
     const ctx = context(["submitOrder"], {
-      testLedger: !switchingAccount, switchingAccount, testQueryButton: {},
+      testLedger: !switchingAccount, switchingAccount, testQueryButton: {}, controls: null,
       els: { orderAccount: { value: "paper" } }, state: {},
       futuresMarketSelected: () => true, rejectFuturesPrice: () => false, futuresPreviewIntent: () => ({}),
       window: { RelayFuturesExecution: { submit: () => writes++ } }, updateRisk: () => {},
@@ -283,6 +283,50 @@ test("a query-enabled TEST ledger or account switch cannot submit even via the f
     await ctx.submitOrder({ preventDefault() {} });
     assert.equal(writes, 0);
   }
+});
+test("autocomplete does not replace an unfinished or conflicting exchange with the inferred market", async () => {
+  const els = {symbolInput: {value: ""}, exchangeInput: {value: "SZ"}};
+  let hidden = 0;
+  const ctx = context(["normalizeSymbol", "normalizeExchangeCode", "splitSecurityID", "currentSecurityID", "loadSymbolSuggestions"], {
+    els, hideSuggestions: () => hidden++
+  });
+  for (const value of ["000001.", "000001.S", "000001.SH", "000001.SZ.SZ"]) {
+    els.symbolInput.value = value;
+    await ctx.loadSymbolSuggestions();
+  }
+  assert.equal(hidden, 4);
+});
+test("stock orders use the selected exchange once and preserve leading zeros", async () => {
+  const sent = [];
+  const els = {
+    orderAccount: {value: "fixture"}, symbolInput: {value: ""}, exchangeInput: {value: "SZ"},
+    qtyInput: {value: "100"}, priceInput: {value: "10.12"}, submitOrderButton: {}
+  };
+  const ctx = context(["normalizeSymbol", "normalizeExchangeCode", "splitSecurityID", "currentSecurityID",
+    "setSymbolFromSecurityID", "submitOrder"], {
+    els, state: {side: "B"}, accountTradingEnabled: () => true, futuresMarketSelected: () => false,
+    showToast() {}, pushLog() {}, updateRisk() {}, refreshNow() {}, formatTime() {},
+    request: async (path, opts) => {
+      assert.equal(path, "/v1/orders");
+      sent.push([opts.body.symbol, opts.body.exchange]);
+      return {};
+    }
+  });
+  const submit = () => ctx.submitOrder({preventDefault() {}});
+  for (const input of ["000001", "000001.SZ", "000001.sz"]) {
+    els.symbolInput.value = input;
+    await submit();
+  }
+  assert.deepEqual(sent, Array(3).fill(["000001", "SZ"]));
+  for (const input of ["000001.", "000001.S", "000001.SH", "000001.SZ.SZ", "00-0001.SZ"]) {
+    els.symbolInput.value = input;
+    await submit();
+  }
+  assert.equal(sent.length, 3);
+  ctx.setSymbolFromSecurityID("A2701.DCE");
+  assert.equal(els.symbolInput.value, "A2701.DCE");
+  assert.equal(els.exchangeInput.value, "DCE");
+  assert.equal(ctx.currentSecurityID(), "A2701.DCE");
 });
 test("manual futures submission cannot fall through to the stock endpoint", async () => {
   let writes = 0;
@@ -407,7 +451,7 @@ test("DCE searches native codes, F suffix and Chinese names without changing the
     {symbol:"M2701",security_id:"M2701.DCE",source_instrument_id:"m2701",name:"豆粕",product_id:"M"},
   ];
   for (const [query,want] of [["l2701F","L2701F.DCE"],["豆粕","M2701.DCE"],["l-f","L2701F.DCE"],["m2701.DCE","M2701.DCE"]]) {
-    const ctx = context(["loadSymbolSuggestions"], {
+    const ctx = context(["normalizeSymbol", "normalizeExchangeCode", "splitSecurityID", "currentSecurityID", "loadSymbolSuggestions"], {
       state:{suggestionSeq:0}, els:{symbolInput:{value:query}, exchangeInput:{value:"DCE"}},
       futuresMarketSelected:()=>true, loadFuturesInstruments:async exchange=>{assert.equal(exchange,"DCE");return instruments;},
       instrumentSuggestion:item=>item, renderSymbolSuggestions:()=>{}, pushLog:()=>{},

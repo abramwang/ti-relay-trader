@@ -191,9 +191,8 @@ def main() -> int:
         position_row.locator("td").first.click()
         page.wait_for_function(
             """(securityID) => {
-                const symbol = securityID.split('.')[0];
                 return document.querySelector('#terminalShell')?.classList.contains('view-trade') &&
-                    document.querySelector('#symbolInput')?.value === symbol;
+                    document.querySelector('#symbolInput')?.value === securityID;
             }""",
             arg=focused_security_id,
             timeout=15_000,
