@@ -131,8 +131,19 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	if view.Problem != "" || len(view.Targets) != 2 || view.Key == "" {
 		t.Fatalf("unexpected snapshot: %s, %d targets", view.Problem, len(view.Targets))
 	}
-	if stale, err := h.targets(ctx, "stale", "", ""); err != nil || len(stale) != 0 {
-		t.Fatal(stale, err)
+	if stale, held, err := h.cancelScope(ctx, "stale", "", ""); err != nil || len(stale) != 0 ||
+		held["local-a"] != "other_session" || held["local-b"] != "other_session" {
+		t.Fatal(stale, held, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE orders SET adapter_context='{}' WHERE account_id='demo' AND gateway_order_id='local-a'`); err != nil {
+		t.Fatal(err)
+	}
+	if check := h.snapshot(ctx); check.Excluded["local-a"] != "missing_session" || len(check.Targets) != 1 ||
+		check.Targets[0].ID != "local-b" || check.Key == view.Key {
+		t.Fatal("missing session entered cancel set", check.Excluded, check.Targets)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE orders SET adapter_context='{"counter_session_id":"now"}' WHERE account_id='demo' AND gateway_order_id='local-a'`); err != nil {
+		t.Fatal(err)
 	}
 	h.paused = true
 	save()
@@ -150,9 +161,9 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	if err != nil || len(result.Results) != 2 || result.Results[0].Status != "sent" || !strings.Contains(result.Results[1].Message, "撤单比例超限") {
 		t.Fatal(result, err)
 	}
-	remaining, err := h.targets(ctx, "now", "", "")
-	if err != nil || len(remaining) != 1 || remaining[0].ID != "local-b" || hxTargetKey(remaining) == view.Key {
-		t.Fatal(remaining, err)
+	remaining, held, err := h.cancelScope(ctx, "now", "", "")
+	if err != nil || len(remaining) != 1 || remaining[0].ID != "local-b" || hxTargetKey(remaining) == view.Key || held["local-a"] != "cancel_pending" {
+		t.Fatal(remaining, held, err)
 	}
 	if r := h.dispatch(ctx, sender, hxAction{Action: "cancel", Session: "now", ID: "again"}, trading.SubmitOrderRequest{}, 0, view.Targets[0]); r.Status != "skipped" {
 		t.Fatal(r)

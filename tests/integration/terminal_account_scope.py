@@ -24,6 +24,7 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
     policy = dict(account="paper", day="2026-12-18", revision=1, paused=False, key="snapshot",
                   counts=dict(orders=22, cancels=4, second=0), limits=dict(daily=1000, second=20, cancel_bp=10000),
                   gateway=dict(broker=True, session="S", submit=True, cancel=True),
+                  cancel_exclusions={"old": "other_session", "unknown": "missing_session", "pending": "cancel_pending"},
                   targets=[dict(id="A", security="600000.SH", qty=100), dict(id="B", security="600001.SH", qty=200)])
     page.on("pageerror", lambda err: errors.append(str(err)))
     paper_prefix = "/terminal-ledger"
@@ -93,7 +94,7 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             assert url.netloc == urlsplit(base).netloc
             assert route.request.method == "GET"
             return route.fulfill(json=dict(policy, account=control_account, day=counter_days[control_account],
-                                           paused=False, targets=[], gateway=dict(broker=True, session="S"+control_account, submit=True, cancel=True)))
+                                           paused=False, targets=[], cancel_exclusions={}, gateway=dict(broker=True, session="S"+control_account, submit=True, cancel=True)))
         if controls and path == "/terminal-controls/v1/test/paper" and url.netloc == urlsplit(base).netloc:
             if route.request.method == "GET":
                 return route.fulfill(json=policy)
@@ -167,6 +168,13 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
                 if query.get("account_id") != [account]:
                     errors.append(f"crossed query {path}")
                 data = {path.split("/")[-1]: []}
+                if controls and paper and account == "paper" and path.endswith("/orders"):
+                    data["orders"] = [
+                        dict(account_id=account, gateway_order_id=key, trade_date=query["trade_date"][0],
+                             symbol="600000", exchange="SH", trade_side="B", order_qty=100, cum_filled_qty=0,
+                             leaves_qty=100, status="working", gateway_status="working", is_terminal=False)
+                        for key in ("A", "old", "unknown", "pending")
+                    ]
                 if not paper and path.endswith("/orders"):
                     data["orders"] = [
                         dict(account_id=account, gateway_order_id=key, symbol="600000", exchange="SH",
@@ -275,6 +283,20 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             page.keyboard.press("Escape")
             expect(page.locator("#submitOrderButton")).to_be_disabled()
             page.click('.terminal-nav [data-view-link="orders"]')
+            expect(page.locator("#paperCancelAll")).to_be_enabled()
+            expect(page.locator("#paperCancelAll")).to_contain_text("另 3 笔待核对")
+            expect(page.locator("[data-cancel-id]")).to_have_count(1)
+            expect(page.locator('[data-cancel-id="A"]')).to_be_visible()
+            for key, reason in [("old", "其他会话"), ("unknown", "会话未核实"), ("pending", "撤单待核对")]:
+                expect(page.locator(f'tr[data-order-id="{key}"]')).to_contain_text(reason)
+            page.fill("#ordersTradeDate", "20261217")
+            expect(page.locator("#paperCancelAll")).to_be_disabled()
+            expect(page.locator("[data-cancel-id]")).to_have_count(0)
+            page.click("#queryOrdersButton")
+            expect(page.locator('[data-order-id="A"]')).to_contain_text("非当前交易日")
+            page.fill("#ordersTradeDate", "20261218")
+            expect(page.locator("#paperCancelAll")).to_be_disabled()
+            page.click("#queryOrdersButton")
             expect(page.locator("#paperCancelAll")).to_be_enabled()
             page.locator("#paperCancelAll").scroll_into_view_if_needed()
             screenshot("cancel")

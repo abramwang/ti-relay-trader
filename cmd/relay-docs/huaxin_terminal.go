@@ -156,41 +156,55 @@ type hxTarget struct {
 	Qty      int64  `json:"qty"`
 }
 
-// Snapshot the entire cancellable set, independent of displayed pagination.
-// A previous cancel with unknown outcome is not an invitation to cancel again.
-func (t *hxTerminal) targets(ctx context.Context, session, only, ownCancelKey string) ([]hxTarget, error) {
+// Classify the whole working set in one read, not just the displayed page.
+// Exclusions are diagnostic only and never enter the confirmed cancel set.
+func (t *hxTerminal) cancelScope(ctx context.Context, session, only, ownCancelKey string) ([]hxTarget, map[string]string, error) {
 	if session == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
-	rows, err := t.db.QueryContext(ctx, `SELECT o.gateway_order_id,o.symbol||'.'||o.exchange,o.leaves_qty
-	FROM orders o WHERE o.account_id=$1 AND o.trade_date=$2::date AND NOT o.is_terminal
-	AND o.status IN ('working','partially_filled') AND o.gateway_status='working'
-	AND o.leaves_qty>0 AND o.order_qty>o.cum_filled_qty AND o.gateway_order_id<>''
-	AND o.adapter_context->>'counter_session_id'=$3
-	AND ($4='' OR o.gateway_order_id=$4)
-	AND NOT EXISTS (SELECT 1 FROM order_cancel_attempts a WHERE
+	rows, err := t.db.QueryContext(ctx, `SELECT o.gateway_order_id,o.symbol||'.'||o.exchange,o.leaves_qty,
+	CASE
+	WHEN COALESCE(o.adapter_context->>'counter_session_id','')='' THEN 'missing_session'
+	WHEN o.adapter_context->>'counter_session_id'<>$3 THEN 'other_session'
+	WHEN EXISTS (SELECT 1 FROM order_cancel_attempts a WHERE
 		a.account_id=o.account_id AND a.trade_date=o.trade_date AND a.gateway_order_id=o.gateway_order_id
 		AND (a.status<>'rejected' OR a.reconciliation_required))
-	AND NOT EXISTS (SELECT 1 FROM securities_command_intents i WHERE i.account_id=o.account_id AND i.action='order.cancel'
+	OR EXISTS (SELECT 1 FROM securities_command_intents i WHERE i.account_id=o.account_id AND i.action='order.cancel'
 		AND i.idempotency_key<>$5
 		AND i.body_text::jsonb#>>'{payload,gateway_order_id}'=o.gateway_order_id
 		AND NOT EXISTS(SELECT 1 FROM order_cancel_attempts a WHERE a.account_id=i.account_id
 			AND a.trade_date=o.trade_date AND a.gateway_order_id=o.gateway_order_id
 			AND a.origin_message_id=i.message_id AND a.status='rejected' AND NOT a.reconciliation_required))
+	THEN 'cancel_pending' ELSE '' END
+	FROM orders o WHERE o.account_id=$1 AND o.trade_date=$2::date AND NOT o.is_terminal
+	AND o.status IN ('working','partially_filled') AND o.gateway_status='working'
+	AND o.leaves_qty>0 AND o.order_qty>o.cum_filled_qty AND o.gateway_order_id<>''
+	AND ($4='' OR o.gateway_order_id=$4)
 	ORDER BY o.gateway_order_id`, t.account, t.day, session, only, ownCancelKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	var list []hxTarget
+	excluded := make(map[string]string)
 	for rows.Next() {
 		var target hxTarget
-		if err := rows.Scan(&target.ID, &target.Security, &target.Qty); err != nil {
-			return nil, err
+		var reason string
+		if err := rows.Scan(&target.ID, &target.Security, &target.Qty, &reason); err != nil {
+			return nil, nil, err
+		}
+		if reason != "" {
+			excluded[target.ID] = reason
+			continue
 		}
 		list = append(list, target)
 	}
-	return list, rows.Err()
+	return list, excluded, rows.Err()
+}
+
+func (t *hxTerminal) targets(ctx context.Context, session, only, ownCancelKey string) ([]hxTarget, error) {
+	targets, _, err := t.cancelScope(ctx, session, only, ownCancelKey)
+	return targets, err
 }
 
 func hxTargetKey(list []hxTarget) string {

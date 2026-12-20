@@ -1,5 +1,5 @@
 // Settings and permissions follow the selected account, never a browser credential.
-window.createTradeControls = ({scope, account, changed, refresh, log, toast}) => {
+window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log, toast}) => {
   const el = id => document.getElementById(id);
   const dialog = el("trafficSettings"), paper = !!el("paperAccess");
   const prefix = document.body.dataset.terminalPrefix || "";
@@ -7,6 +7,30 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
   let readError = "";
   const current = () => id && id === account();
   const active = () => current() && view && !view.problem && view.counts && view.revision > 0;
+  const currentOrders = () => current() && !!view?.day && ordersDay() === view.day;
+  const exclusions = () => Object.keys(view?.cancel_exclusions || {}).length;
+  function cancelReason(order) {
+    if (!currentOrders() || order.trade_date?.replaceAll("-", "") !== view.day.replaceAll("-", "")) return "非当前交易日";
+    if (order.account_id !== id || !order.gateway_order_id) return "委托待核对";
+    const key = order.gateway_order_id;
+    switch (view.cancel_exclusions?.[key]) {
+      case "other_session": return "其他会话";
+      case "missing_session": return "会话未核实";
+      case "cancel_pending": return "撤单待核对";
+    }
+    if (order.counter_session_id && order.counter_session_id !== view.gateway.session) return "其他会话";
+    if (!active() || busy || !view.gateway.cancel) return "不可撤";
+    const target = view.targets?.find(r=>r.id===key);
+    return target && target.security === order.symbol+"."+order.exchange && target.qty === order.leaves_qty ? "" : "待核对";
+  }
+  function syncCancel() {
+    if (!paper) return;
+    const b = el("paperCancelAll"), n = view?.targets?.length || 0, held = exclusions();
+    const valid = currentOrders();
+    b.textContent = !valid ? "一键撤单" : "一键撤单 ("+n+")"+(held ? " · 另 "+held+" 笔待核对" : "");
+    b.title = !valid ? "需查看当前柜台交易日的委托" : "仅撤当前会话可撤委托，含其他分页";
+    b.disabled = !valid || busy || !active() || !n || !view.gateway.cancel;
+  }
   const notice = (msg, error = false) => {
     el("trafficNotice").textContent = msg;
     el("trafficNotice").dataset.error = String(error);
@@ -27,9 +51,7 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
       el("paperPause").disabled = busy || !view?.revision;
       el("paperPause").textContent = view?.paused ? "恢复报单" : "暂停报单";
       el("paperBalances").disabled = el("paperActivity").disabled = busy || !view;
-      const n = view?.targets?.length || 0;
-      el("paperCancelAll").textContent = n ? "一键撤单 (" + n + ")" : "一键撤单";
-      el("paperCancelAll").disabled = busy || !active() || !n || !view.gateway.cancel;
+      syncCancel();
       el("paperRateCheck").disabled = busy || !view?.revision;
     }
     changed();
@@ -157,9 +179,11 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
     el("paperRateCheck").onclick = ()=>act("rate-check");
     el("paperCancelAll").onclick = ()=>{
       const rows = view?.targets;
-      if (!current() || !active() || !rows?.length || !view.key) return;
+      if (!currentOrders() || !active() || !rows?.length || !view.key || !view.gateway.cancel) return;
       const list = rows.slice(0,8).map(r=>r.security+" · "+r.id+" · 余 "+r.qty).join("\n");
-      if (confirm("华鑫仿真 "+id+" · 撤销当日所有可撤委托，共 "+rows.length+" 笔（含其他分页）？\n"+list+(rows.length>8?"\n…":""))) {
+      const held = exclusions();
+      if (confirm("华鑫仿真 "+id+" · "+view.day+" · 撤销本会话可撤委托 "+rows.length+" 笔（含其他分页）？\n"+
+          (held ? "另有 "+held+" 笔挂单待核对，不在本次撤单范围。\n" : "")+list+(rows.length>8?"\n…":""))) {
         act("cancel-all",{target:view.key});
       }
     };
@@ -180,8 +204,12 @@ window.createTradeControls = ({scope, account, changed, refresh, log, toast}) =>
       const c=view.counts;
       return view.day+" · 申报 "+(c.orders+c.cancels)+"/"+view.limits.daily+" · 1 秒 "+c.second+"/"+view.limits.second+" · 撤单 "+c.cancels;
     },
-    canCancel:target=>paper && !busy && !!active() && view.gateway.cancel && view.targets?.some(r=>r.id===target),
-    cancel:target=>act("cancel",{target}),
+    syncCancel, cancelReason,
+    cancel:order=>{
+      const reason = cancelReason(order);
+      if (reason) return toast(reason+"，未发送撤单", "error");
+      return act("cancel",{target:order.gateway_order_id});
+    },
     submit:order=>act("submit",{order}),
     connect:()=>{
       if (paper && !id && account() === document.body.dataset.selectedAccount) {

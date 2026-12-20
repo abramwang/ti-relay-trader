@@ -14,10 +14,11 @@ import (
 type hxView struct {
 	Account string `json:"account"`
 	traffic.State
-	Gateway redisstream.HuaxinTerminalState `json:"gateway"`
-	Targets []hxTarget                      `json:"targets"`
-	Key     string                          `json:"key"`
-	Logs    []hxRecord                      `json:"logs"`
+	Gateway  redisstream.HuaxinTerminalState `json:"gateway"`
+	Targets  []hxTarget                      `json:"targets"`
+	Excluded map[string]string               `json:"cancel_exclusions,omitempty"`
+	Key      string                          `json:"key"`
+	Logs     []hxRecord                      `json:"logs"`
 }
 
 func (t *hxTerminal) snapshot(ctx context.Context) hxView {
@@ -63,7 +64,7 @@ func (t *hxTerminal) snapshot(ctx context.Context) hxView {
 	}
 	orders, e1 := repo.ListOrders(ctx, trading.OrderQuery{AccountID: t.account, TradeDate: t.day, Limit: 500})
 	cancels, e2 := repo.ListOrderCancelAttempts(ctx, ledger.OrderCancelAttemptQuery{AccountID: t.account, TradeDate: t.day, Limit: 500})
-	targets, e3 := t.targets(ctx, h.Session, "", "")
+	targets, excluded, e3 := t.cancelScope(ctx, h.Session, "", "")
 	if e1 != nil || e2 != nil || e3 != nil {
 		v.Problem = "当日委托或撤单记录不可用"
 	} else {
@@ -86,7 +87,7 @@ func (t *hxTerminal) snapshot(ctx context.Context) hxView {
 			}
 			t.change("cancel:"+a.AttemptID, category, fmt.Sprintf("撤单 %s · %s · %s %s %s", a.GatewayOrderID, a.AttemptID, a.Status, a.Code, a.Message))
 		}
-		v.Targets, v.Key = targets, hxTargetKey(targets)
+		v.Targets, v.Key, v.Excluded = targets, hxTargetKey(targets), excluded
 	}
 	if t.logErr != nil {
 		v.Problem = t.logErr.Error()

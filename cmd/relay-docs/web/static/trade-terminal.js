@@ -30,6 +30,7 @@
     fills: [],
     transfers: [],
     ordersPage: { cursor: "", previous: [], next: "", page: 1, pageSize: 50 },
+    loadedOrdersDay: "",
     fillsPage: { cursor: "", previous: [], next: "", page: 1, pageSize: 50 },
     transfersPage: { cursor: "", previous: [], next: "", page: 1, pageSize: 50 },
     positionsPage: { cursor: "", previous: [], next: "", page: 1, pageSize: 50 },
@@ -2093,7 +2094,10 @@
         state.positionsPage.next = "";
         resetPositionStats();
       }
-      if (ordersResult.status !== "fulfilled") state.orders = [];
+      if (ordersResult.status !== "fulfilled") {
+        state.orders = [];
+        state.loadedOrdersDay = "";
+      }
       if (fillsResult.status !== "fulfilled") state.fills = [];
       if (transfersResult.status !== "fulfilled") state.transfers = [];
     }
@@ -2112,7 +2116,7 @@
     }
     if (ordersResult.status === "fulfilled") {
       state.ordersPage.next = ordersResult.value.next_cursor || "";
-      updateOrders(ordersResult.value.orders || []);
+      updateOrders(ordersResult.value);
     } else {
       pushLog("warn", "订单读取失败", ordersResult.reason.message);
     }
@@ -2639,7 +2643,8 @@
       path = "/v1/history/orders";
       params.set("trade_date", tradeDate);
     }
-    return request(path + "?" + params.toString());
+    const page = await request(path + "?" + params.toString());
+    return {...page, requestedDay: tradeDate};
   }
 
   async function fetchFillsPage() {
@@ -2973,7 +2978,9 @@
     return merged.slice(0, 10);
   }
 
-  function updateOrders(nextOrders) {
+  function updateOrders(page) {
+    const nextOrders = page.orders || [];
+    state.loadedOrdersDay = page.requestedDay;
     const now = Date.now();
     for (const order of nextOrders) {
       const id = order.gateway_order_id || order.client_order_id || "";
@@ -3852,6 +3859,7 @@
   }
 
   function renderBlotter() {
+    controls?.syncCancel();
     for (const button of els.blotterTabs.querySelectorAll("button")) {
       button.classList.toggle("active", button.dataset.tab === state.selectedTab);
     }
@@ -3916,11 +3924,12 @@
               now - changedAt < 3600 ? "flash" : ""
             ].join(" ");
             const debugText = orderDebugText(order);
+            const cancelReason = controls?.paper ? controls.cancelReason(order) : "只读";
             const cancelAction = order.is_terminal
               ? '<span class="muted">已完成</span>'
-              : accountTradingEnabled(state.activeAccount) || controls?.canCancel(id)
+              : accountTradingEnabled(state.activeAccount) || !cancelReason
                 ? '<button type="button" class="row-action" data-cancel-id="' + escapeHTML(id) + '">撤单</button>'
-                : '<span class="muted">' + (controls?.paper ? "不可撤" : "只读") + '</span>';
+                : '<span class="muted">' + escapeHTML(cancelReason) + '</span>';
             return `
               <tr class="${className}" data-order-id="${escapeHTML(id)}">
                 <td><span class="row-title"><strong>${escapeHTML(order.client_order_id || id)}</strong><span>${escapeHTML(id)}</span></span></td>
@@ -8014,7 +8023,11 @@
   }
 
   async function cancelOrder(gatewayOrderID) {
-    if (testLedger && !switchingAccount && controls?.canCancel(gatewayOrderID)) return controls.cancel(gatewayOrderID);
+    if (testLedger && controls?.paper) {
+      const order = state.orders.find(row => row.gateway_order_id === gatewayOrderID);
+      if (!order || order.is_terminal || switchingAccount) return;
+      return controls.cancel(order);
+    }
     if (!gatewayOrderID) {
       return;
     }
@@ -8199,7 +8212,7 @@
       ]);
       if (ordersResult.status === "fulfilled") {
         state.ordersPage.next = ordersResult.value.next_cursor || "";
-        updateOrders(ordersResult.value.orders || []);
+        updateOrders(ordersResult.value);
       } else {
         throw ordersResult.reason;
       }
@@ -8294,7 +8307,7 @@
   async function loadOrdersOnly() {
     const data = await fetchOrdersPage();
     state.ordersPage.next = data.next_cursor || "";
-    updateOrders(data.orders || []);
+    updateOrders(data);
     await enrichVisibleLedgerInstruments();
     renderMonitorSummary();
     renderBlotter();
@@ -8599,6 +8612,9 @@
         queryPositionsForDate();
       }
     });
+    els.ordersTradeDate.addEventListener("input", () => {
+      if (controls?.paper) renderBlotter();
+    });
     els.ordersTradeDate.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         queryOrdersForDate();
@@ -8766,6 +8782,11 @@
     controls = window.createTradeControls?.({
       scope: futuresOnly ? "futures" : testLedger ? "test" : "production",
       account: () => futuresOnly ? byID("futuresAccount").value : state.activeAccount,
+      ordersDay: () => {
+        const filter = els.ordersTradeDate.value.trim();
+        if (!/^(\d{8}|\d{4}-\d{2}-\d{2})$/.test(filter) || compactDate(filter) !== state.loadedOrdersDay) return "";
+        return displayDate(filter);
+      },
       changed: () => {
         if (!controls?.paper || switchingAccount) return;
         syncCounterDate();
