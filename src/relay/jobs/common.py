@@ -802,6 +802,27 @@ def start_account_flow(
     return account_report
 
 
+def read_fee_totals(client: Any, account_id: str, trade_date: str) -> dict[str, Any]:
+    """Count ledger rows once across pages; don't retain the raw fee payloads."""
+    seen: set[str] = set()
+    complete = 0
+    pages = []
+    for page in client.iter_order_fee_pages(account_id, trade_date=trade_date, page_size=500):
+        pages.append({"request_id": page.request_id, "count": page.count})
+        for fee in page.items:
+            identity = fee.raw.get("fee_record_id")
+            if not isinstance(identity, str) or not identity.strip() or identity != identity.strip() or identity in seen:
+                raise ValueError("invalid or repeated fee_record_id")
+            seen.add(identity)
+            if not all(type(fee.raw.get(key)) is bool for key in ("fee_complete", "association_complete")):
+                raise ValueError("unverified fee completion flags")
+            if fee.fee_complete and fee.association_complete:
+                complete += 1
+        if page.is_complete:
+            return {"fees_count": len(seen), "complete_fees_count": complete, "pages": pages}
+    raise ValueError("fee pagination ended without a final page")
+
+
 def complete_account_flow(
     client: Any,
     account_report: dict[str, Any],
@@ -836,39 +857,42 @@ def complete_account_flow(
         limit=query_limit,
         include_result=False,
     )
-    fees_value: Any = []
-    fees_report: dict[str, Any] = {"ok": True, "skipped": True}
-    if include_fees:
-        fees_value, fees_report = capture_call(
-            "list_order_fees",
-            client.list_order_fees,
-            account_id,
-            trade_date=trade_date,
-            limit=query_limit,
-            include_result=False,
-        )
     snapshot_reports = {
         "asset": asset_report,
         "positions": positions_report,
         "orders": orders_report,
         "fills": fills_report,
     }
-    if include_fees:
-        snapshot_reports["fees"] = fees_report
     snapshot_values = {
         "asset": asset_value,
         "positions": positions_value,
         "orders": orders_value,
         "fills": fills_value,
-        "fees": fees_value,
     }
-    account_report["queries"] = snapshot_reports
-    account_report["snapshot"] = summarize_snapshot(
+    summary = summarize_snapshot(
         snapshot_values,
         check_non_terminal_orders=check_non_terminal_orders,
         classify_day_end_expiry=classify_day_end_expiry,
         trade_date=trade_date,
     )
+    summary.update(
+        orders_scope="sample" if orders_report["ok"] else "unavailable",
+        fills_scope="sample" if fills_report["ok"] else "unavailable",
+        sample_limit=query_limit,
+        fees_scope="not_requested", fees_count=None, complete_fees_count=None,
+    )
+    if include_fees:
+        totals, fees_report = capture_call(
+            "iter_order_fee_pages", read_fee_totals, client, account_id, trade_date, include_result=False,
+        )
+        snapshot_reports["fees"] = fees_report
+        summary["fees_scope"] = "ledger_pages_complete" if totals else "unavailable"
+        if totals:
+            fees_report["pages"] = totals["pages"]
+            summary["fees_count"] = totals["fees_count"]
+            summary["complete_fees_count"] = totals["complete_fees_count"]
+    account_report["queries"] = snapshot_reports
+    account_report["snapshot"] = summary
     for result in snapshot_reports.values():
         if result.get("error"):
             account_report["errors"].append(result["error"])
@@ -886,7 +910,6 @@ def summarize_snapshot(
     positions = snapshot.get("positions") or []
     orders = snapshot.get("orders") or []
     fills = snapshot.get("fills") or []
-    fees = snapshot.get("fees") or []
     classify_expiry_now = classify_day_end_expiry and trade_date_is_closed(
         trade_date,
         observed_at or datetime.now(BUSINESS_TZ),
@@ -911,13 +934,6 @@ def summarize_snapshot(
         ),
         "orders_count": len(orders),
         "fills_count": len(fills),
-        "fees_count": len(fees),
-        "complete_fees_count": sum(
-            1
-            for fee in fees
-            if bool(getattr(fee, "fee_complete", False))
-            and bool(getattr(fee, "association_complete", False))
-        ),
         "non_terminal_orders": len(non_terminal_orders),
         "day_end_expired_orders": len(day_end_expired_orders),
     }

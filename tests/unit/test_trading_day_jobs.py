@@ -18,6 +18,7 @@ from relay.jobs.common import (  # noqa: E402
     BUSINESS_TZ,
     JobOptions,
     TradingDayInfo,
+    complete_account_flow,
     main_for,
     run_daily_performance,
     run_post_close_capture,
@@ -30,6 +31,7 @@ from relay.jobs.common import (  # noqa: E402
     summarize_snapshot,
 )
 from relay_sdk import RelayClient, RelayError  # noqa: E402
+from relay_sdk.models import OrderFeeRecord  # noqa: E402
 
 
 class FakeReceipt:
@@ -217,17 +219,12 @@ class FakeClient:
             return []
         return [SimpleNamespace(account_id=account_id, fill_id="fill-1")]
 
-    def list_order_fees(self, account_id: str, *, limit: int, trade_date: str | None = None):
-        if account_id in self.empty_accounts:
-            return []
-        return [
-            SimpleNamespace(
-                account_id=account_id,
-                fee_record_id="fee-1",
-                fee_complete=True,
-                association_complete=True,
-            )
-        ]
+    def iter_order_fee_pages(self, account_id: str, *, page_size: int, trade_date: str):
+        items = [] if account_id in self.empty_accounts else [OrderFeeRecord.from_dict({
+            "account_id": account_id, "trade_date": trade_date, "fee_record_id": "fee-1",
+            "fee_complete": True, "association_complete": True,
+        })]
+        yield SimpleNamespace(items=items, count=len(items), request_id="page-1", is_complete=True)
 
     def record_settlement_snapshot(self, **kwargs):
         self.settlement_calls.append(dict(kwargs))
@@ -369,6 +366,62 @@ def trading_day(is_trading_day: bool = True) -> TradingDayInfo:
 
 
 class TradingDayJobTest(unittest.TestCase):
+    def test_daily_fee_counts_require_distinct_records_and_verified_end_of_pages(self):
+        def read(rows, *, fault="", include=True):
+            client = FakeClient()
+            sdk = RelayClient("http://localhost")
+            calls = []
+
+            def page(method, path, *, query):
+                self.assertEqual((method, path), ("GET", "/v1/accounts/acct-1/fees"))
+                self.assertEqual(query["limit"], 500)
+                start = int(query["cursor"] or 0)
+                calls.append(start)
+                batch = rows[start:start + 500]
+                echoed = {k: v for k, v in query.items() if v is not None}
+                data = {"fees": batch, "count": len(batch), "query": dict(echoed, account_id="acct-1"),
+                        "next_cursor": str(start + 500) if len(batch) == 500 else ""}
+                if start and fault == "timeout":
+                    raise TimeoutError("missing page")
+                if start and fault == "drift":
+                    data["query"]["trade_date"] = "20260616"
+                return {"request_id": f"page-{start}", "data": data}
+
+            sdk._request_envelope = page
+            client.iter_order_fee_pages = sdk.iter_order_fee_pages
+            report = {"account_id": "acct-1", "errors": []}
+            complete_account_flow(client, report, trade_date="20260615", query_limit=2,
+                                  check_non_terminal_orders=True, include_fees=include)
+            return report, calls
+
+        rows = [dict(account_id="acct-1", trade_date="2026-06-15", fee_record_id=f"f{i}",
+                     association_complete=i != 501, fee_complete=i != 1000) for i in range(1001)]
+        for n, complete, offsets in [(0, 0, [0]), (500, 500, [0, 500]), (1001, 999, [0, 500, 1000])]:
+            report, calls = read(rows[:n])
+            snapshot = report["snapshot"]
+            self.assertFalse(report["errors"])
+            self.assertEqual(calls, offsets)
+            self.assertEqual(snapshot["orders_scope"], "sample")
+            self.assertEqual(snapshot["fills_scope"], "sample")
+            self.assertEqual(snapshot["fees_scope"], "ledger_pages_complete")
+            self.assertEqual((snapshot["fees_count"], snapshot["complete_fees_count"]), (n, complete))
+            self.assertEqual([p["request_id"] for p in report["queries"]["fees"]["pages"]],
+                             [f"page-{i}" for i in offsets])
+            self.assertNotIn("fee_record_id", json.dumps(report))
+        for fault, last in [("timeout", {}), ("drift", {}), ("duplicate", {"fee_record_id": "f0"}),
+                            ("empty", {"fee_record_id": ""}), ("flag", {"association_complete": "true"})]:
+            with self.subTest(fault=fault):
+                report, _ = read(rows[:500] + [dict(rows[-1], **last)], fault=fault)
+                self.assertTrue(report["errors"])
+                self.assertFalse(report["queries"]["fees"]["ok"])
+                self.assertEqual(report["snapshot"]["fees_scope"], "unavailable")
+                self.assertIsNone(report["snapshot"]["fees_count"])
+                self.assertIsNone(report["snapshot"]["complete_fees_count"])
+        skipped, calls = read([], include=False)
+        self.assertEqual(calls, [])
+        self.assertEqual(skipped["snapshot"]["fees_scope"], "not_requested")
+        self.assertIsNone(skipped["snapshot"]["fees_count"])
+
     def test_preview_timeout_is_local_to_read_only_calculations(self):
         opener = Mock()
         client = RelayClient("http://localhost", timeout=30, opener=opener)
