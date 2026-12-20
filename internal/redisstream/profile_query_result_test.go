@@ -92,6 +92,43 @@ func TestActivityProofRequiresDistinctBrokerRowsAndExplicitPages(t *testing.T) {
 	}
 }
 
+func TestWorkingComparisonBoundToLiveOrderQuery(t *testing.T) {
+	const account, session, day = "demo", "s", "2046-08-16"
+	before := map[string]bool{"retained": true, "other-session": true}
+	n := 4
+	r := TestQueryReport{Account: account, session: session, counterDay: day, Action: ActionOrderList,
+		Published: true, State: "completed", Nonterminal: &n, openOrders: []testOrderKey{
+			{day, "retained"}, {day, "new"}, {"", "missing-date"}, {"2046-08-15", "other-session"},
+		}}
+	got, ok := r.CompareWorkingOrders(account, session, day, before)
+	if !ok || got != (TestWorkingMatch{Matched: 1, LedgerOnly: 1, ReplyOnly: 1, UnmatchedDay: 2}) {
+		t.Fatal(got, ok)
+	}
+	for _, invalidate := range []func(*TestQueryReport){
+		func(r *TestQueryReport) { r.Account = "another" },
+		func(r *TestQueryReport) { r.session = "another" },
+		func(r *TestQueryReport) { r.counterDay = "2046-08-17" },
+		func(r *TestQueryReport) { r.Published = false },
+		func(r *TestQueryReport) { r.State = "pending" },
+		func(r *TestQueryReport) { r.Action = ActionFillList },
+		func(r *TestQueryReport) { r.Nonterminal = nil },
+		func(r *TestQueryReport) { r.openOrders = nil },
+	} {
+		bad := r
+		invalidate(&bad)
+		if _, ok := bad.CompareWorkingOrders(account, session, day, before); ok {
+			t.Fatal("invalid comparison", bad)
+		}
+	}
+	n, r.openOrders = 0, nil
+	if got, ok := r.CompareWorkingOrders(account, session, day, before); !ok || got.LedgerOnly != 2 {
+		t.Fatal("completed empty reply must preserve both discrepancies", got, ok)
+	}
+	if _, ok := r.CompareWorkingOrders(account, session, day, nil); ok {
+		t.Fatal("missing ledger read treated as empty")
+	}
+}
+
 func TestReceiptPositionCompletionRequiresExplicitPage(t *testing.T) {
 	const final = `{"action":"account.positions.query","origin_message_id":"cmd","result_type":"position_page","status":"completed","chunk":{"is_last":true},"payload":{"items":[]}}`
 	if refresh, err := testReceiptPage([]byte(final)); err != nil || !refresh {

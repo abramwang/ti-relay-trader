@@ -25,7 +25,7 @@ type TestActivityReport struct {
 	Fills  *TestQueryReport `json:"fills,omitempty"`
 }
 
-// QueryTestActivity is restricted to the operator CLI. No command is sent
+// QueryTestActivity is used by the operator CLI and Huaxin TEST terminal. No command is sent
 // for fills unless this call published and verified the preceding orders.
 func QueryTestActivity(ctx context.Context, cfg config.Config, account, batch string, execute bool, verify func(context.Context, string) error) TestActivityReport {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -125,6 +125,7 @@ func refreshStep(ctx context.Context, probe refreshProbe, kind string, execute b
 			return sent
 		}
 		current.Published, current.HeartbeatID, current.session = true, sent.HeartbeatID, sent.session
+		current.counterDay = sent.counterDay
 		sent = current
 		if current.State != "pending" {
 			return current

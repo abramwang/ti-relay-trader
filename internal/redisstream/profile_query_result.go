@@ -91,7 +91,8 @@ func inspectTestQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg confi
 		r.State, r.Rows = "completed", &count
 		switch cmd.Action {
 		case ActionOrderList:
-			r.Nonterminal = &activity.nonterminal
+			n := len(activity.open)
+			r.Nonterminal, r.openOrders = &n, activity.open
 		case ActionFillList:
 			r.Transfers = &activity.transfers
 		}
@@ -132,9 +133,41 @@ func testQueryPage(cfg config.Config, streams Streams, cmd CommandEnvelope, repl
 	return len(rows), err == nil
 }
 
+type testOrderKey struct{ day, id string }
+
+// TestWorkingMatch compares identifiers only. A missing row is not a terminal event.
+type TestWorkingMatch struct {
+	Matched, LedgerOnly, ReplyOnly, UnmatchedDay int
+}
+
+// CompareWorkingOrders requires the intake heartbeat of this actual publication.
+// Archived batches, partial pages and an unavailable baseline cannot prove zero.
+func (r TestQueryReport) CompareWorkingOrders(account, session, day string, before map[string]bool) (TestWorkingMatch, bool) {
+	var m TestWorkingMatch
+	if before == nil || account == "" || session == "" || day == "" ||
+		r.Account != account || r.session != session || r.counterDay != day ||
+		!r.Published || r.Action != ActionOrderList || r.State != "completed" ||
+		r.Nonterminal == nil || *r.Nonterminal != len(r.openOrders) {
+		return m, false
+	}
+	for _, key := range r.openOrders {
+		switch {
+		case key.day != day:
+			m.UnmatchedDay++
+		case before[key.id]:
+			m.Matched++
+		default:
+			m.ReplyOnly++
+		}
+	}
+	m.LedgerOnly = len(before) - m.Matched
+	return m, true
+}
+
 type testActivityRows struct {
-	seen                   map[[3]string]bool
-	nonterminal, transfers int
+	seen      map[[3]string]bool
+	open      []testOrderKey
+	transfers int
 }
 
 func (a *testActivityRows) first(day, order, fill string) bool {
@@ -173,7 +206,11 @@ func (a *testActivityRows) addPage(e EntryEnvelope, raw []byte) (int, bool) {
 			return 0, false
 		}
 		if !order.IsTerminal {
-			a.nonterminal++
+			key := testOrderKey{id: strings.TrimSpace(order.GatewayOrderID)}
+			if d, err := parseCompactTradeDate(order.TradeDate); err == nil && d.Year() > 0 {
+				key.day = d.Format(time.DateOnly)
+			}
+			a.open = append(a.open, key)
 		}
 	}
 	for _, fill := range fills {

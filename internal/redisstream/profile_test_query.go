@@ -36,6 +36,8 @@ type TestQueryReport struct {
 	Transfers   *int   `json:"component_transfer_rows,omitempty"`
 	Published   bool   `json:"published_this_call"`
 	session     string // verified live intake, never reconstructed from an archived command
+	counterDay  string
+	openOrders  []testOrderKey
 }
 
 var testBatch = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
@@ -347,6 +349,7 @@ func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q
 		}
 		r.HeartbeatID = b.ArchiveID
 		r.session = hb.CounterSessionID
+		r.counterDay = huaxinCounterDate(body)
 	}
 	return ""
 }

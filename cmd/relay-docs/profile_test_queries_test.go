@@ -145,12 +145,13 @@ accounts:
 	check(anytime, "2046-08-16", "")
 	check(regular, "2026-12-18", "查询资券")
 	t.Run("query_with_active_order", func(t *testing.T) {
-		checkHuaxinActiveOrderQuery(t, db, client, all.cfg, all.verify)
+		checkHuaxinActiveOrderQuery(t, db, client, anytime)
 	})
 }
 
-func checkHuaxinActiveOrderQuery(t *testing.T, db *sql.DB, client *redis.Client, cfg config.Config, verify func(context.Context, string) error) {
+func checkHuaxinActiveOrderQuery(t *testing.T, db *sql.DB, client *redis.Client, terminal *hxTerminal) {
 	ctx, repo := t.Context(), ledger.NewRepository(db)
+	cfg, verify := terminal.receiver, terminal.verify
 	account := cfg.Accounts[0].AccountID
 	s := redisstream.NewStreams(cfg.Accounts[0].StreamPrefix)
 	common := fmt.Sprintf(`"protocol":"relay.stream.v1","produced_at":%q,
@@ -209,12 +210,57 @@ func checkHuaxinActiveOrderQuery(t *testing.T, db *sql.DB, client *redis.Client,
 	if err != nil || !report.UnresolvedCommands || report.NonterminalOrders != 1 {
 		t.Fatal("queries must not settle the open order", report, err)
 	}
+	// The query introduces a new order, but omits the pre-existing one. A
+	// comparison against the already projected book would hide the new row.
+	a := hxAction{ID: strings.Repeat("a", 32), Action: "activity", Day: "2046-08-16", Session: "s" + account}
+	result := make(chan string, 1)
+	go func() {
+		r, err := terminal.act(ctx, a)
+		if err != nil {
+			result <- err.Error()
+			return
+		}
+		result <- r.Message
+	}()
+	for _, page := range []struct{ action, kind, items string }{
+		{redisstream.ActionOrderList, "order_page", `[{"gateway_order_id":"external","trade_date":"20261220",
+			"adapter_context":{"broker_trade_date":"20460816"},"symbol":"600001","exchange":"SH","trade_side":"B",
+			"business_type":"S","limit_price":10,"order_qty":100,"leaves_qty":100,"gateway_status":"working"}]`},
+		{redisstream.ActionFillList, "fill_page", "[]"},
+	} {
+		reads, err := client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: "oc", Consumer: "owner", Streams: []string{s.CmdQuery, ">"}, Count: 1, Block: 3 * time.Second}).Result()
+		if err != nil || len(reads) != 1 || len(reads[0].Messages) != 1 {
+			t.Fatal("activity query not delivered", page.action, err)
+		}
+		m := reads[0].Messages[0]
+		var sent redisstream.CommandEnvelope
+		if json.Unmarshal([]byte(m.Values["body"].(string)), &sent) != nil || sent.Action != page.action {
+			t.Fatal("unexpected activity command", sent.Action)
+		}
+		add(s.Reply, fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"reply","message_id":%q,
+			"origin_message_id":%q,"request_id":%q,"produced_at":%q,"action":%q,"result_type":%q,
+			"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},
+			"status":"completed","chunk":{"is_last":true},"payload":{"items":%s}}`,
+			"reply-"+page.kind, sent.MessageID, sent.RequestID, time.Now().Format(time.RFC3339Nano), sent.Action, page.kind, account, account, page.items))
+		if client.XAck(ctx, s.CmdQuery, "oc", m.ID).Val() != 1 {
+			t.Fatal("activity ACK")
+		}
+	}
+	msg := <-result
+	if !strings.Contains(msg, "柜台日 2046-08-16 查询前挂单 1 笔，回包未完结 1 笔") ||
+		!strings.Contains(msg, "同日同号 0，仅账本 1，仅回包 1，日期未匹配 0") ||
+		!strings.Contains(msg, "差异待核对") || terminal.records[len(terminal.records)-1].Message != msg {
+		t.Fatal(msg)
+	}
+	if ids := terminal.workingIDs(ctx, a); len(ids) != 2 || !ids["local"] || !ids["external"] {
+		t.Fatal("incorrect working set after query", ids)
+	}
 	sent := redisstream.ProbeTestQuery(ctx, cfg, account, "fresh", "asset", true, verify)
 	if !sent.Published || sent.State != "published" {
 		t.Fatal(sent)
 	}
 	next := redisstream.ProbeTestQuery(ctx, cfg, account, "another", "asset", true, verify)
-	if next.Problem != "command_result_unresolved" || next.Published || client.XLen(ctx, s.CmdQuery).Val() != 2 ||
+	if next.Problem != "command_result_unresolved" || next.Published || client.XLen(ctx, s.CmdQuery).Val() != 4 ||
 		client.XLen(ctx, s.CmdTrade).Val() != 0 {
 		t.Fatal("pending query must still prevent a second publication", next)
 	}

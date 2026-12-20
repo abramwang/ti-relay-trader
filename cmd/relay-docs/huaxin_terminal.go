@@ -207,6 +207,26 @@ func (t *hxTerminal) targets(ctx context.Context, session, only, ownCancelKey st
 	return targets, err
 }
 
+// Capture the book before the receipt worker starts applying query pages.
+// Orders excluded from cancellation are still part of the comparison.
+func (t *hxTerminal) workingIDs(ctx context.Context, a hxAction) map[string]bool {
+	if a.Day == "" || a.Day != t.day || a.Session == "" {
+		return nil
+	}
+	targets, excluded, err := t.cancelScope(ctx, a.Session, "", "")
+	if err != nil {
+		return nil
+	}
+	ids := make(map[string]bool, len(targets)+len(excluded))
+	for _, target := range targets {
+		ids[target.ID] = true
+	}
+	for id := range excluded {
+		ids[id] = true
+	}
+	return ids
+}
+
 func hxTargetKey(list []hxTarget) string {
 	if len(list) == 0 {
 		return ""
@@ -292,6 +312,10 @@ func (t *hxTerminal) act(ctx context.Context, a hxAction) (hxResponse, error) {
 		}
 		return hxResponse{}, errors.New("速率自检未触发阻断")
 	case "balances", "activity":
+		var before map[string]bool
+		if a.Action == "activity" {
+			before = t.workingIDs(ctx, a)
+		}
 		// A slow query must not hold up the pause button.
 		t.mu.Unlock()
 		func() {
@@ -301,7 +325,7 @@ func (t *hxTerminal) act(ctx context.Context, a hxAction) (hxResponse, error) {
 				msg = hxQuerySummary("资金、持仓", r.State, r.Asset, r.Positions)
 			} else {
 				r := redisstream.QueryTestActivity(ctx, t.receiver, t.account, a.ID, true, t.verify)
-				msg = hxQuerySummary("委托、成交", r.State, r.Orders, r.Fills)
+				msg = hxActivitySummary(t.account, a, before, r)
 			}
 		}()
 		return hxResponse{Message: msg}, t.note("查询", msg)
@@ -313,6 +337,20 @@ func (t *hxTerminal) act(ctx context.Context, a hxAction) (hxResponse, error) {
 	default:
 		return hxResponse{}, errors.New("不支持的操作")
 	}
+}
+
+func hxActivitySummary(account string, a hxAction, before map[string]bool, r redisstream.TestActivityReport) string {
+	msg := hxQuerySummary("委托、成交", r.State, r.Orders, r.Fills)
+	match, ok := r.Orders.CompareWorkingOrders(account, a.Session, a.Day, before)
+	if !ok {
+		return msg + " · 挂单编号未核对"
+	}
+	msg += fmt.Sprintf(" · 柜台日 %s 查询前挂单 %d 笔，回包未完结 %d 笔 · 同日同号 %d，仅账本 %d，仅回包 %d，日期未匹配 %d",
+		a.Day, len(before), *r.Orders.Nonterminal, match.Matched, match.LedgerOnly, match.ReplyOnly, match.UnmatchedDay)
+	if match.LedgerOnly+match.ReplyOnly+match.UnmatchedDay > 0 {
+		msg += " · 差异待核对，不据此判定撤成或成交"
+	}
+	return msg
 }
 
 func hxQuerySummary(name, state string, first redisstream.TestQueryReport, next *redisstream.TestQueryReport) string {
