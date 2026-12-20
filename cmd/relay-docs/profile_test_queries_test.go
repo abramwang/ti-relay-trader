@@ -144,6 +144,83 @@ accounts:
 	}
 	check(anytime, "2046-08-16", "")
 	check(regular, "2026-12-18", "查询资券")
+	t.Run("query_with_active_order", func(t *testing.T) {
+		checkHuaxinActiveOrderQuery(t, db, client, all.cfg, all.verify)
+	})
+}
+
+func checkHuaxinActiveOrderQuery(t *testing.T, db *sql.DB, client *redis.Client, cfg config.Config, verify func(context.Context, string) error) {
+	ctx, repo := t.Context(), ledger.NewRepository(db)
+	account := cfg.Accounts[0].AccountID
+	s := redisstream.NewStreams(cfg.Accounts[0].StreamPrefix)
+	common := fmt.Sprintf(`"protocol":"relay.stream.v1","produced_at":%q,
+		"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q}`,
+		time.Now().Format(time.RFC3339Nano), account, account)
+	target := fmt.Sprintf(`"account_id":%q,"gateway_order_id":"local"`, account)
+	cmd := `{` + common + `,"message_type":"command","message_id":"submit","action":"order.submit","payload":{` + target + `}}`
+	if err := repo.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{
+		StreamRef: ledger.StreamRef{Key: s.CmdTrade, ID: "1-0"}, SourceRef: ledger.SourceRef{OriginMessageID: "submit"},
+		Direction: "in", Role: "cmd.trade", MessageType: "command", Action: "order.submit",
+		AccountID: account, Body: []byte(cmd), BodyText: cmd,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	add := func(key, body string) {
+		t.Helper()
+		id, err := client.XAdd(ctx, &redis.XAddArgs{Stream: key, Values: map[string]any{"body": body}}).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitProfile(t, key, func() bool {
+			cp, err := repo.GetStreamCheckpoint(ctx, key)
+			return err == nil && cp.LastStreamID == id && cp.ErrorCount == 0
+		})
+	}
+	probe := func(ready bool) {
+		t.Helper()
+		r := redisstream.RefreshTestReceipts(ctx, cfg, account, "fresh", false, verify)
+		if r.Asset.Published || r.Positions != nil || (ready && r.State != "ready") ||
+			(!ready && (r.State != "blocked" || r.Asset.Problem != "command_result_unresolved")) {
+			t.Fatal(r)
+		}
+	}
+	probe(false)
+	add(s.Reply, `{`+common+`,"message_type":"reply","message_id":"received","origin_message_id":"submit",
+		"action":"order.submit","status":"accepted","code":"OK","result_type":"order_action_receipt","payload":{`+target+`}}`)
+	probe(false) // An accepted command alone does not prove the order is working.
+	for i, event := range []struct {
+		state  string
+		filled int
+	}{{"accepted", 0}, {"working", 0}, {"working", 100}} {
+		add(s.Event, fmt.Sprintf(`{%s,"message_type":"event","message_id":"obs-%d","event_type":"order.event",
+			"origin_message_id":"submit","gateway_order_id":"local","payload":{%s,"trade_date":"20460816",
+			"order_id":21,"order_stream_id":"0021","symbol":"600000","exchange":"SH","trade_side":"B",
+			"business_type":"S","limit_price":10,"order_qty":200,"gateway_status":%q,
+			"cum_filled_qty":%d,"leaves_qty":%d,"is_terminal":false}}`, common, i, target, event.state, event.filled, 200-event.filled))
+		probe(event.state == "working")
+	}
+	if r := redisstream.ProbeTestQuery(ctx, cfg, account, "initial", "positions", false, verify); r.State != "ready" {
+		t.Fatal("active order blocked positions after a completed asset query", r)
+	}
+	if r := redisstream.QueryTestActivity(ctx, cfg, account, "activity", false, verify); r.State != "ready" {
+		t.Fatal("active order blocked order inquiry", r)
+	}
+	report, err := redisstream.ReviewTestObligations(ctx, cfg, account)
+	if err != nil || !report.UnresolvedCommands || report.NonterminalOrders != 1 {
+		t.Fatal("queries must not settle the open order", report, err)
+	}
+	sent := redisstream.ProbeTestQuery(ctx, cfg, account, "fresh", "asset", true, verify)
+	if !sent.Published || sent.State != "published" {
+		t.Fatal(sent)
+	}
+	next := redisstream.ProbeTestQuery(ctx, cfg, account, "another", "asset", true, verify)
+	if next.Problem != "command_result_unresolved" || next.Published || client.XLen(ctx, s.CmdQuery).Val() != 2 ||
+		client.XLen(ctx, s.CmdTrade).Val() != 0 {
+		t.Fatal("pending query must still prevent a second publication", next)
+	}
+	if msg := hxQuerySummary("资金、持仓", next.State, next, nil); !strings.Contains(msg, "本项查询未发送") {
+		t.Fatal(msg)
+	}
 }
 
 // Continue the already bound TEST history with a real receiver, the portal

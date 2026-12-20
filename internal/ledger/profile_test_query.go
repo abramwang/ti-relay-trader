@@ -104,6 +104,12 @@ func (q *TestReceiptQuery) Status(ctx context.Context, messageID string) (Comman
 	return NewRepository(q.tx).GetCommandStatus(ctx, messageID)
 }
 
+// A confirmed working order can coexist with a read-only TEST query. It is
+// still outstanding for handoff, trial authorization and obligation reports.
+func (q *TestReceiptQuery) CommandsBlockQuery(ctx context.Context) (bool, error) {
+	return q.unresolvedCommands(ctx, strings.TrimSuffix(q.stream, ":cmd.query"), true)
+}
+
 // Validate against the archived wire bytes, not a re-serialization of JSONB.
 func (q *TestReceiptQuery) Reply(ctx context.Context, id string) ([]byte, error) {
 	var body []byte

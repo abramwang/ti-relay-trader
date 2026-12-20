@@ -307,7 +307,20 @@ func hxQuerySummary(name, state string, first redisstream.TestQueryReport, next 
 		if r == nil {
 			continue
 		}
-		msg += fmt.Sprintf(" · %s %s %s", r.Action, r.MessageID, r.Problem)
+		msg += " · " + r.Action
+		if r.MessageID != "" {
+			msg += " " + r.MessageID
+		}
+		switch r.Problem {
+		case "command_result_unresolved":
+			msg += "：前序指令结果待核对，本项查询未发送（command_result_unresolved）"
+		case "command_history_unverified":
+			msg += "：无法核实历史指令，本项查询未发送（command_history_unverified）"
+		default:
+			if r.Problem != "" {
+				msg += " " + r.Problem
+			}
+		}
 		if r.Rows != nil {
 			msg += fmt.Sprintf(" %d 行", *r.Rows)
 		}

@@ -179,7 +179,9 @@ func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, 
 			return r.block("batch_" + priorKind + "_not_completed")
 		}
 	}
-	if busy, err := q.UnresolvedCommands(ctx, a.StreamPrefix); err != nil || busy {
+	if busy, err := q.CommandsBlockQuery(ctx); err != nil {
+		return r.block("command_history_unverified")
+	} else if busy {
 		return r.block("command_result_unresolved")
 	}
 	if bound, held, err := q.Publisher(ctx, account); err != nil || held || bound.StreamKey != "" {

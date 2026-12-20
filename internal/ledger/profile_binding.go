@@ -157,12 +157,31 @@ func (r *ProfileReview) HasOpenOrders(ctx context.Context, account string) (bool
 // An empty PEL proves neither a query result nor a trade outcome. Treat
 // missing final evidence as unresolved, never as permission to resend.
 func (r *ProfileReview) UnresolvedCommands(ctx context.Context, prefix string) (bool, error) {
+	return r.unresolvedCommands(ctx, prefix, false)
+}
+
+func (r *ProfileReview) unresolvedCommands(ctx context.Context, prefix string, allowWorkingSubmit bool) (bool, error) {
 	var unresolved bool
 	err := r.tx.QueryRowContext(ctx, `WITH commands AS (
 		SELECT account_id, stream_role, action, body->>'message_id' AS message_id,
 			CASE WHEN action='order.batch.submit' THEN body->'payload'->'orders'
 				ELSE jsonb_build_array(body->'payload') END AS targets
 		FROM raw_stream_messages WHERE stream_key IN ($1||':cmd.query',$1||':cmd.trade')
+	), working_submits AS (
+		-- Query-only evidence. Neither a local draft nor an accepted receipt
+		-- alone proves that the counter is working this order.
+		SELECT o.account_id, o.origin_message_id, o.gateway_order_id
+		FROM orders o
+		JOIN order_events e USING (account_id, trade_date, gateway_order_id, origin_message_id)
+		JOIN raw_stream_messages m ON m.stream_key=e.stream_key AND m.stream_id=e.stream_id
+		WHERE $2 AND e.stream_key=$1||':event' AND e.gateway_status='working' AND NOT e.is_terminal
+		  AND o.status IN ('working','partially_filled') AND o.gateway_status='working' AND NOT o.is_terminal
+		  AND o.leaves_qty>0 AND o.order_id>0
+		  AND m.account_id=o.account_id AND m.origin_message_id=o.origin_message_id AND m.parse_error IS NULL
+		  AND m.stream_role='event' AND m.direction='out' AND m.event_type='order.event'
+		  AND m.body#>>'{payload,gateway_order_id}'=o.gateway_order_id
+		  AND m.body#>>'{payload,order_id}'=o.order_id::text
+		  AND m.body#>>'{payload,gateway_status}'='working' AND m.body#>'{payload,is_terminal}'='false'::jsonb
 	), confirmed_cancels AS (
 		-- The first receipt may require reconciliation. A later cancel event
 		-- settles the attempt, not the order: require both event chains.
@@ -206,13 +225,18 @@ func (r *ProfileReview) UnresolvedCommands(ctx context.Context, prefix string) (
 					AND a.order_id::text=r.body#>>'{payload,order_id}' AND a.order_stream_id=r.body#>>'{payload,order_stream_id}')))
 			AND (r.status IN ('failed','rejected') OR
 				(c.stream_role='cmd.query' AND r.status='completed' AND r.body->'chunk'->'is_last'='true'::jsonb)
+				OR (c.stream_role='cmd.trade' AND c.action='order.submit' AND r.status IN ('accepted','completed')
+					AND r.code='OK' AND r.body->>'code'='OK' AND r.body->>'result_type'='order_action_receipt'
+					AND EXISTS (SELECT 1 FROM working_submits w WHERE w.account_id=c.account_id
+						AND w.origin_message_id=c.message_id AND w.gateway_order_id=c.targets#>>'{0,gateway_order_id}'
+						AND w.gateway_order_id=r.body#>>'{payload,gateway_order_id}'))
 				OR (c.stream_role='cmd.trade' AND r.status IN ('accepted','completed')
 					AND jsonb_array_length(c.targets)>0
 					AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(c.targets) t WHERE NOT EXISTS (
 						SELECT 1 FROM orders o WHERE o.account_id=c.account_id AND o.is_terminal
 						AND o.gateway_order_id=t->>'gateway_order_id'
 						AND (o.origin_message_id=c.message_id OR c.action='order.cancel')))))
-		))`, prefix).Scan(&unresolved)
+		))`, prefix, allowWorkingSubmit).Scan(&unresolved)
 	return unresolved, err
 }
 
