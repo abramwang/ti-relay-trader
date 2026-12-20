@@ -211,6 +211,7 @@ relayctl account-handoff-check -config /private/account-routes.yaml \
 
 - 已在隔离目录验证程序过旧时间戳、缺失、错摘要、链接、校验后改名、切回旧版本和发布失败不重试。部署要求见[固定盘后发布程序](OPERATIONS.md#固定盘后发布程序)。
 - [12月15日已发布](RUNTIME_PROCESSES.md#12月15日-e1-发布)。核验 CLI 不等于 API、worker、Python 任务、SDK 和迁移版本相容；发布仍需分别记录和核对。日任务实际结果仍要按账户核验。
+- [日任务包](OPERATIONS.md#固定日任务包)把盘前、盘后、权威轮询用的 Shell、Python 和 SDK 固定在同一提交，五条命令一起切换。任务锁内校验包，配置和输出仍在包外。信任边界是受保护的安装目录与计划，摘要检查不代替目录访问控制。
 
 **3. 净值与对账按单户单日发布。** [常规 CLI](../cmd/relayctl/main.go) 独立处理成本，经济净值只计算一次。[绩效服务](../internal/performance/service.go) 在计算前读取当前版本和对应对账，取得行情后再调用 [CommitNAV](../internal/ledger/nav_publication.go)。常规入口开短事务；已有事务的调用方使用保存点，仍由外层决定最终提交。
 

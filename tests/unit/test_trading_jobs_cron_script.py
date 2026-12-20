@@ -9,12 +9,93 @@ import tempfile
 import textwrap
 import unittest
 
+from tests.unit.test_trading_job_release import LAUNCHER, source_fixture
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "trading-jobs-cron.sh"
 
 
 class TradingJobsCronScriptTest(unittest.TestCase):
+    def test_job_pins_upgrade_as_one_without_changing_the_schedule(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory).resolve()
+            source = temp / "source"
+            revision = source_fixture(source)
+            release = temp / "release"
+            result = subprocess.check_output(
+                ["/usr/bin/python3", "-I", "-S", source / LAUNCHER, "build", revision, release],
+                text=True, env={"PATH": os.defpath},
+            )
+            sha = result.strip().split("sha256=")[1]
+            pins = {"RELAY_JOB_DIR": str(release), "RELAY_JOB_SHA256": sha}
+            program = temp / "relayctl"
+            program.write_text("#!/bin/sh\nexit 1\n")
+            program.chmod(0o700)
+            plan = temp / "plan"
+            before, after = "# unrelated\n", "TZ=UTC\n17 2 * * * /bin/true\n"
+            plan.write_text(before)
+            crontab = temp / "crontab"
+            crontab.write_text(
+                '#!/bin/sh\nset -eu\n'
+                'if [ "$1" = "-l" ]; then cat "$PLAN"; exit 0; fi\n'
+                'cp "$1" "$PLAN"\n'
+                'if [ "${CHANGE_AFTER_WRITE:-}" = yes ]; then echo changed >> "$PLAN"; fi\n'
+            )
+            crontab.chmod(0o700)
+            env = {
+                "PATH": f"{temp}:{os.defpath}", "PLAN": str(plan),
+                "RELAYCTL_BIN": str(program), "RELAYCTL_SHA256": hashlib.sha256(program.read_bytes()).hexdigest(),
+                "RELAY_PERFORMANCE_ACCOUNT_IDS": "fixture", "RELAY_CRON_LOG_DIR": str(temp / "logs"),
+            }
+
+            def invoke(action, ok=True, **extra):
+                result = subprocess.run([SCRIPT, action], env={**env, **extra}, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+                return result
+
+            invoke("install")
+            legacy = plan.read_text() + after
+            plan.write_text(legacy)
+            for bad in ({"RELAY_JOB_DIR": str(release)}, {"RELAY_JOB_SHA256": sha},
+                        {**pins, "RELAY_JOB_DIR": str(release) + "%bad"}, {**pins, "RELAY_JOB_SHA256": "0" * 64}):
+                invoke("pin-release", False, **bad)
+                self.assertEqual(plan.read_text(), legacy)
+
+            invoke("check-release", **pins)
+            self.assertEqual(plan.read_text(), legacy)
+            invoke("pin-release", **pins)
+            runner = f"/usr/bin/python3 -I -S {release / LAUNCHER} run {sha}"
+            expected = (legacy.replace("python3 -m relay.jobs.pre_open_init", runner + " pre-open")
+                        .replace("$RELAY_HOME/scripts/run-post-close-pipeline.sh", runner + " post-close")
+                        .replace("$RELAY_HOME/scripts/run-canonical-performance.sh", runner + " canonical"))
+            self.assertEqual(plan.read_text(), expected)
+            self.assertEqual(expected.count(runner), 5)
+            for action in ("install", "check-release", "pin-release"):
+                invoke(action, False)
+                self.assertEqual(plan.read_text(), expected)
+            for drift in (
+                expected.replace(sha, "0" * 64, 1),
+                expected.replace(runner + " pre-open", "python3 -m relay.jobs.pre_open_init"),
+                expected.replace(runner + " post-close", runner + " canonical"),
+                expected.replace("1 15 *", "2 15 *"),
+                expected.replace("--persist", "--dry-run"),
+            ):
+                plan.write_text(drift)
+                invoke("pin-release", False, **pins)
+                self.assertEqual(plan.read_text(), drift)
+
+            plan.write_text(expected)
+            other = temp / "other"
+            subprocess.check_call(["/usr/bin/python3", "-I", "-S", source / LAUNCHER, "build", revision, other],
+                                  env={"PATH": os.defpath}, stdout=subprocess.DEVNULL)
+            invoke("pin-release", **{**pins, "RELAY_JOB_DIR": str(other)})
+            self.assertEqual(plan.read_text(), expected.replace(str(release), str(other)))
+            invoke("pin-release", **pins)
+            self.assertEqual(plan.read_text(), expected)
+            failed = invoke("pin-release", False, **pins, CHANGE_AFTER_WRITE="yes")
+            self.assertIn("installed plan differs", failed.stderr)
+
     def test_installs_canonical_polling_after_meridian_parent_window(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             temp = Path(temp_dir)
@@ -55,6 +136,8 @@ class TradingJobsCronScriptTest(unittest.TestCase):
                 "RELAY_CRON_LOG_DIR": str(temp / "logs"),
             }
             env.pop("RELAY_PERFORMANCE_ACCOUNT_IDS", None)
+            env.pop("RELAY_JOB_DIR", None)
+            env.pop("RELAY_JOB_SHA256", None)
             unrelated = "# unrelated job\n5 2 * * * /bin/true\n"
             crontab_file.write_text(unrelated, encoding="utf-8")
             for bad in ({"RELAYCTL_BIN": "/tmp/example%invalid"}, {"FAIL_READ": "yes"}, {"RELAYCTL_SHA256": ""},

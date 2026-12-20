@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MARKER_BEGIN="# RELAY_TRADER_CRON_BEGIN"
 MARKER_END="# RELAY_TRADER_CRON_END"
+JOB_PIN_RE='/usr/bin/python3 -I -S /[A-Za-z0-9_./-]+/scripts/trading-job-release\.py run [0-9a-f]{64}'
 CRON_LOG_DIR="${RELAY_CRON_LOG_DIR:-/var/log/relay}"
 PERFORMANCE_ACCOUNT_IDS="${RELAY_PERFORMANCE_ACCOUNT_IDS:-307000051387,307000051388,314000046830,314000045768}"
 
@@ -26,21 +27,57 @@ read_plan() {
 }
 
 without_release_pin() {
-  sed -E 's#env RELAYCTL_BIN=/[A-Za-z0-9_./-]+ RELAYCTL_SHA256=[0-9a-f]{64} (flock -n /tmp/relay-(post-close-pipeline|performance-canonical)\.lock )#\1#' "$1"
+  # Normalize only the exact wrapper for each lock. Job arguments, order and times still have to match.
+  sed -E '
+    s#env RELAYCTL_BIN=/[A-Za-z0-9_./-]+ RELAYCTL_SHA256=[0-9a-f]{64} (flock -n /tmp/relay-(post-close-pipeline|performance-canonical)\.lock )#\1#
+    s#(flock -n /tmp/relay-pre-open-init\.lock )'"$JOB_PIN_RE"' pre-open #\1python3 -m relay.jobs.pre_open_init #
+    s#(flock -n /tmp/relay-post-close-pipeline\.lock )'"$JOB_PIN_RE"' post-close #\1$RELAY_HOME/scripts/run-post-close-pipeline.sh #
+    s#(flock -n /tmp/relay-performance-canonical\.lock )'"$JOB_PIN_RE"' canonical #\1$RELAY_HOME/scripts/run-canonical-performance.sh #
+  ' "$1"
+}
+
+check_current_jobs() {
+  local -a pins
+  sed -n "/^${MARKER_BEGIN}$/,/^${MARKER_END}$/p" "$1" > "$2"
+  if grep -Fq 'trading-job-release.py' "$2"; then
+    if [[ -z "${RELAY_JOB_DIR:-}" ]]; then
+      echo "relay cron: refusing to revert pinned jobs to checkout paths" >&2
+      return 1
+    fi
+    mapfile -t pins < <(grep -oE "$JOB_PIN_RE" "$2")
+    if [[ "${#pins[@]}" != 5 || "$(printf '%s\n' "${pins[@]}" | sort -u | wc -l)" != 1 ]]; then
+      echo "relay cron: incomplete or inconsistent job release pins" >&2
+      return 1
+    fi
+  fi
 }
 
 install_cron() (
   local action="$1" staging release
+  local pre='python3 -m relay.jobs.pre_open_init' post='$RELAY_HOME/scripts/run-post-close-pipeline.sh'
+  local canonical='$RELAY_HOME/scripts/run-canonical-performance.sh' runner
   if [[ ! "${RELAYCTL_BIN:-}" =~ ^/[A-Za-z0-9_./-]+$ ]]; then
     echo "relay cron: set RELAYCTL_BIN to an absolute cron-safe release path" >&2
     exit 2
   fi
-  python3 "$ROOT_DIR/src/relay/jobs/relayctl_release.py" --check
+  /usr/bin/python3 -I -S "$ROOT_DIR/src/relay/jobs/relayctl_release.py" --check
+  if [[ -n "${RELAY_JOB_DIR:-}" || -n "${RELAY_JOB_SHA256:-}" ]]; then
+    if [[ ! "${RELAY_JOB_DIR:-}" =~ ^/[A-Za-z0-9_./-]+$ || ! "${RELAY_JOB_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+      echo "relay cron: supply a cron-safe absolute RELAY_JOB_DIR and RELAY_JOB_SHA256" >&2
+      exit 2
+    fi
+    /usr/bin/python3 -I -S "$ROOT_DIR/scripts/trading-job-release.py" check "$RELAY_JOB_DIR" "$RELAY_JOB_SHA256"
+    runner="/usr/bin/python3 -I -S $RELAY_JOB_DIR/scripts/trading-job-release.py run $RELAY_JOB_SHA256"
+    pre="$runner pre-open"
+    post="$runner post-close"
+    canonical="$runner canonical"
+  fi
   # Limit these variables to the two publisher jobs, including every canonical poll.
   release="env RELAYCTL_BIN=$RELAYCTL_BIN RELAYCTL_SHA256=$RELAYCTL_SHA256"
   staging="$(mktemp -d)"
   trap 'rm -rf "$staging"' EXIT
   read_plan "$staging/current"
+  check_current_jobs "$staging/current" "$staging/managed"
   cat > "$staging/block" <<EOF
 $MARKER_BEGIN
 CRON_TZ=Asia/Shanghai
@@ -55,16 +92,16 @@ RELAY_REFRESH_TIMEOUT_SECONDS=180
 RELAY_TRANSIENT_QUERY_RETRY_SECONDS=5
 
 # Relay A-share pre-open initialization, 09:01 Asia/Shanghai.
-1 9 * * 1-5 cd \$RELAY_HOME && flock -n /tmp/relay-pre-open-init.lock python3 -m relay.jobs.pre_open_init --refresh-timeout-seconds \$RELAY_REFRESH_TIMEOUT_SECONDS --settlement-timeout-seconds \$RELAY_SETTLEMENT_HTTP_TIMEOUT_SECONDS --persist --trigger cron --output $CRON_LOG_DIR/reports/pre_open_init.json >> $CRON_LOG_DIR/pre_open_init.log 2>&1
+1 9 * * 1-5 cd \$RELAY_HOME && flock -n /tmp/relay-pre-open-init.lock $pre --refresh-timeout-seconds \$RELAY_REFRESH_TIMEOUT_SECONDS --settlement-timeout-seconds \$RELAY_SETTLEMENT_HTTP_TIMEOUT_SECONDS --persist --trigger cron --output $CRON_LOG_DIR/reports/pre_open_init.json >> $CRON_LOG_DIR/pre_open_init.log 2>&1
 
 # Broker close capture starts at 15:01. Settlement and performance follow their successful upstream jobs.
-1 15 * * 1-5 cd \$RELAY_HOME && $release flock -n /tmp/relay-post-close-pipeline.lock \$RELAY_HOME/scripts/run-post-close-pipeline.sh >> $CRON_LOG_DIR/post_close_pipeline.log 2>&1
+1 15 * * 1-5 cd \$RELAY_HOME && $release flock -n /tmp/relay-post-close-pipeline.lock $post >> $CRON_LOG_DIR/post_close_pipeline.log 2>&1
 
 # Meridian starts its canonical parent at 16:30, then calibrates and verifies through 17:05.
 # Relay first checks at 17:10, retries every 10 minutes through 19:10, and stops after one successful rebuild.
-10,20,30,40,50 17 * * 1-5 cd \$RELAY_HOME && $release flock -n /tmp/relay-performance-canonical.lock \$RELAY_HOME/scripts/run-canonical-performance.sh >> $CRON_LOG_DIR/performance_canonical.log 2>&1
-*/10 18 * * 1-5 cd \$RELAY_HOME && $release flock -n /tmp/relay-performance-canonical.lock \$RELAY_HOME/scripts/run-canonical-performance.sh >> $CRON_LOG_DIR/performance_canonical.log 2>&1
-0,10 19 * * 1-5 cd \$RELAY_HOME && $release flock -n /tmp/relay-performance-canonical.lock \$RELAY_HOME/scripts/run-canonical-performance.sh >> $CRON_LOG_DIR/performance_canonical.log 2>&1
+10,20,30,40,50 17 * * 1-5 cd \$RELAY_HOME && $release flock -n /tmp/relay-performance-canonical.lock $canonical >> $CRON_LOG_DIR/performance_canonical.log 2>&1
+*/10 18 * * 1-5 cd \$RELAY_HOME && $release flock -n /tmp/relay-performance-canonical.lock $canonical >> $CRON_LOG_DIR/performance_canonical.log 2>&1
+0,10 19 * * 1-5 cd \$RELAY_HOME && $release flock -n /tmp/relay-performance-canonical.lock $canonical >> $CRON_LOG_DIR/performance_canonical.log 2>&1
 $MARKER_END
 EOF
   # Keep the block in place: moving cron environment assignments can alter
@@ -92,10 +129,10 @@ EOF
     without_release_pin "$staging/current" > "$staging/before"
     without_release_pin "$staging/merged" > "$staging/after"
     if ! cmp -s "$staging/before" "$staging/after"; then
-      echo "relay cron: schedule differs beyond the publisher pin; review required" >&2
+      echo "relay cron: schedule differs beyond the release pins; review required" >&2
       exit 1
     fi
-    echo "relay cron: existing schedule matches apart from publisher pin"
+    echo "relay cron: existing schedule matches apart from release pins"
     if [[ "$action" == check-release ]]; then
       exit 0
     fi
@@ -107,6 +144,11 @@ EOF
     exit 1
   fi
   crontab "$staging/merged"
+  read_plan "$staging/installed"
+  if ! cmp -s "$staging/merged" "$staging/installed"; then
+    echo "relay cron: installed plan differs; verify before any further changes" >&2
+    exit 1
+  fi
   echo "relay trading jobs cron installed"
 )
 
