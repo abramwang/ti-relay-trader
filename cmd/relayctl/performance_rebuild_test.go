@@ -178,6 +178,34 @@ func TestRebuildDayIsolated(t *testing.T) {
 		t.Fatalf("revision: %v %s %v", err, revised.NAV.Publication, revised.NAV.QualityFlags)
 	}
 	check("900001", 2, 2)
+	compare := func(id string) *performanceComparison {
+		t.Helper()
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		opts := options
+		opts.Store = ledger.NewRepository(tx)
+		service, err := performance.New(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := performanceRebuildItem{AccountID: id, TradeDate: day}
+		if err := calculatePerformanceDay(ctx, service, &item, false); err != nil {
+			t.Fatal(err)
+		}
+		result, err := compareStoredPerformance(ctx, tx, item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	same := compare("900001")
+	if same.Current.Version != 2 || same.Reconciliation.ID != revised.NAV.Reconciliation.ReconciliationID ||
+		len(same.CostChanges)+len(same.ChangedNAVFields)+len(same.Flags) != 0 {
+		t.Fatalf("replayed preview not matched to second version: %+v", same)
+	}
 	exec("UPDATE performance_position_cost_states SET close_total_cost=123 WHERE account_id='900001' AND symbol='600001'")
 	if _, err := run("900001"); !errors.Is(err, ledger.ErrNAVConflict) {
 		t.Fatalf("replay cost mismatch: %v", err)
@@ -203,6 +231,11 @@ func TestRebuildDayIsolated(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.close = 12
+	changed := compare("900004")
+	if len(changed.CostChanges) != 2 || !changed.LaterDays || len(changed.Flags) != 1 ||
+		changed.Flags[0] != "later_days_require_cost_review" {
+		t.Fatalf("missed later row conflict: %+v", changed)
+	}
 	if _, err := run("900004"); !errors.Is(err, ledger.ErrNAVConflict) {
 		t.Fatalf("changed historical cost under a later day: %v", err)
 	}

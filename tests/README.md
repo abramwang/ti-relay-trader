@@ -331,7 +331,7 @@ U3c 同一隔离演练中，`production_job_history_during_paper_outage` 在仿�
 
 ```bash
 RELAY_TEST_PG_BIN=/absolute/path/to/postgresql/bin \
-RELAY_TEST_BASELINE_PATTERN='^Test(NAVPublicationIsolated|RebuildDay(Isolated|DuplicateAccount))$' \
+RELAY_TEST_BASELINE_PATTERN='^Test(NAVPublicationIsolated|RebuildDay(Isolated|DuplicateAccount)|CompareCurrent.*|PreviewChain.*|PreviewNAV.*|PreviewCostStates.*)$' \
   bash scripts/test-position-baseline-postgres.sh
 ```
 

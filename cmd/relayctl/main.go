@@ -298,20 +298,22 @@ func main() {
 }
 
 type performanceRebuildItem struct {
-	AccountID string                             `json:"account_id"`
-	TradeDate string                             `json:"trade_date"`
-	Cost      relayperformance.CostLedgerResult  `json:"cost_ledger"`
-	NAV       relayperformance.EconomicNAVResult `json:"economic_nav"`
-	Error     string                             `json:"error,omitempty"`
+	AccountID  string                             `json:"account_id"`
+	TradeDate  string                             `json:"trade_date"`
+	Cost       relayperformance.CostLedgerResult  `json:"cost_ledger"`
+	NAV        relayperformance.EconomicNAVResult `json:"economic_nav"`
+	Comparison *performanceComparison             `json:"current_comparison,omitempty"`
+	Error      string                             `json:"error,omitempty"`
 }
 
 type performanceRebuildReport struct {
-	DateFrom     string                   `json:"date_from"`
-	DateTo       string                   `json:"date_to"`
-	Persist      bool                     `json:"persist"`
-	PreviewChain bool                     `json:"preview_chain,omitempty"`
-	Items        []performanceRebuildItem `json:"items"`
-	SkippedDays  []string                 `json:"skipped_days,omitempty"`
+	DateFrom       string                   `json:"date_from"`
+	DateTo         string                   `json:"date_to"`
+	Persist        bool                     `json:"persist"`
+	PreviewChain   bool                     `json:"preview_chain,omitempty"`
+	CompareCurrent bool                     `json:"compare_current,omitempty"`
+	Items          []performanceRebuildItem `json:"items"`
+	SkippedDays    []string                 `json:"skipped_days,omitempty"`
 }
 
 func runPerformanceRebuild(args []string) error {
@@ -323,6 +325,7 @@ func runPerformanceRebuild(args []string) error {
 	dateToValue := flags.String("date-to", "", "last trade date, defaults to date-from")
 	persist := flags.Bool("persist", false, "publish eligible costs, NAV and reconciliation together per account and day")
 	previewChain := flags.Bool("preview-chain", false, "carry eligible preview costs and NAVs in memory, with a read-only database transaction")
+	compareCurrent := flags.Bool("compare-current", false, "compare chained previews with the stored cost, NAV and reconciliation in the same read-only snapshot")
 	timeout := flags.Duration("timeout", 5*time.Minute, "rebuild timeout")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -330,15 +333,18 @@ func runPerformanceRebuild(args []string) error {
 	if *previewChain && *persist {
 		return fmt.Errorf("-preview-chain cannot be combined with -persist")
 	}
+	if *compareCurrent && !*previewChain {
+		return fmt.Errorf("-compare-current requires -preview-chain")
+	}
 	accounts := splitCSV(*accountsValue)
 	if len(accounts) == 0 {
 		return fmt.Errorf("-accounts is required")
 	}
-	if *persist {
+	if *persist || *compareCurrent {
 		seen := make(map[string]bool, len(accounts))
 		for _, account := range accounts {
 			if seen[account] {
-				return fmt.Errorf("duplicate account in performance publication")
+				return fmt.Errorf("duplicate account in performance batch")
 			}
 			seen[account] = true
 		}
@@ -379,12 +385,14 @@ func runPerformanceRebuild(args []string) error {
 	}
 	var store relayperformance.Store = ledger.NewRepository(db)
 	var preview *performancePreviewStore
+	var previewTx *sql.Tx
 	if *previewChain {
 		tx, txErr := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 		if txErr != nil {
 			return txErr
 		}
 		defer tx.Rollback()
+		previewTx = tx
 		preview = &performancePreviewStore{Repository: ledger.NewRepository(tx), costs: make(map[string]map[string][]ledger.PositionCostState), navs: make(map[string]map[string]ledger.PerformanceNAV)}
 		store = preview
 	}
@@ -395,10 +403,11 @@ func runPerformanceRebuild(args []string) error {
 		return err
 	}
 	report := performanceRebuildReport{
-		DateFrom:     dateFrom.Format("2006-01-02"),
-		DateTo:       dateTo.Format("2006-01-02"),
-		Persist:      *persist,
-		PreviewChain: *previewChain,
+		DateFrom:       dateFrom.Format("2006-01-02"),
+		DateTo:         dateTo.Format("2006-01-02"),
+		Persist:        *persist,
+		PreviewChain:   *previewChain,
+		CompareCurrent: *compareCurrent,
 	}
 	chainFailures := make(map[string]string)
 	for date := dateFrom; !date.After(dateTo); date = date.AddDate(0, 0, 1) {
@@ -425,6 +434,9 @@ func runPerformanceRebuild(args []string) error {
 				err = publishPerformanceDay(ctx, db, options, &item)
 			} else {
 				err = calculatePerformanceDay(ctx, service, &item, false)
+				if err == nil && *compareCurrent {
+					item.Comparison, err = compareStoredPerformance(ctx, previewTx, item)
+				}
 			}
 			if err != nil {
 				item.Error = err.Error()

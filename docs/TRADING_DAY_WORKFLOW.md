@@ -108,6 +108,22 @@ PYTHONPATH=src:sdk/python python3 -m relay.jobs.performance_plan \
 
 经济净值回执中 `publication=created` 表示新建版本，`reused` 表示内容一致、复用当前版本。只读试算或跳过发布没有该字段。遇到版本冲突，先核对当前净值、T+1 对账及人工审核结果；提交结果不明时先查账，不要仅凭已写入的成本或任务退出码判定净值发布成功。分组预演不走此写入路径。
 
+### 历史版本只读对照
+
+本地工具，不要求替换 cron 固定的 CLI。在已核准的只读检查范围内使用：
+
+```bash
+go run ./cmd/relayctl performance-rebuild -config "$RELAY_CONFIG_PATH" \
+  -accounts "$ACCOUNT_ID" -date-from "$START_DAY" -date-to "$END_DAY" \
+  -preview-chain -compare-current
+```
+
+`-compare-current` 必须与 `-preview-chain` 同用，拒绝持久化和重复账户。预演使用只读、可重复读事务，在内存中逐日承接合格的成本与净值。每个 `current_comparison` 直接查同一事务下未被候选覆盖的原账本。外部行情不在该事务内，需保留本次结果，不能把日后重算视为同一份证据。
+
+- `current_nav` 与 `current_reconciliation` 按当前版本主键匹配，不取同日其他版本的对账。`changed_nav_fields` 比较金额、收益、质量及嵌套明细，忽略生成的版本、主键、当前标识、技术时间和预演来源名；没有当前净值时为 null，不解释为零差异。
+- `cost_changes` 依据成本桶、证券及交易所列出只在一端存在的行和变化字段，排除计算、写入时间。`has_later_performance` 检查同户所有后续日期，不局限于预演范围。`review_flags` 标记缺失配对、人工审核、非同日观察和后续成本复核等，不是发布许可。
+- 比较差异不阻止后续候选的影响分析；试算阻断或查询错误仍停止该户日期链。检查每条 `error`、试算状态、质量标记和后续日期，不能只看退出码或变化行数。
+
 ## 时间口径
 
 relay 的业务时间统一使用 `Asia/Shanghai`，即东八区 UTC+8。A 股没有夏令时，后续文档、配置、页面、API 业务字段、报表和 cron 调度都应使用这个时区，不使用容易歧义的三字母时区缩写。

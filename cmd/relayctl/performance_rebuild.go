@@ -125,11 +125,8 @@ func publishDayCosts(ctx context.Context, tx *sql.Tx, item *performanceRebuildIt
 			}
 		}
 		if !changed {
-			var later bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-				SELECT 1 FROM performance_position_cost_states WHERE account_id=$1 AND trade_date>$2::date
-				UNION ALL SELECT 1 FROM performance_nav_versions WHERE account_id=$1 AND trade_date>$2::date
-			)`, item.AccountID, item.TradeDate).Scan(&later); err != nil {
+			later, err := hasLaterPerformance(ctx, tx, item.AccountID, item.TradeDate)
+			if err != nil {
 				return nil, err
 			}
 			if later {
@@ -145,13 +142,25 @@ func publishDayCosts(ctx context.Context, tx *sql.Tx, item *performanceRebuildIt
 	return rows, nil
 }
 
+func hasLaterPerformance(ctx context.Context, tx *sql.Tx, account, day string) (bool, error) {
+	var later bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM performance_position_cost_states WHERE account_id=$1 AND trade_date>$2::date
+		UNION ALL SELECT 1 FROM performance_nav_versions WHERE account_id=$1 AND trade_date>$2::date
+	)`, account, day).Scan(&later)
+	return later, err
+}
+
+func rebuildCostContent(row ledger.PositionCostState) ledger.PositionCostState {
+	row.CalculatedAt, row.CreatedAt, row.UpdatedAt = time.Time{}, time.Time{}, time.Time{}
+	return row
+}
+
 func sameRebuildCost(a, b ledger.PositionCostState) bool {
-	a.CalculatedAt, a.CreatedAt, a.UpdatedAt = time.Time{}, time.Time{}, time.Time{}
-	b.CalculatedAt, b.CreatedAt, b.UpdatedAt = time.Time{}, time.Time{}, time.Time{}
-	x, err := json.Marshal(a)
+	x, err := json.Marshal(rebuildCostContent(a))
 	if err != nil {
 		return false
 	}
-	y, err := json.Marshal(b)
+	y, err := json.Marshal(rebuildCostContent(b))
 	return err == nil && bytes.Equal(x, y)
 }
