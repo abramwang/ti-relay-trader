@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/httpx"
 )
 
 // Explicit opt-in only. Do not start the portal, its worker, or any publisher.
@@ -46,15 +47,19 @@ func TestTerminalLedgerReadPreflight(t *testing.T) {
 		} {
 			out := httptest.NewRecorder()
 			mux.ServeHTTP(out, httptest.NewRequestWithContext(ctx, "GET", terminalLedgerPrefix+"/v1/"+item.path, nil))
-			if out.Code == http.StatusNotFound && item.kind == "asset" {
-				t.Logf("test[%d]: no asset record", i)
+			var result struct {
+				OK    bool                       `json:"ok"`
+				Data  map[string]json.RawMessage `json:"data"`
+				Error *httpx.Error               `json:"error"`
+			}
+			err := json.Unmarshal(out.Body.Bytes(), &result)
+			// A registered account may still be waiting for its first asset query.
+			if err == nil && item.kind == "asset" && out.Code == http.StatusServiceUnavailable &&
+				!result.OK && result.Error != nil && result.Error.Code == httpx.CodeAssetNotReady {
+				t.Logf("test[%d]: ASSET_NOT_READY, no asset snapshot verified", i)
 				continue
 			}
-			var result struct {
-				OK   bool                       `json:"ok"`
-				Data map[string]json.RawMessage `json:"data"`
-			}
-			if out.Code != 200 || json.Unmarshal(out.Body.Bytes(), &result) != nil || !result.OK {
+			if out.Code != http.StatusOK || err != nil || !result.OK {
 				t.Errorf("test[%d] %s: HTTP %d", i, item.kind, out.Code)
 				continue
 			}

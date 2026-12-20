@@ -292,10 +292,13 @@ func TestTerminalAccountBrowser(t *testing.T) {
 		mux.HandleFunc("/", s.handleHome)
 		server := httptest.NewUnstartedServer(mux)
 		if controls {
-			second := cfg.Accounts[0]
-			second.AccountID, second.GatewayID, second.StreamPrefix = "00000002", "00000002", "relay:test:v1:huaxin:00000002"
-			second.Alias, second.CounterTradeDate = "华鑫 7×24", true
-			s.testAccounts = append(s.testAccounts, second)
+			for i, alias := range []string{"华鑫 7×24", "华鑫 7×24 二号"} {
+				a := cfg.Accounts[0]
+				id := fmt.Sprintf("%08d", i+2)
+				a.AccountID, a.GatewayID, a.StreamPrefix = id, id, "relay:test:v1:huaxin:"+id
+				a.Alias, a.CounterTradeDate = alias, true
+				s.testAccounts = append(s.testAccounts, a)
+			}
 			s.controls = map[string]*accountControls{}
 			origin := "http://" + strings.Replace(server.Listener.Addr().String(), "127.0.0.1", "terminal.test", 1)
 			for _, a := range s.testAccounts {

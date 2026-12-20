@@ -18,7 +18,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
     calls = []
     refreshes = []
     actions = []
-    counter_calls = []
+    counter_days = {"00000002": "2045-08-06", "00000003": "2046-08-16"}
+    counter_calls = {account: [] for account in counter_days}
     ordinary_calls = []
     policy = dict(account="paper", day="2026-12-18", revision=1, paused=False, key="snapshot",
                   counts=dict(orders=22, cancels=4, second=0), limits=dict(daily=1000, second=20, cancel_bp=10000),
@@ -87,10 +88,12 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             assert route.request.headers["x-relay-control-account"] == path.split("/")[-1]
             if route.request.method == "POST":
                 assert route.request.headers["origin"] == base
-        if controls and path == "/terminal-controls/v1/test/00000002" and url.netloc == urlsplit(base).netloc:
+        control_account = path.split("/")[-1]
+        if controls and path.startswith("/terminal-controls/v1/test/") and control_account in counter_days:
+            assert url.netloc == urlsplit(base).netloc
             assert route.request.method == "GET"
-            return route.fulfill(json=dict(policy, account="00000002", day="2045-08-06",
-                                           paused=False, targets=[], gateway=dict(broker=True, session="S2", submit=True, cancel=True)))
+            return route.fulfill(json=dict(policy, account=control_account, day=counter_days[control_account],
+                                           paused=False, targets=[], gateway=dict(broker=True, session="S"+control_account, submit=True, cancel=True)))
         if controls and path == "/terminal-controls/v1/test/paper" and url.netloc == urlsplit(base).netloc:
             if route.request.method == "GET":
                 return route.fulfill(json=policy)
@@ -144,11 +147,9 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
         else:
             paper = path.startswith(paper_prefix + "/")
             account = "paper" if paper else "live"
-            if controls and paper and "terminal_account=00000002" in page.url:
-                account = "00000002"
-                counter_calls.append((path, query))
-            elif controls and paper:
-                ordinary_calls.append((path, query))
+            if controls and paper:
+                account = parse_qs(urlsplit(page.url).query)["terminal_account"][0]
+                counter_calls.get(account, ordinary_calls).append((path, query))
             if path.endswith("/asset"):
                 if not path.endswith(f"/{account}/asset"):
                     errors.append(f"crossed asset {path}")
@@ -270,25 +271,30 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             expect(page.locator("#ordersTradeDate")).to_have_value("20261217")
             expect(page.locator("#assetTradeDate")).to_have_value("20261222")
             page.keyboard.press("Escape")
-            expect(page.locator("#accountScopes")).to_contain_text("仿真 2")
-            page.locator("#accountTabs button").filter(has_text="华鑫 7×24").click()
-            expect(page.locator("#orderAccount")).to_have_value("00000002")
-            expect(page.locator("#paperCancelAll")).to_be_disabled()
-            page.click("#trafficSettingsButton")
-            expect(page.locator("#trafficLogin, #trafficCredential, #trafficLock")).to_have_count(0)
-            expect(page.locator("#paperAccess")).to_have_text("申报设置")
-            expect(page.locator("#trafficDay")).to_have_text("2045-08-06")
-            page.keyboard.press("Escape")
-            expect(page.locator("#ordersTradeDate")).to_have_value("20450806")
-            expect(page.locator("#assetTradeDate")).to_have_value("20450806")
-            expect(page.locator("#tradeDate")).to_have_text("柜台 2045-08-06")
-            expect(page.locator("#environmentBadge")).to_have_text("仿真 · 7×24")
-            expect(page.locator("#accountTabs button.active")).to_be_in_viewport(ratio=0.9)
-            expect(page.locator("#paperCancelAll")).to_be_disabled()
-            page.wait_for_function("() => window.paperStream?.path?.endsWith('account_id=00000002')")
-            assert any(p.endswith("/history/orders") and q.get("trade_date") == ["20450806"] for p, q in counter_calls)
-            assert all(q.get("trade_date") == ["20450806"] for p, q in counter_calls if p.endswith("/orders"))
-            screenshot("dual-account")
+            expect(page.locator("#accountScopes")).to_contain_text("仿真 3")
+            for label, account in [("华鑫 7×24", "00000002"), ("华鑫 7×24 二号", "00000003")]:
+                day = counter_days[account]
+                compact = day.replace("-", "")
+                page.locator("#accountTabs").get_by_text(label, exact=True).click()
+                expect(page.locator("#orderAccount")).to_have_value(account)
+                expect(page.locator("#paperCancelAll")).to_be_disabled()
+                page.click("#trafficSettingsButton")
+                expect(page.locator("#trafficLogin, #trafficCredential, #trafficLock")).to_have_count(0)
+                expect(page.locator("#paperAccess")).to_have_text("申报设置")
+                expect(page.locator("#trafficDay")).to_have_text(day)
+                page.keyboard.press("Escape")
+                expect(page.locator("#ordersTradeDate")).to_have_value(compact)
+                expect(page.locator("#assetTradeDate")).to_have_value(compact)
+                expect(page.locator("#tradeDate")).to_have_text("柜台 " + day)
+                expect(page.locator("#environmentBadge")).to_have_text("仿真 · 7×24")
+                expect(page.locator("#accountTabs button.active")).to_be_in_viewport(ratio=0.9)
+                expect(page.locator("#paperCancelAll")).to_be_disabled()
+                page.wait_for_function("id => window.paperStream?.path?.endsWith('account_id=' + id)", arg=account)
+                orders = [(p, q) for p, q in counter_calls[account] if p.endswith("/orders")]
+                assert any(p.endswith("/history/orders") for p, _ in orders)
+                assert all(q.get("trade_date") == [compact] for _, q in orders)
+                check_frame()
+                screenshot("counter-" + account)
             assert not errors, errors
             return
         page.goto(base + "/trade")
