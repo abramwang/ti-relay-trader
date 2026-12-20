@@ -1064,6 +1064,46 @@ func TestProcessLedgerEntryDoesNotExposeFilledUntilQuantitiesClose(t *testing.T)
 	}
 }
 
+func TestHuaxinTestTradingDayAcrossReceipts(t *testing.T) {
+	const prefix = "relay:test:v1:huaxin:demo:"
+	const header = `"protocol":"relay.stream.v1","produced_at":"2026-12-20T13:00:00+08:00",
+		"routing":{"env":"test","broker_id":"huaxin","gateway_id":"demo","account_id":"demo"}`
+	const order = `{"account_id":"demo","gateway_order_id":"test-order","trade_date":"20460816",
+		"symbol":"600000","exchange":"SH","trade_side":"B","business_type":"S","limit_price":9.45,
+		"order_qty":100,"cum_filled_qty":100,"leaves_qty":0,"gateway_status":"filled","is_terminal":true}`
+	for _, msg := range []struct{ role, body string }{
+		{"event", `{` + header + `,"message_id":"evt","message_type":"event","event_type":"order.event","payload":` + order + `}`},
+		{"reply", `{` + header + `,"message_id":"page","message_type":"reply","action":"order.list.query",
+			"result_type":"order_page","status":"completed","payload":{"items":[` + order + `]}}`},
+	} {
+		w := &fakeLedgerWriter{}
+		r := ProcessLedgerEntry(t.Context(), w, prefix+msg.role, "1-0", map[string]any{"body": msg.body})
+		if r.Orders != 1 || r.Fills != 1 || w.orders[0].TradeDate != "20460816" ||
+			w.orders[0].AdapterContext["relay_trade_date_normalized"] != nil || w.fills[0].fill.TradeDate != "20460816" {
+			t.Fatalf("%s: counter date lost: %+v", msg.role, r)
+		}
+	}
+	const cancel = `{` + header + `,"message_id":"cancel","message_type":"reply","action":"order.cancel",
+		"status":"accepted","payload":{"account_id":"demo","gateway_order_id":"target","counter_session_id":"current","reconciliation_required":false}}`
+	w := &fakeLedgerWriter{orders: []trading.Order{
+		{AccountID: "demo", GatewayOrderID: "target", TradeDate: "2046-08-16", CounterSessionID: "current"},
+		{AccountID: "other", GatewayOrderID: "target", TradeDate: "2026-12-18"},
+	}}
+	r := ProcessLedgerEntry(t.Context(), w, prefix+"reply", "2-0", map[string]any{"body": cancel})
+	if r.CancelAttempts != 1 || w.cancelAttempts[0].TradeDate != "2046-08-16" || w.cancelAttempts[0].OccurredAt.Year() != 2026 || w.cancelAttempts[0].ReconciliationRequired {
+		t.Fatal("wrong cancel day or receipt timestamp", r)
+	}
+	w.orders = append(w.orders, trading.Order{AccountID: "demo", GatewayOrderID: "target", TradeDate: "2046-08-17"})
+	for _, orders := range [][]trading.Order{w.orders, nil, {{AccountID: "demo", GatewayOrderID: "target", TradeDate: "2046-08-16", CounterSessionID: "old"}}} {
+		w := &fakeLedgerWriter{orders: orders}
+		r := ProcessLedgerEntry(t.Context(), w, prefix+"reply", "3-0", map[string]any{"body": cancel})
+		if r.Archived != 1 || r.CancelAttempts != 1 || !w.cancelAttempts[0].ReconciliationRequired ||
+			w.cancelAttempts[0].RetrySafe == nil || *w.cancelAttempts[0].RetrySafe || w.cancelAttempts[0].TradeDate == "2046-08-16" {
+			t.Fatal("unproven cancel attributed to an order", r)
+		}
+	}
+}
+
 func TestProcessLedgerEntryGuardsOrderTradeDateAgainstTimestamp(t *testing.T) {
 	writer := &fakeLedgerWriter{}
 	result := ProcessLedgerEntry(context.Background(), writer, "relay:prod:v1:huaxin:00030484:event", "2-date-guard", map[string]any{
@@ -1499,7 +1539,10 @@ func TestProcessLedgerEntryRecordsCancelRejectedEventWithoutChangingOrder(t *tes
 }
 
 func TestProcessLedgerEntryRecordsCancelAcceptedEventWithoutChangingOrder(t *testing.T) {
-	writer := &fakeLedgerWriter{}
+	writer := &fakeLedgerWriter{orders: []trading.Order{{
+		AccountID: "00030484", GatewayOrderID: "gw-cancel-accepted", TradeDate: "2026-09-16",
+		OrderID: 1680001, OrderStreamID: "110018000000266", CounterSessionID: "hxproc-session-a",
+	}}}
 	result := ProcessLedgerEntry(context.Background(), writer, "relay:test:v1:huaxin:00030484:event", "3-2", map[string]any{
 		"body": `{
 			"protocol":"relay.stream.v1",
@@ -2183,6 +2226,16 @@ func (writer *fakeLedgerWriter) InsertComponentTransfer(_ context.Context, trans
 func (writer *fakeLedgerWriter) UpsertOrderFeeRecord(_ context.Context, fee ledger.OrderFeeRecord) error {
 	writer.fees = append(writer.fees, fee)
 	return nil
+}
+
+func (writer *fakeLedgerWriter) ListOrders(_ context.Context, query trading.OrderQuery) ([]trading.Order, error) {
+	var orders []trading.Order
+	for _, order := range writer.orders {
+		if order.AccountID == query.AccountID && order.GatewayOrderID == query.GatewayOrderID {
+			orders = append(orders, order)
+		}
+	}
+	return orders, nil
 }
 
 func (writer *fakeLedgerWriter) ListFills(_ context.Context, query trading.FillQuery) ([]trading.Fill, error) {

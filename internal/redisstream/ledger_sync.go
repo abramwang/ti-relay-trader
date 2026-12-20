@@ -21,6 +21,7 @@ import (
 type LedgerWriter interface {
 	UpsertAccount(ctx context.Context, account trading.Account) error
 	UpsertOrder(ctx context.Context, order trading.Order) error
+	ListOrders(ctx context.Context, query trading.OrderQuery) ([]trading.Order, error)
 	UpsertOrderCancelAttempt(ctx context.Context, attempt ledger.OrderCancelAttempt) error
 	UpdateOrderStatus(ctx context.Context, event trading.OrderEvent) error
 	AppendOrderEvent(ctx context.Context, event trading.OrderEvent, stream ledger.StreamRef, source ledger.SourceRef) error
@@ -742,6 +743,15 @@ type cancelAttemptPayload struct {
 	OccurredAt             string `json:"occurred_at"`
 }
 
+// A simulator can run decades ahead of the wall clock. Do not relax the
+// production timestamp guard based on an envelope's routing claim alone.
+func (e EntryEnvelope) huaxinTestAccount(account string) bool {
+	r := e.Routing
+	return account != "" && r.Env == "test" && r.BrokerID == "huaxin" &&
+		r.AccountID == account && r.GatewayID == account &&
+		e.Stream == "relay:test:v1:huaxin:"+account+":"+roleFromStream(e.Stream)
+}
+
 func processCancelAttemptEnvelope(
 	ctx context.Context,
 	writer LedgerWriter,
@@ -822,6 +832,26 @@ func processCancelAttemptEnvelope(
 		StreamID:               envelope.StreamID,
 		RawPayload:             json.RawMessage(envelope.Payload),
 		AdapterContext:         mergeContextMaps(envelope.AdapterContext, stringContext("counter_session_id", firstNonEmpty(payload.CounterSessionID, stringFromMap(envelope.AdapterContext, "counter_session_id")))),
+	}
+	// Huaxin cancel receipts do not require TradingDay. The receipt can
+	// precede its order: keep that observation, but only attribute it to a
+	// simulated day with a unique, same-session target. Never use a new login.
+	if attempt.CounterSessionID != "" && envelope.huaxinTestAccount(accountID) {
+		rows, err := writer.ListOrders(ctx, trading.OrderQuery{AccountID: accountID, GatewayOrderID: gatewayOrderID, Limit: 2})
+		if err != nil {
+			result.LedgerErrors++
+			result.SkipReasons = append(result.SkipReasons, err.Error())
+			return result
+		}
+		if len(rows) == 1 && rows[0].TradeDate != "" && rows[0].CounterSessionID == attempt.CounterSessionID &&
+			(attempt.OrderID == 0 || attempt.OrderID == rows[0].OrderID) &&
+			(attempt.OrderStreamID == "" || attempt.OrderStreamID == rows[0].OrderStreamID) {
+			attempt.TradeDate = rows[0].TradeDate
+		} else {
+			attempt.ReconciliationRequired = true
+			noRetry := false
+			attempt.RetrySafe = &noRetry
+		}
 	}
 	var writeErr error
 	changed := true
@@ -1496,6 +1526,10 @@ func synthesizeOrderSummaryFill(ctx context.Context, writer LedgerWriter, envelo
 			context[key] = value
 		}
 	}
+	tradeDay := tradeDateFromTime(matchedAt)
+	if envelope.huaxinTestAccount(order.AccountID) && order.TradeDate != "" {
+		tradeDay = order.TradeDate
+	}
 	fill := trading.Fill{
 		FillID:         "relay-summary:" + order.GatewayOrderID,
 		AccountID:      order.AccountID,
@@ -1510,7 +1544,7 @@ func synthesizeOrderSummaryFill(ctx context.Context, writer LedgerWriter, envelo
 		Price:          price,
 		Qty:            missingQty,
 		Fee:            0,
-		TradeDate:      tradeDateFromTime(matchedAt),
+		TradeDate:      tradeDay,
 		MatchTimestamp: unixMilliOrZero(matchedAt),
 		MatchedAt:      matchedAt,
 		ShareholderID:  order.ShareholderID,
@@ -2076,6 +2110,9 @@ func guardedOrderTradeDate(payload orderPayload, envelope EntryEnvelope) (string
 	}
 	reportedDay, err := parseCompactTradeDate(reported)
 	if err != nil {
+		return reported, nil
+	}
+	if envelope.huaxinTestAccount(payload.AccountID) {
 		return reported, nil
 	}
 	reference := firstNonZeroTime(

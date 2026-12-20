@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"ti-relay-trader/internal/ledger"
@@ -25,7 +26,7 @@ func (t *hxTerminal) snapshot(ctx context.Context) hxView {
 	conn := t.cache.Conn()
 	defer conn.Close()
 	h, gatewayErr := t.gateway(ctx, conn)
-	t.day = t.tradingDay(h)
+	t.day = h.TradeDate
 	state, err := t.scope().Snapshot(ctx, t.db)
 	v := hxView{Account: t.account, State: state}
 	if err != nil {
@@ -33,10 +34,23 @@ func (t *hxTerminal) snapshot(ctx context.Context) hxView {
 		return v
 	}
 	v.Gateway = h
+	repo := ledger.NewRepository(t.db)
 	if gatewayErr != nil {
 		v.Problem = gatewayErr.Error()
 	} else if t.day == "" {
 		v.Problem = "等待华鑫柜台登录交易日，报撤暂不可用"
+	} else if v.Problem == "" && t.receiver.AllowFirstAssetQuery() {
+		// New accounts can have a live gateway but no reply checkpoint.
+		// This is only a UI hint. Publishing still checks the full intake.
+		streams := redisstream.NewStreams(t.receiver.Accounts[0].StreamPrefix)
+		if _, err := repo.GetStreamCheckpoint(ctx, streams.Reply); errors.Is(err, ledger.ErrStreamCheckpointNotFound) {
+			v.Problem = "等待首笔资券回执，暂不可报撤"
+			if n, err := conn.XLen(ctx, streams.CmdQuery).Result(); err == nil && n == 0 {
+				v.Problem = "尚无柜台回执，请先在「资金持仓」点击「查询资券」"
+			}
+		} else if err != nil {
+			v.Problem = "仿真收件位点未核实，暂不可报撤"
+		}
 	}
 	connection := "柜台未就绪"
 	if h.Broker {
@@ -47,7 +61,6 @@ func (t *hxTerminal) snapshot(ctx context.Context) hxView {
 		v.Logs = append([]hxRecord(nil), t.records...)
 		return v
 	}
-	repo := ledger.NewRepository(t.db)
 	orders, e1 := repo.ListOrders(ctx, trading.OrderQuery{AccountID: t.account, TradeDate: t.day, Limit: 500})
 	cancels, e2 := repo.ListOrderCancelAttempts(ctx, ledger.OrderCancelAttemptQuery{AccountID: t.account, TradeDate: t.day, Limit: 500})
 	targets, e3 := t.targets(ctx, h.Session, "", "")

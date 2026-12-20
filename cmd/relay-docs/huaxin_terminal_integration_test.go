@@ -28,16 +28,18 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	if err := c.Set(ctx, redisstream.ProfileSourceKey, "test:fixture", 0).Err(); err != nil {
 		t.Fatal(err)
 	}
-	body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"heartbeat","message_id":"hb-1","produced_at":%q,
+	undated := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"heartbeat","message_id":"hb-1","produced_at":%q,
 	"routing":{"env":"test","broker_id":"huaxin","gateway_id":"demo","account_id":"demo"},
 	"payload":{"state":"UP","state_text":"running","counter_session_id":"now","redis_ready":true,
 	"broker_ready":true,"order_snapshot_ready":true,"accepting_trade_commands":true,"accepting_cancel_commands":true,
 	"managed_account_id":"demo","credential_status":"loaded","credential_version":1,"credential_key_id":"local",
 	"credential_source":"relay_redis_encrypted"}}`, time.Now().UTC().Format(time.RFC3339Nano))
+	// The original pair was traded on this counter day, not on the host's today.
+	body := strings.Replace(undated, `"payload":{`, `"trade_date":"20261216","payload":{"trade_date":"20261216",`, 1)
 	if err := c.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": body}}).Err(); err != nil {
 		t.Fatal(err)
 	}
-	h := &hxTerminal{db: db, receiver: receiver, account: "demo", day: hxToday(), cache: c,
+	h := &hxTerminal{db: db, receiver: receiver, account: "demo", cache: c,
 		verify: func(context.Context, string) error { return nil }}
 	if err := h.openLog(filepath.Join(t.TempDir(), "terminal.log")); err != nil {
 		t.Fatal(err)
@@ -45,8 +47,13 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	defer h.log.Close()
 	conn := c.Conn()
 	defer conn.Close()
-	if state, err := h.gateway(ctx, conn); err != nil || !state.Cancel || !state.Submit {
-		t.Fatal(state, err)
+	if v := h.snapshot(ctx); v.Day != "2026-12-16" || !v.Gateway.Cancel || !v.Gateway.Submit || v.Day != v.Gateway.TradeDate {
+		t.Fatal("ordinary simulator ignored login day", v.Day, v.Gateway)
+	}
+	for _, a := range []string{"submit", "cancel", "cancel-all"} {
+		if _, err := h.act(ctx, hxAction{ID: strings.Repeat("a", 32), Day: "2026-12-17", Action: a}); err == nil || !strings.Contains(err.Error(), "柜台交易日") {
+			t.Fatal("wrong day accepted", a, err)
+		}
 	}
 	if err := redisstream.CheckHuaxinTerminalIntake(ctx, db, conn, receiver, "demo"); err == nil {
 		t.Fatal("missing receipt ownership passed")
@@ -209,13 +216,16 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	if h, err := h.gateway(ctx, conn); err != nil || h.Submit || !h.Cancel {
 		t.Fatal(h, err)
 	}
-	// A new login reports a simulated day independent of Shanghai time.
-	h.receiver.Accounts[0].CounterTradeDate = true
-	sender.Accounts[0].CounterTradeDate = true
+	if err := c.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": undated}}).Err(); err != nil {
+		t.Fatal(err)
+	}
 	if v := h.snapshot(ctx); v.Day != "" || v.Gateway.Cancel || v.Gateway.Submit || len(v.Targets) != 0 || v.Counts != nil {
 		t.Fatal("missing counter date inherited old state", v.Day, v.Gateway)
 	}
-	next := strings.NewReplacer(`"hb-1"`, `"hb-3"`, `"payload":{`, `"trade_date":"20450806","payload":{"trade_date":"20450806",`).Replace(body)
+	// The 7x24 login may be decades away from Shanghai time.
+	h.receiver.Accounts[0].CounterTradeDate = true
+	sender.Accounts[0].CounterTradeDate = true
+	next := strings.NewReplacer(`"hb-1"`, `"hb-3"`, `"20261216"`, `"20450806"`).Replace(body)
 	if err := c.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": next}}).Err(); err != nil {
 		t.Fatal(err)
 	}

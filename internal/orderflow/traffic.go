@@ -14,8 +14,16 @@ import (
 // sender that wraps Repository. In-memory unit-test ledgers have no PG.
 type trafficLedger interface{ TrafficDB() *sql.DB }
 
+// The 7x24 profile requires verification even without a day. The regular
+// simulator's R3 terminal also supplies a verified day, independently of
+// its wall-clock schedule. Never change the day basis for production.
+func (s *Service) usesCounterDay(a config.AccountRouteConfig) bool {
+	return a.CounterTradeDate || (s.verifiedCounterDay != "" &&
+		s.cfg.Service.Environment == config.EnvironmentTest && a.BrokerID == "huaxin")
+}
+
 func (s *Service) checkCounterDay(a config.AccountRouteConfig, day string) error {
-	if !a.CounterTradeDate {
+	if !s.usesCounterDay(a) {
 		return nil
 	}
 	d, err := time.Parse(time.DateOnly, s.verifiedCounterDay)
@@ -31,7 +39,7 @@ func (s *Service) Traffic(account string) (traffic.Scope, *sql.DB) {
 	if !found || !ok {
 		return traffic.Scope{}, nil
 	}
-	return traffic.Scope{Environment: string(s.cfg.Service.Environment), Account: account, CounterTradeDate: a.CounterTradeDate, Day: s.verifiedCounterDay}, repo.TrafficDB()
+	return traffic.Scope{Environment: string(s.cfg.Service.Environment), Account: account, CounterTradeDate: s.usesCounterDay(a), Day: s.verifiedCounterDay}, repo.TrafficDB()
 }
 
 func (s *Service) admit(ctx context.Context, account string, cancel bool, n int64) (func(), string, error) {

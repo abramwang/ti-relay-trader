@@ -19,7 +19,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
     refreshes = []
     actions = []
     counter_calls = []
-    policy = dict(account="paper", day="2026-12-20", revision=1, paused=False, key="snapshot",
+    ordinary_calls = []
+    policy = dict(account="paper", day="2026-12-18", revision=1, paused=False, key="snapshot",
                   counts=dict(orders=22, cancels=4, second=0), limits=dict(daily=1000, second=20, cancel_bp=10000),
                   gateway=dict(broker=True, session="S", submit=True, cancel=True),
                   targets=[dict(id="A", security="600000.SH", qty=100), dict(id="B", security="600001.SH", qty=200)])
@@ -146,6 +147,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             if controls and paper and "terminal_account=00000002" in page.url:
                 account = "00000002"
                 counter_calls.append((path, query))
+            elif controls and paper:
+                ordinary_calls.append((path, query))
             if path.endswith("/asset"):
                 if not path.endswith(f"/{account}/asset"):
                     errors.append(f"crossed asset {path}")
@@ -207,9 +210,14 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
                 assert not page.evaluate("window.isSecureContext")
             expect(page.locator("#trafficLogin, #trafficCredential, #trafficLock")).to_have_count(0)
             expect(page.locator("#submitOrderButton")).to_be_enabled()
+            expect(page.locator("#tradeDate")).to_have_text("柜台 2026-12-18")
+            expect(page.locator("#assetTradeDate")).to_have_value("20261218")
+            expect(page.locator("#ordersTradeDate")).to_have_value("20261218")
             assert not actions
             page.click("#trafficSettingsButton")
+            expect(page.locator("#trafficDay")).to_have_text("2026-12-18")
             expect(page.locator("#trafficOrders")).to_have_text("22")
+            assert any(p.endswith("/history/orders") and q.get("trade_date") == ["20261218"] for p, q in ordinary_calls)
             page.fill("#trafficRatio", "25.50")
             page.click("#trafficSave")
             expect(page.locator("#trafficNotice")).to_have_text("操作完成")
@@ -241,6 +249,27 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             assert [a["action"] for a in actions] == ["limits", "submit", "pause", "cancel-all"]
             assert len({a["id"] for a in actions}) == 4
             page.keyboard.press("Escape")
+            policy.update(day="", problem="等待华鑫柜台登录交易日")
+            page.click("#trafficSettingsButton")
+            expect(page.locator("#tradeDate")).to_have_text("柜台日待确认")
+            expect(page.locator("#ordersTradeDate")).to_have_value("")
+            expect(page.locator("#assetTradeDate")).to_have_value("")
+            expect(page.locator("#paperCancelAll")).to_be_disabled()
+            expect(page.locator("#paperBalances")).to_be_enabled()
+            page.keyboard.press("Escape")
+            policy.update(day="2026-12-21", problem="")
+            page.click("#trafficSettingsButton")
+            expect(page.locator("#tradeDate")).to_have_text("柜台 2026-12-21")
+            expect(page.locator("#ordersTradeDate")).to_have_value("20261221")
+            expect(page.locator("#assetTradeDate")).to_have_value("20261221")
+            page.keyboard.press("Escape")
+            page.fill("#ordersTradeDate", "20261217")
+            policy.update(day="2026-12-22")
+            page.click("#trafficSettingsButton")
+            expect(page.locator("#trafficDay")).to_have_text("2026-12-22")
+            expect(page.locator("#ordersTradeDate")).to_have_value("20261217")
+            expect(page.locator("#assetTradeDate")).to_have_value("20261222")
+            page.keyboard.press("Escape")
             expect(page.locator("#accountScopes")).to_contain_text("仿真 2")
             page.locator("#accountTabs button").filter(has_text="华鑫 7×24").click()
             expect(page.locator("#orderAccount")).to_have_value("00000002")
@@ -251,6 +280,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             expect(page.locator("#trafficDay")).to_have_text("2045-08-06")
             page.keyboard.press("Escape")
             expect(page.locator("#ordersTradeDate")).to_have_value("20450806")
+            expect(page.locator("#assetTradeDate")).to_have_value("20450806")
+            expect(page.locator("#tradeDate")).to_have_text("柜台 2045-08-06")
             expect(page.locator("#environmentBadge")).to_have_text("仿真 · 7×24")
             expect(page.locator("#accountTabs button.active")).to_be_in_viewport(ratio=0.9)
             expect(page.locator("#paperCancelAll")).to_be_disabled()

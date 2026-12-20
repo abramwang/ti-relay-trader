@@ -96,7 +96,7 @@ func (t *hxTerminal) trade(ctx context.Context, a hxAction) (hxResponse, error) 
 	if h.Session != a.Session || a.Session == "" {
 		return hxResponse{}, errors.New("柜台会话已变化，未发送，请重新核对")
 	}
-	if t.day == "" || t.day != t.tradingDay(h) {
+	if t.day == "" || t.day != h.TradeDate {
 		return hxResponse{}, errors.New("柜台交易日未核实或已变化，未发送")
 	}
 	if cancel && !h.Cancel || !cancel && !h.Submit {
@@ -192,7 +192,7 @@ func (t *hxTerminal) dispatch(ctx context.Context, sender config.Config, a hxAct
 	}
 	guard := func(ctx context.Context, c *redis.Conn) error {
 		h, err := t.gateway(ctx, c)
-		if err != nil || h.Session != a.Session || (cancel && !h.Cancel) || (!cancel && !h.Submit) || t.day == "" || t.day != t.tradingDay(h) ||
+		if err != nil || h.Session != a.Session || (cancel && !h.Cancel) || (!cancel && !h.Submit) || t.day == "" || t.day != h.TradeDate ||
 			!current() || lock.QueryRowContext(ctx, "SELECT true").Scan(&held) != nil || !held {
 			return ledger.ErrLedgerCaptureBinding
 		}

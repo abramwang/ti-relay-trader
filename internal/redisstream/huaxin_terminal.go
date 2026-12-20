@@ -27,8 +27,8 @@ type HuaxinTerminalState struct {
 	Cancel            bool      `json:"cancel"`
 }
 
-// Only OC's mirrored login TradingDay establishes a 7x24 trading date.
-// Simulator dates can be years away from the heartbeat timestamp.
+// Both Huaxin simulators publish the login TradingDay in R3. It can be
+// the previous trading day or years away from the heartbeat timestamp.
 func huaxinCounterDate(body string) string {
 	var msg struct {
 		Date    string `json:"trade_date"`
@@ -79,13 +79,11 @@ func InspectHuaxinTerminal(ctx context.Context, conn *redis.Conn, cfg config.Con
 	if hb.CredentialStatus == "loaded" {
 		state.CredentialVersion = hb.CredentialVersion
 	}
-	if a.CounterTradeDate {
-		if state.Broker {
-			body, _ := bodyString(rows[0].Values["body"])
-			state.TradeDate = huaxinCounterDate(body)
-		}
-		ready = ready && state.TradeDate != ""
+	if state.Broker {
+		body, _ := bodyString(rows[0].Values["body"])
+		state.TradeDate = huaxinCounterDate(body)
 	}
+	ready = ready && state.TradeDate != ""
 	// Huaxin can stop order entry after a global rejection but still
 	// explicitly accept cancellations for the active session.
 	state.Submit = ready && hb.StateText == "running" && boolIsTrue(hb.AcceptingTradeCommands)

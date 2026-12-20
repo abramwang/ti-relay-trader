@@ -68,22 +68,7 @@ var hxID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var errHxAudit = errors.New("本机日志不可写或历史记录异常，停止发送")
 
 func (t *hxTerminal) scope() traffic.Scope {
-	return traffic.Scope{Environment: "test", Account: t.account, CounterTradeDate: t.counterDated(), Day: t.day}
-}
-
-func (t *hxTerminal) counterDated() bool {
-	a, ok := t.receiver.AccountRoute(t.account)
-	return ok && a.CounterTradeDate
-}
-
-func (t *hxTerminal) tradingDay(h redisstream.HuaxinTerminalState) string {
-	if t.counterDated() {
-		if !h.Broker || h.Session == "" {
-			return ""
-		}
-		return h.TradeDate
-	}
-	return hxToday()
+	return traffic.Scope{Environment: "test", Account: t.account, CounterTradeDate: true, Day: t.day}
 }
 
 func hxToday() string { return timeutil.InBusinessLocation(time.Now()).Format(time.DateOnly) }
@@ -188,12 +173,11 @@ func (t *hxTerminal) targets(ctx context.Context, session, only, ownCancelKey st
 		AND (a.status<>'rejected' OR a.reconciliation_required))
 	AND NOT EXISTS (SELECT 1 FROM securities_command_intents i WHERE i.account_id=o.account_id AND i.action='order.cancel'
 		AND i.idempotency_key<>$5
-		AND ($6 OR (i.registered_at AT TIME ZONE 'Asia/Shanghai')::date=o.trade_date)
 		AND i.body_text::jsonb#>>'{payload,gateway_order_id}'=o.gateway_order_id
 		AND NOT EXISTS(SELECT 1 FROM order_cancel_attempts a WHERE a.account_id=i.account_id
 			AND a.trade_date=o.trade_date AND a.gateway_order_id=o.gateway_order_id
 			AND a.origin_message_id=i.message_id AND a.status='rejected' AND NOT a.reconciliation_required))
-	ORDER BY o.gateway_order_id`, t.account, t.day, session, only, ownCancelKey, t.counterDated())
+	ORDER BY o.gateway_order_id`, t.account, t.day, session, only, ownCancelKey)
 	if err != nil {
 		return nil, err
 	}
@@ -231,17 +215,13 @@ type hxResponse struct {
 func (t *hxTerminal) act(ctx context.Context, a hxAction) (hxResponse, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !hxID.MatchString(a.ID) || (!t.counterDated() && a.Day != hxToday()) {
-		return hxResponse{}, errors.New("操作身份或测评日期不匹配，请重新核对")
+	if !hxID.MatchString(a.ID) {
+		return hxResponse{}, errors.New("操作身份不匹配，请重新核对")
 	}
-	if t.counterDated() {
-		if a.Action == "submit" || a.Action == "cancel" || a.Action == "cancel-all" {
-			if t.day == "" || a.Day != t.day {
-				return hxResponse{}, errors.New("柜台交易日未核实或已变化，未发送")
-			}
+	if a.Action == "submit" || a.Action == "cancel" || a.Action == "cancel-all" {
+		if t.day == "" || a.Day != t.day {
+			return hxResponse{}, errors.New("柜台交易日未核实或已变化，未发送")
 		}
-	} else {
-		t.day = a.Day
 	}
 	if t.seen[a.ID] {
 		return hxResponse{}, errors.New("重复操作已阻断，请查原记录，不重复发送")

@@ -607,11 +607,12 @@
   }
 
   function defaultLedgerDate() {
-    return counterLedgerDate || terminalDefaultDate();
+    return controls?.paper ? counterLedgerDate : terminalDefaultDate();
   }
 
   function defaultOrderLedgerDate() {
-    return counterLedgerDate || (state.environment === "test" ? currentBusinessDate() : defaultLedgerDate());
+    if (controls?.paper) return counterLedgerDate;
+    return state.environment === "test" ? currentBusinessDate() : defaultLedgerDate();
   }
 
   function isCurrentBusinessDate(value) {
@@ -621,6 +622,7 @@
 
   function isCurrentPositionLedgerDate(value) {
     const date = compactDate(value);
+    if (controls?.paper) return date !== "" && date === counterLedgerDate;
     return date !== "" && (date === currentBusinessDate() ||
       (state.environment === "test" && date === compactDate(defaultLedgerDate())));
   }
@@ -628,7 +630,7 @@
   function terminalDefaultDate() {
     return compactDate(state.defaultTradeDate) ||
       compactDate(state.marketSnapshot && state.marketSnapshot.trade_date) ||
-      compactDate(els.tradeDate.textContent) ||
+      (!controls?.paper && compactDate(els.tradeDate.textContent)) ||
       currentBusinessDate();
   }
 
@@ -676,10 +678,12 @@
       return result;
     }
     const orderDate = compactDate(options.orderDate) || nextDate;
-    result.ledgerChanged = [
-      applyDefaultDateInput(els.ordersTradeDate, counterLedgerDate || orderDate, previousDefault),
-      applyDefaultDateInput(els.assetTradeDate, counterLedgerDate || nextDate, previousDefault)
-    ].some(Boolean);
+    if (!controls?.paper) {
+      result.ledgerChanged = [
+        applyDefaultDateInput(els.ordersTradeDate, orderDate, previousDefault),
+        applyDefaultDateInput(els.assetTradeDate, nextDate, previousDefault)
+      ].some(Boolean);
+    }
     result.chartChanged = [
       applyDefaultDateInput(els.chartTradeDateInput, nextDate, previousDefault),
       applyDefaultDateInput(els.barTradeDateInput, nextDate, previousDefault)
@@ -2600,7 +2604,7 @@
         params.set("cursor", cursor);
       }
       let path = "/v1/fills";
-      if (!isCurrentBusinessDate(tradeDate)) {
+      if (controls?.paper || !isCurrentBusinessDate(tradeDate)) {
         path = "/v1/history/fills";
         params.set("trade_date", tradeDate);
       }
@@ -2633,7 +2637,7 @@
       params.set("cursor", state.ordersPage.cursor);
     }
     let path = "/v1/orders";
-    if (!isCurrentBusinessDate(tradeDate)) {
+    if (controls?.paper || !isCurrentBusinessDate(tradeDate)) {
       path = "/v1/history/orders";
       params.set("trade_date", tradeDate);
     }
@@ -2650,7 +2654,7 @@
       params.set("cursor", state.fillsPage.cursor);
     }
     let path = "/v1/fills";
-    if (!isCurrentBusinessDate(tradeDate)) {
+    if (controls?.paper || !isCurrentBusinessDate(tradeDate)) {
       path = "/v1/history/fills";
       params.set("trade_date", tradeDate);
     }
@@ -2667,7 +2671,7 @@
       params.set("cursor", state.transfersPage.cursor);
     }
     let path = "/v1/transfers";
-    if (!isCurrentBusinessDate(tradeDate)) {
+    if (controls?.paper || !isCurrentBusinessDate(tradeDate)) {
       path = "/v1/history/transfers";
       params.set("trade_date", tradeDate);
     }
@@ -4242,7 +4246,7 @@
     if (latestDigits) {
       return latestDigits;
     }
-    const screenDate = compactDate(els.tradeDate.textContent);
+    const screenDate = !controls?.paper && compactDate(els.tradeDate.textContent);
     if (screenDate) {
       return screenDate;
     }
@@ -7239,7 +7243,9 @@
     const date = serverTime ? new Date(serverTime) : new Date();
     const day = displayDate(businessDateCompact(date));
     const time = date.toLocaleTimeString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" });
-    els.tradeDate.textContent = day;
+    els.tradeDate.textContent = controls?.paper
+      ? (counterLedgerDate ? "柜台 " + displayDate(counterLedgerDate) : "柜台日待确认")
+      : day;
     els.serverClock.textContent = time;
     els.footerClock.textContent = time;
   }
@@ -8733,15 +8739,15 @@
 
   let counterLedgerDate = "";
   function syncCounterDate() {
-    if (!testLedger || !state.accounts.some(a => a.account_id === selectedID && a.counter_trade_date)) return;
+    if (!testLedger || !controls?.paper) return;
     const day = compactDate(controls.day());
     if (day === counterLedgerDate) return;
     const previous = counterLedgerDate;
     counterLedgerDate = day;
-    if (!day) return;
-    // Leave Meridian chart dates alone. The simulator can be years ahead.
+    syncClock();
+    // Clear automatic dates on disconnect, but keep manual history filters.
     for (const input of [els.ordersTradeDate, els.assetTradeDate]) {
-      if (!previous || compactDate(input.value) === previous) input.value = day;
+      if (!input.value || compactDate(input.value) === previous) input.value = day;
     }
     resetLedgerPages();
     if (state.initialized) loadAccountData().catch(err=>showToast(err.message,"error"));

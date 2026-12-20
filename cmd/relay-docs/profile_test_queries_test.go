@@ -65,7 +65,16 @@ accounts:
 			}
 		}
 		startProfile(t, cfg, health)
-		body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"heartbeat","message_id":"hb-%s","produced_at":%q,"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},"payload":{"state":"UP","counter_session_id":%q,"broker_ready":true,"redis_ready":true,"managed_account_id":%q,"pending_query_count":0}}`, id, time.Now().Format(time.RFC3339Nano), id, id, "s"+id, id)
+		date := "20261218"
+		if counter {
+			date = "20460816"
+		}
+		body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"heartbeat","message_id":"hb-%s","produced_at":%q,
+			"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},"trade_date":%q,
+			"payload":{"state":"UP","state_text":"running","counter_session_id":%q,"trade_date":%q,"broker_ready":true,"redis_ready":true,
+			"order_snapshot_ready":true,"accepting_trade_commands":true,"accepting_cancel_commands":true,
+			"credential_status":"loaded","credential_version":1,"credential_source":"relay_redis_encrypted","credential_key_id":"local",
+			"managed_account_id":%q,"pending_query_count":0}}`, id, time.Now().Format(time.RFC3339Nano), id, id, date, "s"+id, date, id)
 		entry, e := client.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": body}}).Result()
 		if e != nil {
 			t.Fatal(e)
@@ -78,6 +87,25 @@ accounts:
 	}
 	day := start("00000001", false)
 	all := start("00000002", true)
+	terminal := func(a account) *hxTerminal {
+		h := &hxTerminal{db: db, receiver: a.cfg, account: a.cfg.Accounts[0].AccountID, cache: client, verify: a.verify}
+		if err := h.openLog(filepath.Join(t.TempDir(), "terminal.log")); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { h.log.Close() })
+		return h
+	}
+	regular, anytime := terminal(day), terminal(all)
+	check := func(h *hxTerminal, date, problem string) {
+		t.Helper()
+		v := h.snapshot(ctx)
+		if v.Day != date || v.Gateway.TradeDate != date || v.Gateway.Session != "s"+h.account || !v.Gateway.Submit ||
+			!v.Gateway.Cancel || (problem == "" && v.Problem != "") || !strings.Contains(v.Problem, problem) {
+			t.Fatalf("%s: day=%s gateway=%+v problem=%q", h.account, v.Day, v.Gateway, v.Problem)
+		}
+	}
+	check(regular, "2026-12-18", "查询资券")
+	check(anytime, "2046-08-16", "查询资券")
 	if r := redisstream.ProbeTestQuery(ctx, day.cfg, "00000001", "initial", "positions", false, day.verify); r.Problem != "receipt_ledger_unverified" {
 		t.Fatal(r)
 	}
@@ -88,6 +116,7 @@ accounts:
 	if !first.Published {
 		t.Fatal(first)
 	}
+	check(anytime, "2046-08-16", "等待首笔")
 	if r := redisstream.ProbeTestQuery(ctx, all.cfg, "00000002", "again", "asset", true, all.verify); r.Published || r.State != "blocked" {
 		t.Fatal(r)
 	}
@@ -113,6 +142,8 @@ accounts:
 	if r := redisstream.ProbeTestQuery(ctx, all.cfg, "00000002", "initial", "positions", false, all.verify); r.State != "ready" {
 		t.Fatal(r)
 	}
+	check(anytime, "2046-08-16", "")
+	check(regular, "2026-12-18", "查询资券")
 }
 
 // Continue the already bound TEST history with a real receiver, the portal
