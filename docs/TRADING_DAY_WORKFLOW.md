@@ -99,7 +99,7 @@ PYTHONPATH=src:sdk/python python3 -m relay.jobs.performance_plan \
 
 ## 净值原子发布
 
-**[线上固定 CLI `7c997f7`](RUNTIME_PROCESSES.md#12月17日成本与净值同事务发布)** 的常规 `relayctl performance-rebuild -persist` 使用每户每日一个可重复读事务。先计算成本、不写行，再计算净值；只有成本为 `calculated/estimated` 且净值为 `provisional/finalized` 时才在同一事务内发布成本、净值和同日对账。阻断不留新增成本，任何一项写入失败整体回滚。仅在提交成功后返回持久化回执。
+**[线上固定 CLI `b4a0965`](RUNTIME_PROCESSES.md#12月20日历史净值保护发布)** 沿用[12 月 17 日原子发布](RUNTIME_PROCESSES.md#12月17日成本与净值同事务发布)的常规 `relayctl performance-rebuild -persist`，每户每日使用一个可重复读事务。先计算成本、不写行，再计算净值；只有成本为 `calculated/estimated` 且净值为 `provisional/finalized` 时才在同一事务内发布成本、净值和同日对账。阻断不留新增成本，任何一项写入失败整体回滚。仅在提交成功后返回持久化回执。
 
 多日执行时遇到阻断或错误，停止该户后续日期，其他户独立处理。外部行情不是数据库快照的一部分。这不改变独立成本工具、分组发布或 HTTP 接口。旧版 `f0e4105` 的成本独立提交，核验旧任务不能套用新版本的回滚保证。
 
@@ -110,14 +110,14 @@ PYTHONPATH=src:sdk/python python3 -m relay.jobs.performance_plan \
 
 ### 历史版本只读对照
 
-**候选 CLI 的跨日保护，未替换线上固定版。** 常规 `-persist` 在同一事务快照中先检查同户后续成本或净值。已有后续日期时，拒绝插入原本没有净值的中间日期，或单独修改该日公式、状态、开闭盘经济资产、外部流量、结算调整、日损益、收益基数、日收益率和累计净值。即使成本相同或没有持仓行也检查。失败回滚该日成本、净值及对账，不返回已发布回执；同内容重用和只变来源仍须通过原有成本、版本和审核保护。
+**跨日保护已上线。** 常规 `-persist` 在同一事务快照中先检查同户后续成本或净值。已有后续日期时，拒绝插入原本没有净值的中间日期，或单独修改该日公式、状态、开闭盘经济资产、外部流量、结算调整、日损益、收益基数、日收益率和累计净值。即使成本相同或没有持仓行也检查。失败回滚该日成本、净值及对账，不返回已发布回执；同内容重用和只变来源仍须通过原有成本、版本和审核保护。
 
 对照时 `later_days_require_nav_review` 和 `later_days_require_cost_review` 可同时出现。只看到账本快照中已有的后续记录，不解决跨进程并发写入；人工补算仍须与定时任务互斥，单独核准后续日期的处理范围。该保护不改变 HTTP、分组入口或专项恢复工具。
 
-本地工具，不要求替换 cron 固定的 CLI。在已核准的只读检查范围内使用：
+在已核准的只读检查范围内使用已核验路径及摘要的固定 CLI：
 
 ```bash
-go run ./cmd/relayctl performance-rebuild -config "$RELAY_CONFIG_PATH" \
+"$RELAYCTL_BIN" performance-rebuild -config "$RELAY_CONFIG_PATH" \
   -accounts "$ACCOUNT_ID" -date-from "$START_DAY" -date-to "$END_DAY" \
   -preview-chain -compare-current
 ```
