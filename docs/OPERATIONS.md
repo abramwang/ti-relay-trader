@@ -572,7 +572,7 @@ PYTHONPATH=src python3 scripts/test-job-alert-webhook.py
 
 `GET /v1/jobs/runs?trade_date=YYYYMMDD&job_name=pre_open_init,post_close_settlement,performance_daily` 返回指定交易日任务记录。`GET /v1/reconciliations/review-report?trade_date=YYYYMMDD` 聚合任务报告和对账差异，按账户输出日初/日终资产、持仓、订单、成交、未终态订单、开放差异、快照是否落盘及阻断原因。`/jobs` 的交易日选择器、账户复核表和“导出 JSON”使用同一只读接口。
 
-待部署：复核接口在每个 `open/close` 下增加 `count_sources`，逐项说明 `positions_count/orders_count/fills_count/non_terminal_orders` 的来源。旧数值字段保留兼容，不能仅凭 0 判断空仓或当日无交易。落盘结果且该项有效为 `snapshot`；缺结算行时有明确标记的当前持仓为 `ledger_pages_complete`、委托成交为 `sample`，都不是收盘证明。未采集、读取失败或旧报告来源不明为 `unavailable`，任务页显示 `--`。来源标签不改变复核状态，也不代替交易基线。
+12月20日上线：复核接口在每个 `open/close` 下增加 `count_sources`，逐项说明 `positions_count/orders_count/fills_count/non_terminal_orders` 的来源。旧数值字段保留兼容，不能仅凭 0 判断空仓或当日无交易。落盘结果且该项有效为 `snapshot`；缺结算行时有明确标记的当前持仓为 `ledger_pages_complete`、委托成交为 `sample`，都不是收盘证明。未采集、读取失败或旧报告来源不明为 `unavailable`，任务页显示 `--`。来源标签不改变复核状态，也不代替交易基线。
 
 仅保存快照（含 `broker_close`）时不显示未统计的交易数；采集任务另外列示委托和成交样本、费用完整条数/总条数。任一户缺范围或有效数量，不将其他户小计当全体结果。
 
