@@ -32,7 +32,7 @@ from relay.jobs.common import (  # noqa: E402
     summarize_snapshot,
 )
 from relay_sdk import RelayClient, RelayError  # noqa: E402
-from relay_sdk.models import OrderFeeRecord, PositionPage  # noqa: E402
+from relay_sdk.models import Asset, FillPage, OrderFeeRecord, OrderPage, PositionPage  # noqa: E402
 
 
 class FakeReceipt:
@@ -176,6 +176,8 @@ class FakeClient:
                 account_id=account_id,
                 net_asset=0.0,
                 cash_available=0.0,
+                cash_total=0.0,
+                reverse_repo_receivable=0.0,
                 market_value=0.0,
                 updated_at=self.asset_updated_at.get(account_id, self.default_asset_updated_at),
             )
@@ -212,18 +214,23 @@ class FakeClient:
             "positions": rows, "count": len(rows), "query": {"account_id": account_id, "limit": page_size},
         }})
 
-    def list_orders(self, *, account_id: str, limit: int, trade_date: str | None = None, history: bool | None = None):
-        if account_id in self.empty_accounts:
-            return []
-        return [
-            SimpleNamespace(account_id=account_id, gateway_order_id="gw-working", is_terminal=False),
-            SimpleNamespace(account_id=account_id, gateway_order_id="gw-filled", is_terminal=True),
+    def list_orders_page(self, **query):
+        scope = dict(account_id=query["account_id"], trade_date=query["trade_date"])
+        rows = [] if query["account_id"] in self.empty_accounts else [
+            dict(scope, gateway_order_id="gw-working", is_terminal=False),
+            dict(scope, gateway_order_id="gw-filled", is_terminal=True),
         ]
+        return OrderPage.from_envelope({"request_id": "orders-1", "data": {
+            "query": query, "count": len(rows), "orders": rows,
+        }})
 
-    def list_fills(self, *, account_id: str, limit: int, trade_date: str | None = None, history: bool | None = None):
-        if account_id in self.empty_accounts:
-            return []
-        return [SimpleNamespace(account_id=account_id, fill_id="fill-1")]
+    def list_fills_page(self, **query):
+        rows = [] if query["account_id"] in self.empty_accounts else [
+            dict(account_id=query["account_id"], trade_date=query["trade_date"], fill_id="fill-1")
+        ]
+        return FillPage.from_envelope({"request_id": "fills-1", "data": {
+            "query": query, "count": len(rows), "fills": rows,
+        }})
 
     def iter_order_fee_pages(self, account_id: str, *, page_size: int, trade_date: str):
         items = [] if account_id in self.empty_accounts else [OrderFeeRecord.from_dict({
@@ -256,6 +263,8 @@ class FakeClient:
 
     def preview_cost_ledger(self, *, account_id: str, trade_date: str):
         return {
+            "summary": dict(open_quantity=0, buy_quantity=0, sell_quantity=0, close_quantity=0,
+                            t0_buy_quantity=0, t0_redemption_quantity=0),
             "account_id": account_id,
             "trade_date": trade_date,
             "status": self.cost_status.get(account_id, "calculated"),
@@ -265,6 +274,12 @@ class FakeClient:
 
     def preview_economic_nav(self, *, account_id: str, trade_date: str):
         return {
+            "nav": dict(account_id=account_id, trade_date=trade_date, open_economic_nav=0, close_economic_nav=0),
+            "cash_flows": dict(external_flow_count=0, settlement_count=0, income_expense_count=0,
+                               internal_flow_count=0, external_net_flow=0, settlement_adjustment=0,
+                               income_expense=0, internal_transfer=0),
+            "reverse_repo": dict(orders=0, receivable=0),
+            "etf_settlement": dict(receipt_count=0),
             "account_id": account_id,
             "trade_date": trade_date,
             "status": self.nav_status.get(account_id, "provisional"),
@@ -749,7 +764,7 @@ class TradingDayJobTest(unittest.TestCase):
         self.assertEqual(blocked["publication_summary"]["not_started"], 3)
         self.assertEqual({row["write_status"] for row in blocked["performance_publications"]}, {"not_started"})
 
-    def test_daily_performance_marks_empty_clean_start_not_applicable(self) -> None:
+    def empty_performance_client(self):
         client = FakeClient()
         client.accounts = [SimpleNamespace(account_id="acct-empty", enabled=True)]
         client.empty_accounts.add("acct-empty")
@@ -758,6 +773,67 @@ class TradingDayJobTest(unittest.TestCase):
             "empty_clean_start_continuation",
             "missing_positive_economic_nav",
         ]
+        return client
+
+    def test_daily_performance_does_not_assume_missing_evidence_is_zero(self):
+        for field, value in (
+            ("summary", {}), ("summary", {"open_quantity": False}), ("summary", {"t0_buy_quantity": 1}),
+            ("cash_flows", None), ("cash_flows", {"internal_flow_count": "0"}),
+            ("cash_flows", {"external_flow_count": 2}), ("reverse_repo", {"orders": 1}),
+            ("etf_settlement", {"receipt_count": 1}), ("nav", {"open_economic_nav": 100}),
+            ("nav", {"account_id": "other"}), ("nav", {"trade_date": "20200101"}),
+            ("asset", "wrong"), ("asset", "missing"), ("asset", "error"), ("fees", "unknown"),
+            ("orders", "cursor"), ("fills", "wrong_day"), ("orders", "missing"),
+            ("fills", "mismatch"), ("positions", "timeout"),
+        ):
+            with self.subTest(field=field, value=value):
+                client = self.empty_performance_client()
+                args = dict(account_id="acct-empty", trade_date="20260615")
+                if field == "asset":
+                    if value == "error":
+                        client.asset_errors.add("acct-empty")
+                    else:
+                        raw = vars(client.get_asset("acct-empty")).copy()
+                        if value == "wrong":
+                            raw["account_id"] = "wrong"
+                        else:
+                            del raw["cash_total"]
+                        client.get_asset = Mock(return_value=Asset.from_dict(raw))
+                elif field == "fees":
+                    client.performance_flags["acct-empty"].append("net_performance_fee_incomplete")
+                elif field == "positions":
+                    client.iter_position_pages = Mock(side_effect=TimeoutError("timeout"))
+                elif field in ("orders", "fills"):
+                    def malformed(**query):
+                        data = {"query": query, field: [], "count": 0}
+                        if value == "wrong_day":
+                            query["trade_date"] = "20200101"
+                        elif value == "missing":
+                            del data[field]
+                        elif value == "cursor":
+                            data["next_cursor"] = "1"
+                        else:
+                            data["count"] = 1
+                        model = OrderPage if field == "orders" else FillPage
+                        return model.from_envelope({"data": data, "request_id": "bad"})
+                    setattr(client, f"list_{field}_page", malformed)
+                else:
+                    method = "preview_cost_ledger" if field == "summary" else "preview_economic_nav"
+                    raw = getattr(client, method)(**args)
+                    if value:
+                        raw[field].update(value)
+                    else:
+                        raw[field] = value
+                    setattr(client, method, Mock(return_value=raw))
+                report = run_daily_performance(JobOptions(job_name="performance_daily"),
+                                               client=client, trading_day=trading_day())
+                self.assertEqual(report["performance_blocked_accounts"], ["acct-empty"])
+                self.assertEqual(report["performance_not_applicable_accounts"], [])
+                self.assertEqual(report["accounts"][0]["performance"]["reason"], "empty_account_unproven")
+                self.assertEqual(client.refresh_calls, [])
+
+    def test_daily_performance_marks_empty_clean_start_not_applicable(self) -> None:
+        client = self.empty_performance_client()
 
         report = run_daily_performance(
             JobOptions(job_name="performance_daily"),

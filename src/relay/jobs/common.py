@@ -413,15 +413,6 @@ def run_daily_performance(options: JobOptions, *, client: Any | None = None, tra
             }
             for flag in flags
         )
-        not_applicable = performance_account_not_applicable(
-            account_report=account_report,
-            cost=cost,
-            nav=nav,
-            errors=errors,
-            cost_status=cost_status,
-            nav_status=nav_status,
-            flags=flags,
-        )
         for name, item, value, allowed in (
             ("cost", cost, cost_status, ("calculated", "estimated", "blocked")),
             ("NAV", nav, nav_status, ("provisional", "finalized", "blocked")),
@@ -429,11 +420,19 @@ def run_daily_performance(options: JobOptions, *, client: Any | None = None, tra
             if (not isinstance(item, Mapping) or item.get("account_id") != account_id
                     or not same_day(item.get("trade_date"), target_trade_date) or value not in allowed):
                 errors.append(f"{name} preview unavailable or mismatched")
-        if not_applicable and not errors:
+        empty_candidate = (
+            not errors and cost_status != "blocked" and nav_status == "blocked"
+            and "empty_clean_start_continuation" in flags and "missing_positive_economic_nav" in flags
+        )
+        reason = ""
+        if empty_candidate and not fee_incomplete and empty_account_proven(account_report, cost, nav, target_trade_date):
             status = "not_applicable"
+            reason = "empty_account_without_performance_baseline"
             not_applicable_accounts.append(account_id)
         elif errors or cost_status == "blocked" or nav_status == "blocked":
             status = "blocked"
+            if empty_candidate:
+                reason = "empty_account_unproven"
             blocked_accounts.append(account_id)
         elif fee_incomplete:
             status = "attention"
@@ -459,7 +458,7 @@ def run_daily_performance(options: JobOptions, *, client: Any | None = None, tra
             "fee_complete": not fee_incomplete if not errors else None,
             "quality_flags": flags,
             "errors": errors,
-            "reason": "empty_account_without_performance_baseline" if status == "not_applicable" else "",
+            "reason": reason,
             "preview_formula_version": formula_version,
             "cost_ledger": performance_calculation_summary(cost, include_positions=True),
             "economic_nav": performance_calculation_summary(nav),
@@ -491,55 +490,40 @@ def run_daily_performance(options: JobOptions, *, client: Any | None = None, tra
     return finish_report(report)
 
 
-def performance_account_not_applicable(
-    *,
+def empty_account_proven(
     account_report: Mapping[str, Any],
-    cost: Any,
-    nav: Any,
-    errors: list[str],
-    cost_status: str,
-    nav_status: str,
-    flags: list[str],
+    cost: Mapping[str, Any],
+    nav: Mapping[str, Any],
+    trade_date: str,
 ) -> bool:
-    """Identify a clean-start account with no capital or trading activity."""
-    if account_report.get("errors") or errors or cost_status == "blocked" or nav_status != "blocked":
+    """A missing NAV is exempt only with positive evidence of zero activity."""
+    snapshot = account_report["snapshot"]
+    if (account_report.get("errors") or snapshot.get("positions_scope") != "ledger_pages_complete"
+            or snapshot.get("orders_scope") != "sample" or snapshot.get("fills_scope") != "sample"):
         return False
-    if "empty_clean_start_continuation" not in flags or "missing_positive_economic_nav" not in flags:
+    account = account_report["account_id"]
+    amounts = nav.get("nav")
+    if (snapshot["asset"].get("account_id") != account or not isinstance(amounts, Mapping)
+            or amounts.get("account_id") != account or not same_day(amounts.get("trade_date"), trade_date)):
         return False
-
-    snapshot = account_report.get("snapshot")
-    snapshot = snapshot if isinstance(snapshot, Mapping) else {}
-    asset = snapshot.get("asset")
-    asset = asset if isinstance(asset, Mapping) else {}
-    cost_summary = cost.get("summary") if isinstance(cost, Mapping) else {}
-    cost_summary = cost_summary if isinstance(cost_summary, Mapping) else {}
-    cash_flows = nav.get("cash_flows") if isinstance(nav, Mapping) else {}
-    cash_flows = cash_flows if isinstance(cash_flows, Mapping) else {}
-
-    activity_values = (
-        snapshot.get("orders_count"),
-        snapshot.get("fills_count"),
-        snapshot.get("positions_count"),
-        asset.get("net_asset"),
-        asset.get("cash_available"),
-        asset.get("market_value"),
-        cost_summary.get("open_quantity"),
-        cost_summary.get("buy_quantity"),
-        cost_summary.get("sell_quantity"),
-        cost_summary.get("close_quantity"),
-        cash_flows.get("external_flow_count"),
-        cash_flows.get("settlement_count"),
-        cash_flows.get("income_expense_count"),
-        cash_flows.get("internal_flow_count"),
-        cash_flows.get("external_net_flow"),
-        cash_flows.get("settlement_adjustment"),
-        cash_flows.get("income_expense"),
-        cash_flows.get("internal_transfer"),
+    groups = (
+        (snapshot, ("positions_count", "orders_count", "fills_count")),
+        (snapshot["asset"], ("net_asset", "cash_available", "cash_total", "market_value", "reverse_repo_receivable")),
+        (cost.get("summary"), ("open_quantity", "buy_quantity", "sell_quantity", "close_quantity",
+                               "t0_buy_quantity", "t0_redemption_quantity")),
+        (amounts, ("open_economic_nav", "close_economic_nav")),
+        (nav.get("cash_flows"), ("external_flow_count", "settlement_count", "income_expense_count",
+                                 "internal_flow_count", "external_net_flow", "settlement_adjustment",
+                                 "income_expense", "internal_transfer")),
+        (nav.get("reverse_repo"), ("orders", "receivable")),
+        (nav.get("etf_settlement"), ("receipt_count",)),
     )
-    try:
-        return all(abs(float(value or 0)) <= 0.000001 for value in activity_values)
-    except (TypeError, ValueError):
-        return False
+    for group, keys in groups:
+        if not isinstance(group, Mapping):
+            return False
+        if any(type(group.get(key)) not in (int, float) or group[key] != 0 for key in keys):
+            return False
+    return True
 
 
 def performance_calculation_summary(value: Any, *, include_positions: bool = False) -> dict[str, Any]:
@@ -867,6 +851,25 @@ def read_fee_totals(client: Any, account_id: str, trade_date: str) -> dict[str, 
     raise ValueError("fee pagination ended without a final page")
 
 
+def read_activity_sample(client: Any, kind: str, account_id: str, day: str, limit: int) -> list[Any]:
+    """Read one bounded page; an absent array must never look like a quiet day."""
+    read = client.list_orders_page if kind == "orders" else client.list_fills_page
+    page = read(account_id=account_id, trade_date=day, history=True, limit=limit)
+    data = page.raw["data"]
+    rows = data.get(kind)
+    query = page.query
+    if (set(query) != {"account_id", "trade_date", "history", "limit"} or query["history"] is not True
+            or query["account_id"] != account_id or not same_day(query["trade_date"], day)
+            or type(query["limit"]) is not int or not 0 < query["limit"] <= limit):
+        raise ValueError(f"unexpected {kind} sample scope")
+    if (not isinstance(rows, list) or type(data.get("count")) is not int
+            or len(rows) != data["count"] or len(rows) != len(page.items) or len(rows) > query["limit"]
+            or (not rows and data.get("next_cursor", "") != "")
+            or any(row.get("account_id") != account_id or not same_day(row.get("trade_date"), day) for row in rows)):
+        raise ValueError(f"invalid {kind} sample rows")
+    return list(page.items)
+
+
 def complete_account_flow(
     client: Any,
     account_report: dict[str, Any],
@@ -887,22 +890,10 @@ def complete_account_flow(
     if positions is not None:
         positions_report["pages"] = positions.pages
     orders_value, orders_report = capture_call(
-        "list_orders",
-        client.list_orders,
-        account_id=account_id,
-        trade_date=trade_date,
-        history=True,
-        limit=query_limit,
-        include_result=False,
+        "list_orders", read_activity_sample, client, "orders", account_id, trade_date, query_limit, include_result=False,
     )
     fills_value, fills_report = capture_call(
-        "list_fills",
-        client.list_fills,
-        account_id=account_id,
-        trade_date=trade_date,
-        history=True,
-        limit=query_limit,
-        include_result=False,
+        "list_fills", read_activity_sample, client, "fills", account_id, trade_date, query_limit, include_result=False,
     )
     snapshot_reports = {
         "asset": asset_report,
@@ -930,6 +921,10 @@ def complete_account_flow(
         sample_limit=query_limit,
         fees_scope="not_requested", fees_count=None, complete_fees_count=None,
     )
+    if not orders_report["ok"]:
+        summary.update(orders_count=None, non_terminal_orders=None, day_end_expired_orders=None)
+    if not fills_report["ok"]:
+        summary["fills_count"] = None
     if include_fees:
         totals, fees_report = capture_call(
             "iter_order_fee_pages", read_fee_totals, client, account_id, trade_date, include_result=False,
@@ -974,8 +969,17 @@ def summarize_snapshot(
         if not bool(getattr(order, "is_terminal", False))
         and str(getattr(order, "gateway_order_id", "")) not in day_end_expired_ids
     ]
+    # SDK models default absent amounts to zero. Preserve the distinction for the
+    # clean-start exemption without storing the complete broker response.
+    asset_summary = model_summary(asset, fields=("account_id", "net_asset", "cash_available",
+                                                "cash_total", "market_value", "reverse_repo_receivable"))
+    raw_asset = getattr(asset, "raw", None)
+    if isinstance(raw_asset, Mapping):
+        for key in asset_summary:
+            if key != "account_id" and type(raw_asset.get(key)) not in (int, float):
+                asset_summary[key] = None
     summary = {
-        "asset": model_summary(asset, fields=("account_id", "net_asset", "cash_available", "market_value")),
+        "asset": asset_summary,
         "orders_count": len(orders),
         "fills_count": len(fills),
         "non_terminal_orders": len(non_terminal_orders),
