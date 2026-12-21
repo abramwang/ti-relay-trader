@@ -179,6 +179,11 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
                              leaves_qty=100, status="working", gateway_status="working", is_terminal=False)
                         for key in ("A", "old", "unknown", "pending")
                     ]
+                    if policy.get("day_closed"):
+                        data["orders"][0].update(
+                            status="cancelled", is_terminal=True, leaves_qty=0, cancelled_qty=100,
+                            terminal_at="2026-12-18T15:00:00+08:00",
+                            day_end=dict(reason="day_end_expired", basis="simulation_day_rule", raw_status="working"))
                 if not paper and path.endswith("/orders"):
                     data["orders"] = [
                         dict(account_id=account, gateway_order_id=key, symbol="600000", exchange="SH",
@@ -336,6 +341,16 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             assert [a["action"] for a in actions] == ["limits", "submit", "pause", "cancel-all"]
             assert len({a["id"] for a in actions}) == 4
             page.keyboard.press("Escape")
+            if width == 1440 and not intranet:
+                policy.update(day_closed=True, targets=[])
+                row = page.locator('tr[data-order-id="A"]')
+                expect(row.locator(".status-badge")).to_have_text("已撤", timeout=9000)
+                expect(row.locator("[data-cancel-id]")).to_have_count(0)
+                expect(page.locator("#paperCancelAll")).to_be_disabled()
+                row.click()
+                expect(page.locator(".timeline-item").filter(has_text="仿真日单失效")).to_contain_text("撤余 100")
+                assert len(actions) == 4
+                policy.update(day_closed=False)
             policy.update(day="", problem="等待华鑫柜台登录交易日")
             policy["gateway"].update(heartbeat="stale", submit=False, cancel=False, broker=False)
             page.click("#trafficSettingsButton")

@@ -5074,7 +5074,7 @@ func (s *Server) buildAccountSettlementSnapshot(ctx context.Context, accountID s
 				if settlementDayOrderExpired(order, tradeDate, accountCapturedAt, snapshotType) {
 					item := reconciliationBreak(runID, accountID, "non_terminal_order", "info", "order", order.GatewayOrderID, dayEndExpiryPayload(order), nil, "queued A-share day order expired at trading-day close without a final broker callback")
 					item.Status = "resolved"
-					item.ResolvedAt = aShareTradingDayClose(tradeDate)
+					item.ResolvedAt = timeutil.AShareTradingDayClose(tradeDate)
 					out.breaks = append(out.breaks, item)
 					continue
 				}
@@ -5362,16 +5362,8 @@ func dayEndExpiryPayload(order trading.Order) map[string]any {
 }
 
 func settlementDayOrderExpired(order trading.Order, tradeDate string, observedAt time.Time, snapshotType string) bool {
-	closeAt := aShareTradingDayClose(tradeDate)
+	closeAt := timeutil.AShareTradingDayClose(tradeDate)
 	return snapshotType == "close" && !closeAt.IsZero() && !observedAt.Before(closeAt) && trading.IsQueuedDayOrderExpiryCandidate(order)
-}
-
-func aShareTradingDayClose(tradeDate string) time.Time {
-	parsed, err := time.ParseInLocation("2006-01-02", tradeDate, timeutil.Location())
-	if err != nil {
-		return time.Time{}
-	}
-	return time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 15, 0, 0, 0, timeutil.Location())
 }
 
 func openReconciliationBreakCount(items []ledger.ReconciliationBreak) int {

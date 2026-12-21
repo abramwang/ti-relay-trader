@@ -50,12 +50,30 @@ func dayOrderCandidate(o trading.Order) bool {
 }
 
 func (s *Service) dayOrderReader() dayOrderReader {
-	// The first release only consumes legacy production broker_close reports.
-	if s.cfg.Service.Environment != config.EnvironmentProduction || s.registeredProduction() {
+	prod := s.cfg.Service.Environment == config.EnvironmentProduction && !s.registeredProduction()
+	paper := s.cfg.Service.Environment == config.EnvironmentTest && s.cfg.Redis.Env == "test"
+	if !prod && !paper {
 		return nil
 	}
 	r, _ := s.ledger.(dayOrderReader)
 	return r
+}
+
+// The ordinary simulator uses S for both stock and secondary-market ETF
+// orders. Creation/redemption, repos and the independent 7x24 clock are not
+// covered by the exchange-day rule.
+func paperDaySecurity(o trading.Order) bool {
+	if o.Status != trading.OrderStatusWorking && o.Status != trading.OrderStatusPartiallyFilled {
+		return false
+	}
+	if ordinaryDayStock(o) {
+		return true
+	}
+	if !dayOrderCandidate(o) || len(o.Symbol) != 6 || strings.Trim(o.Symbol, "0123456789") != "" {
+		return false
+	}
+	return (o.Exchange == trading.ExchangeSZ && strings.HasPrefix(o.Symbol, "15")) ||
+		(o.Exchange == trading.ExchangeSH && strings.HasPrefix(o.Symbol, "5"))
 }
 
 func (s *Service) applyDayEnd(ctx context.Context, orders []trading.Order) error {
@@ -64,9 +82,14 @@ func (s *Service) applyDayEnd(ctx context.Context, orders []trading.Order) error
 		return nil
 	}
 	now := s.clock.Now()
+	paper := s.cfg.Service.Environment == config.EnvironmentTest
+	candidate := ordinaryDayStock
+	if paper {
+		candidate = paperDaySecurity
+	}
 	groups := make(map[closeKey][]int)
 	for i, o := range orders {
-		if !ordinaryDayStock(o) {
+		if !candidate(o) {
 			continue
 		}
 		key := closeKey{o.AccountID, o.TradeDate}
@@ -74,12 +97,18 @@ func (s *Service) applyDayEnd(ctx context.Context, orders []trading.Order) error
 	}
 	for k, indices := range groups {
 		a, ok := s.cfg.AccountRoute(k.account)
-		if !ok || a.BrokerID != "huaxin" || a.Simulated || a.StreamPrefix != "relay:prod:v1:huaxin:"+a.GatewayID {
+		if !ok || a.BrokerID != "huaxin" {
 			continue
 		}
-		midnight, err := time.ParseInLocation("2006-01-02", k.day, timeutil.Location())
-		closeAt := midnight.Add(15 * time.Hour)
-		if err != nil || now.Before(closeAt) {
+		if paper {
+			if a.CounterTradeDate || a.AccountID != a.GatewayID || a.StreamPrefix != "relay:test:v1:huaxin:"+a.AccountID {
+				continue
+			}
+		} else if a.Simulated || a.StreamPrefix != "relay:prod:v1:huaxin:"+a.GatewayID {
+			continue
+		}
+		closeAt := timeutil.AShareTradingDayClose(k.day)
+		if closeAt.IsZero() || now.Before(closeAt) {
 			continue
 		}
 		route := ledger.BrokerCloseRoute{AccountID: k.account, BrokerID: a.BrokerID, GatewayID: a.GatewayID, NativeAccountID: a.NativeAccountID, ReplyStream: a.StreamPrefix + ":reply"}
@@ -91,7 +120,11 @@ func (s *Service) applyDayEnd(ctx context.Context, orders []trading.Order) error
 		if err != nil {
 			return err
 		}
-		captured, ok := decodeDayCapture(c, route, k.day)
+		var captured capturedDay
+		var verified bool
+		if !paper {
+			captured, verified = decodeDayCapture(c, route, k.day)
+		}
 		for _, i := range indices {
 			o := &orders[i]
 			d := &trading.OrderDayEnd{
@@ -100,7 +133,15 @@ func (s *Service) applyDayEnd(ctx context.Context, orders []trading.Order) error
 				RawStatus: o.Status, RawLeavesQty: o.LeavesQty, RawCancelledQty: o.CancelledQty,
 			}
 			o.DayEnd = d
-			if !ok || !captured.matches(*o, c, closeAt) {
+			if paper {
+				event := c.PaperEvents[o.GatewayOrderID]
+				d.Basis, d.OrderEventID = "simulation_day_rule", event.ID
+				if event.ID == "" || o.OrderID <= 0 || o.OrderStreamID == "" || event.Order.Status != o.Status ||
+					o.OriginMessageID == "" || o.OriginMessageID != event.Order.OriginMessageID ||
+					!matchesDayOrder(*o, event.Order, c, closeAt) {
+					continue
+				}
+			} else if !verified || !captured.matches(*o, c, closeAt) {
 				continue
 			}
 			d.Reason = "day_end_expired"
@@ -250,7 +291,19 @@ func decodeDayCapture(c ledger.DayOrderCapture, r ledger.BrokerCloseRoute, day s
 func (d capturedDay) matches(o trading.Order, c ledger.DayOrderCapture, closeAt time.Time) bool {
 	id := o.GatewayOrderID
 	p, found := d.orders[id]
-	if !found || c.Blocked[id] || !dayOrderCandidate(p) || o.LastUpdatedAt.After(c.CapturedAt) ||
+	if !found || !matchesDayOrder(o, p, c, closeAt) {
+		return false
+	}
+	actual := map[string]ledger.DayOrderTrade{}
+	for _, f := range c.Trades[id] {
+		actual[f.ID] = f
+	}
+	return len(actual) == len(c.Trades[id]) && maps.Equal(actual, d.fills[id])
+}
+
+func matchesDayOrder(o, p trading.Order, c ledger.DayOrderCapture, closeAt time.Time) bool {
+	id := o.GatewayOrderID
+	if c.Blocked[id] || !dayOrderCandidate(p) || o.LastUpdatedAt.After(c.CapturedAt) ||
 		(o.Status == trading.OrderStatusPartiallyFilled && o.CumFilledQty == 0) ||
 		o.RejectCode != "" || p.RejectCode != "" || o.AdapterContext["relay_trade_date_normalized"] == true || p.AdapterContext["relay_trade_date_normalized"] == true ||
 		o.AccountID != p.AccountID || o.Symbol != p.Symbol || o.TradeSide != p.TradeSide || o.Exchange != p.Exchange || !o.Exchange.Valid() ||
@@ -272,16 +325,14 @@ func (d capturedDay) matches(o trading.Order, c ledger.DayOrderCapture, closeAt 
 			}
 		}
 	}
-	actual := map[string]ledger.DayOrderTrade{}
 	left := o.CumFilledQty
 	for _, f := range c.Trades[id] {
 		if f.Symbol != o.Symbol || f.Exchange != string(o.Exchange) || f.Side != string(o.TradeSide) || f.Qty <= 0 || f.Qty > left {
 			return false
 		}
-		actual[f.ID] = f
 		left -= f.Qty
 	}
-	return left == 0 && len(actual) == len(c.Trades[id]) && maps.Equal(actual, d.fills[id])
+	return left == 0
 }
 
 // A status filter is evaluated after projection. Its cursor counts the raw

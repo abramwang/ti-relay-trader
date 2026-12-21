@@ -19,6 +19,7 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
       case "other_session": return "其他会话";
       case "missing_session": return "会话未核实";
       case "cancel_pending": return "撤单待核对";
+      case "day_end_pending": return "盘后待核对";
     }
     if (order.counter_session_id && order.counter_session_id !== view.gateway.session) return "其他会话";
     if (!active() || busy || !view.gateway.cancel) return "不可撤";
@@ -137,9 +138,11 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
       if (data.account !== id || !data.limits) throw new Error("账户不匹配");
       const problemChanged = !!readError || view?.problem !== data.problem;
       const first = !view && (!dialog.open || editorRevision === null);
+      const closed = paper && data.day_closed && view?.day === data.day && !view?.day_closed;
       view = data;
       readError = "";
       render(edit || first, problemChanged);
+      if (closed) refresh().catch(err=>toast(err.message,"error"));
     } catch (err) {
       if (seq !== epoch) return;
       clearView(err.message);

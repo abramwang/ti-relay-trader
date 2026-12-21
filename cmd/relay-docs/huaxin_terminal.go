@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -19,7 +20,9 @@ import (
 
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/huaxin"
+	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/market"
+	"ti-relay-trader/internal/orderflow"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/timeutil"
 	"ti-relay-trader/internal/trading"
@@ -156,6 +159,12 @@ type hxTarget struct {
 	Qty      int64  `json:"qty"`
 }
 
+func (t *hxTerminal) dayClosed() bool {
+	a, ok := t.receiver.AccountRoute(t.account)
+	closeAt := timeutil.AShareTradingDayClose(t.day)
+	return ok && !a.CounterTradeDate && !closeAt.IsZero() && !time.Now().Before(closeAt)
+}
+
 // Classify the whole working set in one read, not just the displayed page.
 // Exclusions are diagnostic only and never enter the confirmed cancel set.
 // A query page can carry the reader's session rather than the order's.
@@ -211,7 +220,42 @@ func (t *hxTerminal) cancelScope(ctx context.Context, session, only, ownCancelKe
 		}
 		list = append(list, target)
 	}
-	return list, excluded, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if !t.dayClosed() || len(list)+len(excluded) == 0 {
+		return list, excluded, nil
+	}
+	// The SQL above sees raw broker state. Use the same effective-order
+	// projection as the terminal, including orders outside the visible page.
+	service, err := orderflow.New(orderflow.Options{Config: t.receiver, Ledger: ledger.NewRepository(t.db)})
+	if err != nil {
+		return nil, nil, err
+	}
+	q := trading.OrderQuery{AccountID: t.account, TradeDate: t.day, GatewayOrderID: only, ApplyDayEnd: true, Limit: 500}
+	closed := make(map[string]bool)
+	for {
+		page, err := service.ListOrders(ctx, q)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, o := range page.Orders {
+			if o.IsTerminal {
+				closed[o.GatewayOrderID] = true
+				delete(excluded, o.GatewayOrderID)
+			} else if o.DayEnd != nil && o.DayEnd.Reason == "pending_review" {
+				closed[o.GatewayOrderID] = true
+				if excluded[o.GatewayOrderID] == "" {
+					excluded[o.GatewayOrderID] = "day_end_pending"
+				}
+			}
+		}
+		q.Cursor = page.NextCursor
+		if q.Cursor == "" {
+			break
+		}
+	}
+	return slices.DeleteFunc(list, func(v hxTarget) bool { return closed[v.ID] }), excluded, nil
 }
 
 func (t *hxTerminal) targets(ctx context.Context, session, only, ownCancelKey string) ([]hxTarget, error) {

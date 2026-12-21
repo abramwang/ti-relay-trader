@@ -255,6 +255,8 @@ type Order struct {
 // OrderDayEnd is a read-side decision, never an OC event or a cancel attempt.
 type OrderDayEnd struct {
 	Reason          string      `json:"reason"`
+	Basis           string      `json:"basis,omitempty"`
+	OrderEventID    string      `json:"order_event_id,omitempty"`
 	CaptureRunID    string      `json:"capture_run_id,omitempty"`
 	OrderQueryID    string      `json:"order_query_message_id,omitempty"`
 	FillQueryID     string      `json:"fill_query_message_id,omitempty"`

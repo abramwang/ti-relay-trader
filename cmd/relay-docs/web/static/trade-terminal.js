@@ -4212,7 +4212,8 @@
       ["状态刷新 " + statusText(order.day_end?.raw_status || order.status) + orderClockLabel, order.last_updated_at],
       debugText ? ["柜台/前置信息：" + debugText, order.last_updated_at || order.terminal_at] : null,
       order.day_end?.reason === "day_end_expired"
-        ? ["当日失效 · " + orderStatusText(order) + " · 撤余 " + formatInt(order.cancelled_qty), order.terminal_at]
+        ? [(order.day_end.basis === "simulation_day_rule" ? "仿真日单失效（非柜台撤单）" : "当日失效") +
+            " · " + orderStatusText(order) + " · 撤余 " + formatInt(order.cancelled_qty), order.terminal_at]
         : order.terminal_at ? ["终态确认" + orderClockLabel, order.terminal_at] : null
     ].filter(Boolean);
     els.timeline.innerHTML = events.map((item) => `

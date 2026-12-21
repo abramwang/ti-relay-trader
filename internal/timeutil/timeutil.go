@@ -22,6 +22,16 @@ func Now() time.Time {
 	return time.Now().In(businessLocation)
 }
 
+// AShareTradingDayClose takes a confirmed trading day, not a wall-clock date
+// inferred for a continuously available simulation counter.
+func AShareTradingDayClose(day string) time.Time {
+	midnight, err := time.ParseInLocation(time.DateOnly, day, businessLocation)
+	if err != nil {
+		return time.Time{}
+	}
+	return midnight.Add(15 * time.Hour)
+}
+
 func InBusinessLocation(t time.Time) time.Time {
 	if t.IsZero() {
 		return t

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"ti-relay-trader/internal/timeutil"
+	"ti-relay-trader/internal/trading"
 )
 
 // DayOrderCapture is read-only evidence, not a new order event. Read the
@@ -20,6 +21,12 @@ type DayOrderCapture struct {
 	Orders, Fills         DayOrderPages
 	Trades                map[string][]DayOrderTrade
 	Blocked               map[string]bool
+	PaperEvents           map[string]PaperWorkingEvent
+}
+
+type PaperWorkingEvent struct {
+	ID    string
+	Order trading.Order
 }
 
 type DayOrderTrade struct {
@@ -188,17 +195,79 @@ func (repo *Repository) publishedDayCapture(ctx context.Context, tx *sql.Tx, rou
 	return c, nil
 }
 
-func (repo *Repository) DayOrderEvidence(ctx context.Context, route BrokerCloseRoute, day string, ids []string) (DayOrderCapture, error) {
-	var empty DayOrderCapture
-	db, ok := repo.exec.(*sql.DB)
-	if !ok || !route.valid() || route.BrokerID != "huaxin" || len(ids) == 0 {
-		return empty, ErrInvalidLedgerInput
-	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+// There is no production close job on the exchange-hours simulator. Bind
+// the last actual order event to its raw archive before inferring expiry.
+// Never fall back to an older working event when the latest update conflicts.
+func paperWorkingEvents(ctx context.Context, tx *sql.Tx, route BrokerCloseRoute, day string, ids []string) (map[string]PaperWorkingEvent, error) {
+	rows, err := tx.QueryContext(ctx, `WITH latest AS (
+		SELECT DISTINCT ON (gateway_order_id) *
+		FROM order_events WHERE account_id=$1 AND trade_date=$2::date
+		AND gateway_order_id=ANY($3::text[]) AND event_type='order.event'
+		ORDER BY gateway_order_id,received_at DESC,order_event_pk DESC
+	)
+	SELECT e.gateway_order_id,COALESCE(e.event_id,''),e.payload->'order'
+	FROM latest e JOIN raw_stream_messages m USING (stream_key,stream_id)
+	WHERE e.stream_key=$4 AND e.gateway_status='working' AND NOT e.is_terminal
+	AND m.direction='out' AND m.stream_role='event' AND m.event_type='order.event'
+	AND m.parse_error IS NULL AND m.account_id=$1 AND m.origin_message_id=e.origin_message_id
+	AND e.origin_message_id=e.payload#>>'{order,origin_message_id}'
+	AND m.body#>>'{routing,env}'='test' AND m.body#>>'{routing,broker_id}'='huaxin'
+	AND m.body#>>'{routing,account_id}'=$1 AND m.body#>>'{routing,gateway_id}'=$1
+	AND m.body#>>'{payload,gateway_order_id}'=e.gateway_order_id
+	AND m.body#>>'{payload,order_id}'=e.payload#>>'{order,order_id}'
+	AND m.body#>>'{payload,order_stream_id}'=e.payload#>>'{order,order_stream_id}'
+	AND m.body#>>'{payload,symbol}'=e.payload#>>'{order,symbol}'
+	AND m.body#>>'{payload,exchange}'=e.payload#>>'{order,exchange}'
+	AND m.body#>>'{payload,trade_side}'=e.payload#>>'{order,trade_side}'
+	AND m.body#>>'{payload,business_type}'='S'
+	AND m.body#>>'{payload,order_qty}'=e.payload#>>'{order,order_qty}'
+	AND m.body#>>'{payload,cum_filled_qty}'=e.payload#>>'{order,cum_filled_qty}'
+	AND m.body#>>'{payload,leaves_qty}'=e.payload#>>'{order,leaves_qty}'
+	AND m.body#>>'{payload,trade_date}' IN (to_char(e.trade_date,'YYYYMMDD'),to_char(e.trade_date,'YYYY-MM-DD'))
+	AND m.body#>'{payload,is_terminal}'='false'::jsonb
+	AND m.body#>>'{payload,gateway_status}' IN ('working','partially_filled')
+	AND (NOT (m.body->'payload' ? 'time_in_force') OR lower(m.body#>>'{payload,time_in_force}')='day')
+	AND NOT EXISTS (SELECT 1 FROM securities_command_intents i
+		WHERE i.environment='test' AND i.account_id=e.account_id AND i.action='order.cancel'
+		AND i.body_text::jsonb#>>'{payload,gateway_order_id}'=e.gateway_order_id
+		AND (i.registered_at AT TIME ZONE 'Asia/Shanghai')::date=e.trade_date
+		AND NOT EXISTS (SELECT 1 FROM order_cancel_attempts a WHERE a.account_id=e.account_id
+			AND a.trade_date=e.trade_date AND a.gateway_order_id=e.gateway_order_id
+			AND a.origin_message_id=i.message_id AND a.status='rejected' AND NOT a.reconciliation_required))`,
+		route.AccountID, day, ids, strings.TrimSuffix(route.ReplyStream, ":reply")+":event")
 	if err != nil {
-		return empty, err
+		return nil, err
 	}
-	defer tx.Rollback()
+	defer rows.Close()
+	events := make(map[string]PaperWorkingEvent)
+	for rows.Next() {
+		var id string
+		var raw []byte
+		var event PaperWorkingEvent
+		if err := rows.Scan(&id, &event.ID, &raw); err != nil {
+			return nil, err
+		}
+		if json.Unmarshal(raw, &event.Order) == nil && event.ID != "" && event.Order.GatewayOrderID == id && event.Order.TradeDate == day {
+			events[id] = event
+		}
+	}
+	return events, rows.Err()
+}
+
+func (repo *Repository) dayOrderSource(ctx context.Context, tx *sql.Tx, route BrokerCloseRoute, day string, ids []string) (DayOrderCapture, error) {
+	var empty DayOrderCapture
+	if !route.valid() {
+		if route.AccountID == "" || route.GatewayID != route.AccountID || route.ReplyStream != "relay:test:v1:huaxin:"+route.AccountID+":reply" {
+			return empty, ErrInvalidLedgerInput
+		}
+		c := DayOrderCapture{StartedAt: timeutil.AShareTradingDayClose(day), CapturedAt: repo.now()}
+		if c.StartedAt.IsZero() || c.CapturedAt.Before(c.StartedAt) {
+			return empty, nil
+		}
+		events, err := paperWorkingEvents(ctx, tx, route, day, ids)
+		c.PaperEvents = events
+		return c, err
+	}
 	src, err := repo.publishedDayCapture(ctx, tx, route, day)
 	if err != nil || src.RunID == "" {
 		return empty, err
@@ -214,6 +283,24 @@ func (repo *Repository) DayOrderEvidence(ctx context.Context, route BrokerCloseR
 	}
 	if c.Orders.MessageID == "" || c.Fills.MessageID == "" || c.Orders.MessageID == c.Fills.MessageID {
 		return empty, nil
+	}
+	return c, nil
+}
+
+func (repo *Repository) DayOrderEvidence(ctx context.Context, route BrokerCloseRoute, day string, ids []string) (DayOrderCapture, error) {
+	var empty DayOrderCapture
+	db, ok := repo.exec.(*sql.DB)
+	if !ok || route.BrokerID != "huaxin" || len(ids) == 0 {
+		return empty, ErrInvalidLedgerInput
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return empty, err
+	}
+	defer tx.Rollback()
+	c, err := repo.dayOrderSource(ctx, tx, route, day, ids)
+	if err != nil || (c.RunID == "" && len(c.PaperEvents) == 0) {
+		return empty, err
 	}
 	c.Blocked = map[string]bool{}
 	year, month, date := c.StartedAt.In(timeutil.Location()).Date()
