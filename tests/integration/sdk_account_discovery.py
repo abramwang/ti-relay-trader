@@ -70,10 +70,52 @@ def check(version, bodies):
 
     transport.bodies = bodies
     assert client.list_accounts(environment="production") == [live]
-    paper, = client.list_accounts(environment="test", asset_class="securities")
+    paper, = client.list_accounts(environment="test", asset_class="securities", require_profiled=True)
     assert (paper.account_id, paper.environment, paper.asset_class) == ("paper-001", "test", "securities")
     assert client.list_accounts(environment="all") == [live, paper]
 
+    path = "/v1/accounts/paper-001/status"
+    client.account_id = paper.account_id
+    status = client.get_account_status(expected_environment="test", required_capabilities=["ledger.cursor_pagination.v1"])
+    assert status.status == "ok" and status.account.account_id == paper.account_id
+    assert status.account.environment == "test" and status.schema.supports("ledger.cursor_pagination.v1")
+    readiness = client.get_account_readiness(force=True, expected_account=status.account)
+    assert readiness.trade_date == "2026-12-21" and readiness.accepting_cancel_commands is True
+    assert not readiness.order_entry_ready
+    original = bodies[path]["data"]
+    degraded = {**original, "status": "degraded", "dependencies": {
+        **original["dependencies"], "worker": {"configured": True, "status": "error"},
+    }}
+    transport.bodies = {path: {"ok": True, "data": degraded}}
+    assert client.get_account_status(expected_environment="test").status == "degraded"
+    for change, code in (
+        ({"account": live.raw}, "ACCOUNT_SCOPE_MISMATCH"),
+        ({"account": {**paper.raw, "environment": "production"}}, "ACCOUNT_SCOPE_MISMATCH"),
+        ({"account": {**paper.raw, "trading_enabled": "false"}}, "ACCOUNT_SCOPE_MISMATCH"),
+        ({"capabilities": []}, "CAPABILITY_MISSING"),
+        ({"version": "unknown"}, "SCHEMA_VERSION_MISMATCH"),
+        ({"dependencies": {}}, "INVALID_ACCOUNT_STATUS"),
+        ({"dependencies": degraded["dependencies"]}, "INVALID_ACCOUNT_STATUS"),
+    ):
+        transport.bodies = {path: {"ok": True, "data": {**original, **change}}}
+        transport.requests.clear()
+        try:
+            client.get_account_status(expected_environment="test", required_capabilities=["ledger.cursor_pagination.v1"])
+        except RelayError as error:
+            assert error.code == code
+        else:
+            raise AssertionError("unverified account status accepted")
+        assert transport.requests == [path]
+    ready = "/v1/accounts/paper-001/readiness?force=true"
+    row = bodies[ready]["data"]["readiness"]
+    transport.bodies = {ready: {"ok": True, "data": {"readiness": {**row, "gateway_id": "other"}}}}
+    try:
+        client.get_account_readiness(force=True, expected_account=status.account)
+    except RelayError as error:
+        assert error.code == "ACCOUNT_SCOPE_MISMATCH"
+    else:
+        raise AssertionError("gateway drift accepted")
+    transport.bodies = bodies
     client.account_id = live.account_id
     pending = client.get_command_status("waiting")
     assert pending.state == "pending" and not pending.terminal and not pending.account_id
@@ -82,11 +124,12 @@ def check(version, bodies):
     assert observed.replies[0].account_id == paper.account_id
 
     key = directory + "?asset_class=securities&environment=test"
-    for wrong in (legacy, bodies[directory], bodies[directory + "?environment=all"]):
+    unprofiled = {"ok": True, "data": {**bodies[key]["data"], "scope": {**bodies[key]["data"]["scope"], "profiled": False}}}
+    for wrong in (legacy, unprofiled, bodies[directory], bodies[directory + "?environment=all"]):
         transport.requests.clear()
         transport.bodies = {key: wrong, directory: bodies[directory]}
         try:
-            client.list_accounts(environment="test", asset_class="securities")
+            client.list_accounts(environment="test", asset_class="securities", require_profiled=True)
         except RelayError as error:
             assert error.code == "ACCOUNT_SCOPE_MISMATCH"
         else:

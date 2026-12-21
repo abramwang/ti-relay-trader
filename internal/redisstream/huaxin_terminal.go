@@ -57,38 +57,75 @@ func huaxinCounterDate(body string) string {
 	return d.Format(time.DateOnly)
 }
 
-func InspectHuaxinTerminal(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (HuaxinTerminalState, error) {
-	var state HuaxinTerminalState
+// CheckHuaxinReceiver proves the receiver is attached to this source even
+// when the broker is scheduled offline. It does not require a live heartbeat.
+func CheckHuaxinReceiver(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) error {
+	_, err := checkHuaxinSource(ctx, conn, cfg, account, verify)
+	return err
+}
+
+func checkHuaxinSource(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (int, error) {
 	a, ok := testReceiptAccount(cfg, account)
 	opts, err := redis.ParseURL(cfg.Redis.URL)
 	if !ok || a.GatewayID != account || conn == nil || verify == nil || err != nil {
-		return state, ledger.ErrLedgerCaptureBinding
+		return 0, ledger.ErrLedgerCaptureBinding
 	}
 	proof, err := readProfileProof(ctx, conn, cfg, profileBinding(cfg, opts.DB, ""))
 	if err != nil || verify(ctx, proof) != nil {
-		return state, errors.New("仿真收件器与 Redis 来源未核实")
+		return 0, errors.New("仿真收件器与 Redis 来源未核实")
 	}
+	return opts.DB, nil
+}
+
+func InspectHuaxinTerminal(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (HuaxinTerminalState, error) {
+	state, _, err := inspectHuaxinHeartbeat(ctx, conn, cfg, account, verify)
+	return state, err
+}
+
+// InspectHuaxinGateway exposes the OC facts, not the operator's effective
+// submit/cancel permissions. Use the same heartbeat and identity checks as
+// the terminal and the same readiness evaluation as other securities profiles.
+func InspectHuaxinGateway(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (GatewayRuntimeStatus, error) {
+	state, hb, err := inspectHuaxinHeartbeat(ctx, conn, cfg, account, verify)
+	if err != nil && state.Heartbeat != "stale" {
+		return GatewayRuntimeStatus{}, err
+	}
+	service := RuntimeObservability{cfg: cfg}
+	g := service.evaluateGateway(time.Now(), true, heartbeatProbeCommand{account: cfg.Accounts[0]}, ledger.GatewayIssue{}, hb, state.At)
+	if state.Heartbeat == "stale" {
+		g.Status, g.BrokerSessionState, g.OrderEntryBlockReason = "stale", "disconnected", "HEARTBEAT_STALE"
+	}
+	return g, nil
+}
+
+func inspectHuaxinHeartbeat(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (HuaxinTerminalState, heartbeatPayload, error) {
+	var state HuaxinTerminalState
+	db, err := checkHuaxinSource(ctx, conn, cfg, account, verify)
+	if err != nil {
+		return state, heartbeatPayload{}, err
+	}
+	a := cfg.Accounts[0]
 	s := NewStreams(a.StreamPrefix)
 	rows, err := conn.XRevRangeN(ctx, s.HB, "+", "-", 1).Result()
 	if err != nil || len(rows) != 1 {
-		return state, errors.New("未收到华鑫仿真心跳")
+		return state, heartbeatPayload{}, errors.New("未收到华鑫仿真心跳")
 	}
 	now := time.Now()
 	hb, at, err := profileHeartbeat(cfg, a, rows, now)
 	if err != nil || at.IsZero() || hb.ManagedAccountID != account {
-		return state, errors.New("华鑫仿真心跳格式或账户不匹配")
+		return state, heartbeatPayload{}, errors.New("华鑫仿真心跳格式或账户不匹配")
 	}
 	body, _ := bodyString(rows[0].Values["body"])
 	state = HuaxinTerminalState{
 		At: at, Heartbeat: "fresh", hbKey: s.HB, hbID: rows[0].ID,
-		hbDigest: profileDigest(body), binding: profileBinding(cfg, opts.DB, a.StreamPrefix),
+		hbDigest: profileDigest(body), binding: profileBinding(cfg, db, a.StreamPrefix),
 	}
 	if now.Sub(at) > time.Duration(cfg.Operations.HeartbeatStaleSeconds)*time.Second {
 		state.Heartbeat = "stale"
-		return state, errors.New("华鑫仿真心跳已过期，最后时间 " + timeutil.InBusinessLocation(at).Format("01-02 15:04:05"))
+		return state, heartbeatPayload{}, errors.New("华鑫仿真心跳已过期，最后时间 " + timeutil.InBusinessLocation(at).Format("01-02 15:04:05"))
 	}
 	if strings.TrimSpace(hb.CounterSessionID) == "" {
-		return state, errors.New("等待柜台登录会话")
+		return state, heartbeatPayload{}, errors.New("等待柜台登录会话")
 	}
 	state.Session = hb.CounterSessionID
 	state.OrderSnapshotReady = hb.OrderSnapshotReady
@@ -98,14 +135,14 @@ func InspectHuaxinTerminal(ctx context.Context, conn *redis.Conn, cfg config.Con
 		state.CredentialVersion = hb.CredentialVersion
 	}
 	if state.Broker {
-		state.TradeDate = huaxinCounterDate(body)
+		state.TradeDate = hb.tradeDate
 	}
 	ready = ready && state.TradeDate != ""
 	// Huaxin can stop order entry after a global rejection but still
 	// explicitly accept cancellations for the active session.
 	state.Submit = ready && hb.StateText == "running" && boolIsTrue(hb.AcceptingTradeCommands)
 	state.Cancel = ready && boolIsTrue(hb.AcceptingCancelCommands)
-	return state, nil
+	return state, hb, nil
 }
 
 // A live OC alone does not establish that this terminal's TEST receipt worker

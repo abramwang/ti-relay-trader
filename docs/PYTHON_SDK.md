@@ -28,6 +28,11 @@ catalog = client.list_accounts(environment="all")  # 显式列出所有证券账
 
 显式筛选需要支持[目录范围回显](TRADING_API_SCHEMA.md#证券分组入口)的服务。旧服务忽略参数、回传范围不符或存在重复账户时抛出 `RelayError(code="ACCOUNT_SCOPE_MISMATCH")`，不会改用无筛选重试。期货账户仍使用独立入口。
 
+开发版可传 `list_accounts(environment="test", asset_class="securities", require_profiled=True)`，要求服务器明确回显分组；旧服务、未开启的目录或混合范围均不能充当已验仿真目录。单户服务检查示例见[Chronos 接入示例](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#python-只读示例)：
+
+- `get_account_status(account_id, expected_environment=..., required_capabilities=...)` 返回 `AccountStatus`，包含 `account`、`status`、`dependencies`、`schema`。身份错配、版本不符或缺必需能力抛错；服务降级返回 `degraded` 供调用方显式处理，不回退到全站状态。
+- `get_account_readiness(account_id, force=True, expected_account=status.account)` 检查同户、环境、券商和网关。缺失交易日保留空串，未知撤单能力为 None。此调用与服务检查均不发布指令；OC 接收标记不能代替授权。
+
 已实现能力：
 
 1. `RelayClient`：统一 base URL、默认账户、超时、Bearer API key 和代理开关。

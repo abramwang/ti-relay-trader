@@ -16,6 +16,30 @@ Internal package install:
 python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.43.tar.gz"
 ```
 
+## Account-scoped reads (development version)
+
+Use the same client for all securities accounts. Do not change the base URL
+or infer a route from the account name. The following methods require a
+compatible portal and are not in the 0.1.43 download.
+
+```python
+from relay_sdk import RelayClient
+
+def inspect_account(url, account_id, environment):
+    client = RelayClient(url, account_id=account_id)
+    status = client.get_account_status(
+        expected_environment=environment,
+        required_capabilities=["ledger.cursor_pagination.v1", "accounts.order_entry_readiness.v1"],
+    )
+    if status.status != "ok" or not status.account.enabled:
+        raise RuntimeError("account service unavailable")
+    return client.get_account_readiness(force=True, expected_account=status.account)
+```
+
+Use `list_accounts(environment="test", asset_class="securities", require_profiled=True)`
+to require a verified simulation directory. An OC connection is not an order
+authorization. Missing dates and unobserved orders are not trading evidence.
+
 ## Fee Rules
 
 ```python

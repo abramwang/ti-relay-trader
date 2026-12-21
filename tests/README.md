@@ -291,6 +291,8 @@ RELAY_PREFLIGHT_LOCAL_VERIFY=installed go test -count=1 ./cmd/relay-docs -run '^
 
 ## 证券账户组隔离
 
+主站统一读取：`go test -race ./internal/api -run 'TestPortalSecuritiesAccountRouting|TestSecuritiesAccountSDKCompatibility'` 检查新旧目录、账户绑定、读取能力、错户/断流和仿真策略写入拒绝；旧发布包与开发版 Python 均使用 Go 实际响应。设置 `RELAY_TERMINAL_BROWSER_PYTHON` 后执行 `go test -race ./cmd/relay-docs -run '^TestTerminalAccountBrowser$' -count=1` 验证切户和通知。按下述临时库要求设置依赖，运行 `RELAY_TEST_BASELINE_PATTERN='^TestHuaxinTrialIsolated$' bash scripts/test-position-baseline-postgres.sh`，确认 `manual_terminal/unified_reads` 子用例实际执行，标准与兼容路径数据一致、收件绑定异常拒绝、命令流无新增。
+
 U4b `TestProfileWorkerIsolatedTestReceipts` 使用临时华鑫仿真账本验证仅收件绑定：未消费命令和错误摘要阻断，保留早期归档、非终态委托及有原文的批单拒绝。追加心跳和新资金回执后重启，核对收件位点、原错误、单写者以及命令流未变。不会访问现用账户。
 
 子用例 `obligations` 验证[历史责任汇总](../docs/RUNTIME_PROCESSES.md#u4b-华鑫仿真历史责任核对)：跨日同号委托、同批不同子单、历史处置、其他账户、结果未知撤单、来源不匹配及核对前后位点和命令流不变。另测同日目标精确匹配、目标缺失、编号不全及冲突（含前导零），不以目标匹配替代命令匹配。实际构建的 CLI 检查单户只读输出，不返回原始报文。

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,10 +89,9 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	}
 	// Expose only operations with explicit account identity. In particular,
 	// no implicit job, aggregate, performance or futures fallback.
-	bind("GET /v1/accounts/{account}/status", (*Server).handleProfileAccountStatus)
-	for _, path := range []string{"asset", "positions", "positions/history", "positions/baseline", "fees", "readiness", "performance/lifecycle"} {
-		bind("GET /v1/accounts/{account}/"+path, (*Server).handleAccountPath)
-	}
+	bindSecuritiesReads(bind)
+	bind("GET /v1/accounts/{account}/positions/baseline", (*Server).handleAccountPath)
+	bind("GET /v1/accounts/{account}/performance/lifecycle", (*Server).handleAccountPath)
 	for _, kind := range []string{"scope", "daily", "series", "economic-nav", "nav-reconciliations", "preview"} {
 		bind("GET /v1/accounts/{account}/performance/"+kind, func(s *Server, w http.ResponseWriter, r *http.Request) {
 			s.handleProfilePerformance(w, r, r.PathValue("account"), kind)
@@ -103,16 +103,6 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	for _, path := range []string{"asset", "positions", "orders", "fills", "fees"} {
 		bind("POST /v1/accounts/{account}/"+path+"/refresh", (*Server).handleAccountPath)
 	}
-	bind("GET /v1/orders", (*Server).handleOrders)
-	bind("GET /v1/operations/status", (*Server).handleProfileOperations)
-	bind("GET /v1/events/stream", (*Server).handleEventsStream)
-	bind("GET /v1/fills", (*Server).handleFills)
-	bind("GET /v1/transfers", (*Server).handleComponentTransfers)
-	bind("GET /v1/history/orders", (*Server).handleHistoryOrders)
-	bind("GET /v1/history/fills", (*Server).handleHistoryFills)
-	bind("GET /v1/history/transfers", (*Server).handleHistoryComponentTransfers)
-	bind("GET /v1/command-status/{message}", (*Server).handleCommandStatus)
-	bind("GET /v1/order-cancel-attempts", (*Server).handleOrderCancelAttempts)
 	bind("POST /v1/orders", (*Server).handleOrders)
 	bind("POST /v1/orders/batch", (*Server).handleOrderPath)
 	bind("POST /v1/orders/{order}/cancel", (*Server).handleOrderPath)
@@ -121,6 +111,35 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	bind("POST /v1/admin/credentials/disable", (*Server).handleCredentialDisable)
 	mux.HandleFunc("/", httpx.WriteNotFound)
 	return httpx.RequestLogger(logger)(mux), nil
+}
+
+// The portal and the standalone profile server share the same read contract.
+// Snapshot publication and the scope of a close baseline are separate concerns.
+func bindSecuritiesReads(bind func(string, func(*Server, http.ResponseWriter, *http.Request))) {
+	bindLedgerReads(bind, true)
+	bind("GET /v1/operations/status", (*Server).handleProfileOperations)
+	bind("GET /v1/accounts/{account}/status", (*Server).handleProfileAccountStatus)
+	for _, path := range []string{"fees", "readiness"} {
+		bind("GET /v1/accounts/{account}/"+path, (*Server).handleAccountPath)
+	}
+	bind("GET /v1/command-status/{message}", (*Server).handleCommandStatus)
+	bind("GET /v1/order-cancel-attempts", (*Server).handleOrderCancelAttempts)
+}
+
+// The terminal compatibility prefix is restricted to this subset.
+func bindLedgerReads(bind func(string, func(*Server, http.ResponseWriter, *http.Request)), notifications bool) {
+	for _, path := range []string{"asset", "positions", "positions/history"} {
+		bind("GET /v1/accounts/{account}/"+path, (*Server).handleAccountPath)
+	}
+	bind("GET /v1/orders", (*Server).handleOrders)
+	if notifications {
+		bind("GET /v1/events/stream", (*Server).handleEventsStream)
+	}
+	bind("GET /v1/fills", (*Server).handleFills)
+	bind("GET /v1/transfers", (*Server).handleComponentTransfers)
+	bind("GET /v1/history/orders", (*Server).handleHistoryOrders)
+	bind("GET /v1/history/fills", (*Server).handleHistoryFills)
+	bind("GET /v1/history/transfers", (*Server).handleHistoryComponentTransfers)
 }
 
 // This is an account's service contract, not an order authorization or a
@@ -148,27 +167,52 @@ func (s *Server) handleProfileAccountStatus(w http.ResponseWriter, r *http.Reque
 			status = "degraded"
 		}
 	}
+	capabilities := []string{
+		trading.CapabilityLedgerCursorPagination, trading.CapabilityEventCursorResume,
+		trading.CapabilityAccountOrderReadiness, trading.CapabilityCancelAttemptLedger,
+	}
+	if !s.readOnlyProfile {
+		capabilities = append(capabilities, trading.CapabilityBatchChildOutcomes, trading.CapabilityExplicitCommandIDs,
+			trading.CapabilityAssetReadinessErrors, trading.CapabilityManagedCredentialState, trading.CapabilityPositionCloseBaseline)
+	}
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
 		"account": s.securitiesAccountView(account, ""), "status": status, "dependencies": deps,
-		"version": trading.SchemaVersion, "capabilities": []string{
-			trading.CapabilityLedgerCursorPagination, trading.CapabilityEventCursorResume,
-			trading.CapabilityBatchChildOutcomes, trading.CapabilityExplicitCommandIDs,
-			trading.CapabilityAssetReadinessErrors, trading.CapabilityAccountOrderReadiness,
-			trading.CapabilityManagedCredentialState, trading.CapabilityCancelAttemptLedger,
-			trading.CapabilityPositionCloseBaseline,
-		},
+		"version": trading.SchemaVersion, "capabilities": capabilities,
 	})
 }
 
 func (s *Server) profileGateway(w http.ResponseWriter, r *http.Request, account config.AccountRouteConfig) (redisstream.GatewayRuntimeStatus, bool) {
 	w.Header().Set("Cache-Control", "no-store")
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	var g redisstream.GatewayRuntimeStatus
 	if s.accountGateway != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		defer cancel()
-		g, err := s.accountGateway(ctx, account.AccountID)
-		if err == nil && g.AccountID == account.AccountID && g.BrokerID == account.BrokerID && g.GatewayID == account.GatewayID {
-			return g, true
+		var err error
+		if g, err = s.accountGateway(ctx, account.AccountID); err != nil {
+			g = redisstream.GatewayRuntimeStatus{}
 		}
+	} else if s.cfg.AccountProfile() == "" && !s.readOnlyProfile && s.ops != nil {
+		// The legacy portal has a shared operations snapshot. Never expose
+		// its other gateways, checkpoints or aggregated errors here.
+		force, _ := strconv.ParseBool(r.URL.Query().Get("force"))
+		if snapshot, err := s.ops.Snapshot(ctx, force); err == nil {
+			for _, candidate := range snapshot.Gateways {
+				if candidate.AccountID == account.AccountID {
+					g = candidate
+					break
+				}
+			}
+		}
+	}
+	if g.AccountID != "" && g.AccountID == account.AccountID && g.BrokerID == account.BrokerID && g.GatewayID == account.GatewayID &&
+		(g.ManagedAccountID == "" || g.ManagedAccountID == account.AccountID) {
+		if s.readOnlyProfile {
+			g.OrderEntryReady = false
+			if g.OrderEntryBlockReason == "" {
+				g.OrderEntryBlockReason = "STRATEGY_TRADING_DISABLED"
+			}
+		}
+		return g, true
 	}
 	httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "account gateway unavailable", nil)
 	return redisstream.GatewayRuntimeStatus{}, false
@@ -208,10 +252,14 @@ func writeSecuritiesAccounts(w http.ResponseWriter, r *http.Request, servers []*
 		return
 	}
 	accounts := make([]AccountView, 0)
+	profiled := servers[0].cfg.AccountProfile() != "" || servers[0].readOnlyProfile
 	source := "config"
 	for _, s := range servers {
 		if env != "all" && env != string(s.cfg.Service.Environment) {
 			continue
+		}
+		if env != "all" {
+			profiled = s.cfg.AccountProfile() != "" || s.readOnlyProfile
 		}
 		aliases, aliasSource := s.accountAliasOverrides(r.Context())
 		if aliasSource != "config" {
@@ -224,12 +272,12 @@ func writeSecuritiesAccounts(w http.ResponseWriter, r *http.Request, servers []*
 			accounts = append(accounts, s.securitiesAccountView(a, effectiveAccountAlias(a, aliases)))
 		}
 	}
-	if len(servers) > 1 {
+	if len(servers) > 1 && (profiled || env == "all") {
 		sort.Slice(accounts, func(i, j int) bool { return accounts[i].AccountID < accounts[j].AccountID })
 	}
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
 		"source": source, "accounts": accounts,
-		"scope": map[string]any{"environment": env, "asset_class": config.AssetSecurities, "profiled": servers[0].cfg.AccountProfile() != ""},
+		"scope": map[string]any{"environment": env, "asset_class": config.AssetSecurities, "profiled": profiled},
 	})
 }
 
@@ -247,6 +295,10 @@ func (s *Server) profileSenderReady(ctx context.Context) bool {
 func commandBelongsTo(result ledger.CommandStatus, id string) bool {
 	if id == "" || (result.AccountID != "" && result.AccountID != id) {
 		return false
+	}
+	if result.AccountID == "" {
+		return result.State == "pending" && !result.Terminal && !result.Success && !result.Contradictory &&
+			result.ReplyCount == 0 && result.TerminalCount == 0 && len(result.Replies) == 0 && len(result.CancelAttempts) == 0
 	}
 	for _, reply := range result.Replies {
 		if reply.AccountID != id {

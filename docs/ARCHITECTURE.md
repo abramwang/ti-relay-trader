@@ -27,6 +27,15 @@
 | 交易日任务和净值 | [Python jobs](../src/relay/jobs/)、[relayctl](../cmd/relayctl/)、[performance](../internal/performance/)、[market](../internal/market/) | Python 负责编排和质量报告，不另算一套正式净值 |
 | 策略侧读取 | [历史持仓](../internal/ledger/position_baseline.go)、[当前账户基线](../internal/accountbaseline/)、[SDK](../sdk/python/relay_sdk/) | 独立查询、历史数量基线均不代替当前可执行资源证明 |
 
+## 主站证券统一读取
+
+P0-1 第一步，源码未部署。原 `/trade`、SDK 和 Chronos 使用[相同读取合同](TRADING_API_SCHEMA.md#主站按户读取)。终端过渡地址、分组服务和主站共用账本读取清单，前者仍仅开放原有子集。每个账户只有一个数据源：查询失败不切地址，通知缺口只补读同户。终端页面根据服务器确认的选户结果生成读取地址，URL 参数不能替换绑定。
+
+- [主站装配](../cmd/relay-docs/securities_reads.go)：生产 docs 模式可用 `RELAY_SECURITIES_READ_ACCOUNTS` 显式选择华鑫仿真账户，逗号分隔，保留前导零，不能有空项或重复项。默认空，首批拟仅启用普通日盘户。无需新进程、建表、迁移位点或改 worker。
+- 复用已核对的终端 TEST 只读库、通知监听和本户收件器连接。现阶段依赖现有 `RELAY_TERMINAL_TEST_LEDGER_CONFIG`、`RELAY_TERMINAL_TEST_LEDGER_EVENTS=true` 及 `RELAY_TERMINAL_CONTROLS_CONFIG` 中的收件绑定；核验组、账户、网关、前缀及账本来源。只读服务不装配仿真命令发布器。人工交易开关不授予策略权限，关闭人工报单不停止账本读取。
+- [标准路由](../internal/api/securities_portal.go)：配置冲突、缺收件或监听时整批不开启，记录 `securities_read_accounts_disabled`，原服务保留。启用后，依赖故障只影响该户状态和相应操作。收件来源无法核实时 readiness 返回 503；历史账本可读不能证明当日新鲜。现有生产无参请求仍只访问生产。
+- 发布后先验无参目录和显式 TEST 目录、单户状态、同户分页/命令和 SSE，再交 Chronos 做只读复验。退回时移除选户配置、重启门户并刷新页面，核验原入口，保留账本、位点及未决。不调整调度、结算或策略授权。下一阶段将依赖绑定与终端操作授权分开装配，避免只读用户依赖人工发送配置。
+
 ## 账户路由预检
 
 **12 月 21 日决策：[证券统一接入优先](ROADMAP.md#p0-1-证券实盘与仿真统一接入)。** 对外以实盘证券的标准 `/v1` 为唯一策略合同，实盘与仿真使用同一主站和 SDK。服务端根据明确的逻辑账户选择唯一配置、账本与收发通道；环境筛选只用于目录发现，不能覆盖路由。按户鉴权与风控不能由选户代替。旧实盘服务和分组处理器并存期间每户只有一个写入方，不因其中一个不可用就换入口。先对照读取与通知，再按授权交接写入；不得直接把仍禁发实盘命令的分组服务替换成现有主站。

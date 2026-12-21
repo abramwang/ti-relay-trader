@@ -435,7 +435,12 @@ func runDocsPortal(absRoot string, cfg relayconfig.Config, flagAddr string, addr
 	}
 	mux.HandleFunc("/", server.handleHome)
 	mux.HandleFunc("/healthz", server.handleHealthz)
-	mux.Handle("/v1/", api.NewWithDependencies(cfg, logger, apiDeps))
+	apiHandler, err := server.securitiesAPI(apiDeps, os.Getenv("RELAY_SECURITIES_READ_ACCOUNTS"))
+	if err != nil {
+		logger.Error("securities_read_accounts_disabled", "error", err)
+		apiHandler = api.NewWithDependencies(cfg, logger, apiDeps)
+	}
+	mux.Handle("/v1/", apiHandler)
 	server.bindPublicFiles(mux)
 	mux.HandleFunc("/api-console", server.handleAPIConsole)
 	mux.HandleFunc("/trade", server.handleTradeTerminal)
@@ -785,6 +790,8 @@ func exitError(format string, args ...any) {
 }
 
 type portalServer struct {
+	readLedger               *api.SecuritiesProfile
+	standardReads            map[string]bool
 	controls                 map[string]*accountControls
 	testAccounts             []relayconfig.AccountRouteConfig
 	testLedgerEvents         bool

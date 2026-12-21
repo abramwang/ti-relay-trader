@@ -225,6 +225,7 @@ func (err *performanceScopeConflict) Error() string {
 func (err *performanceScopeConflict) Unwrap() error { return errPerformanceScopeConflict }
 
 type Server struct {
+	readOnlyProfile bool
 	futuresTerminal FuturesTerminalReader
 	futuresOrders   FuturesOrderService
 	cfg             config.Config
@@ -306,6 +307,10 @@ func newServer(cfg config.Config, logger *slog.Logger, deps Dependencies) *Serve
 
 func NewWithDependencies(cfg config.Config, logger *slog.Logger, deps Dependencies) http.Handler {
 	server := newServer(cfg, logger, deps)
+	return httpx.RequestLogger(server.logger)(server.routes())
+}
+
+func (server *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", server.handleHealthz)
 	mux.HandleFunc("/v1/status", server.handleStatus)
@@ -365,7 +370,7 @@ func NewWithDependencies(cfg config.Config, logger *slog.Logger, deps Dependenci
 	mux.HandleFunc("/v1/transfers", server.handleComponentTransfers)
 	mux.HandleFunc("/", server.handleNotFound)
 
-	return httpx.RequestLogger(server.logger)(mux)
+	return mux
 }
 
 func (s *Server) handleCommandStatus(w http.ResponseWriter, r *http.Request) {
@@ -388,7 +393,7 @@ func (s *Server) handleCommandStatus(w http.ResponseWriter, r *http.Request) {
 		s.writeOrderError(w, r, err)
 		return
 	}
-	if s.cfg.AccountProfile() != "" && !commandBelongsTo(result, r.URL.Query().Get("account_id")) {
+	if (s.cfg.AccountProfile() != "" || s.readOnlyProfile || r.URL.Query().Has("account_id")) && !commandBelongsTo(result, r.URL.Query().Get("account_id")) {
 		httpx.WriteNotFound(w, r)
 		return
 	}
@@ -1976,7 +1981,7 @@ func (s *Server) handleAccountReadiness(w http.ResponseWriter, r *http.Request, 
 		httpx.WriteError(w, r, http.StatusNotFound, httpx.CodeNotFound, "account route not found", nil)
 		return
 	}
-	if s.cfg.AccountProfile() != "" {
+	if s.cfg.AccountProfile() != "" || s.readOnlyProfile {
 		gateway, ok := s.profileGateway(w, r, account)
 		if ok {
 			s.writeAccountReadiness(w, r, account, gateway.OrderEntryObservedAt, []redisstream.GatewayRuntimeStatus{gateway})
@@ -2014,6 +2019,8 @@ func (s *Server) writeAccountReadiness(w http.ResponseWriter, r *http.Request, a
 		}
 		view.CounterMode = gateway.CounterMode
 		view.CounterSessionID = gateway.CounterSessionID
+		view.TradeDate = gateway.TradeDate
+		view.AcceptingCancelCommands = gateway.AcceptingCancelCommands
 		view.OrderEntryReady = gateway.OrderEntryReady
 		view.BrokerSessionState = gateway.BrokerSessionState
 		view.OrderEntryBlockReason = gateway.OrderEntryBlockReason
@@ -6047,31 +6054,33 @@ type AccountView struct {
 }
 
 type AccountReadinessView struct {
-	AccountID              string     `json:"account_id"`
-	BrokerID               string     `json:"broker_id"`
-	GatewayID              string     `json:"gateway_id"`
-	Environment            string     `json:"environment"`
-	CounterMode            string     `json:"counter_mode,omitempty"`
-	CounterSessionID       string     `json:"counter_session_id,omitempty"`
-	OrderEntryReady        bool       `json:"order_entry_ready"`
-	BrokerSessionState     string     `json:"broker_session_state"`
-	OrderEntryBlockReason  string     `json:"order_entry_block_reason,omitempty"`
-	ObservedAt             time.Time  `json:"observed_at"`
-	NextTransitionAt       *time.Time `json:"next_transition_at,omitempty"`
-	OrderEntryTimezone     string     `json:"order_entry_timezone,omitempty"`
-	ReadinessSource        string     `json:"order_entry_readiness_source,omitempty"`
-	GatewayState           string     `json:"gateway_state,omitempty"`
-	GatewayStateText       string     `json:"gateway_state_text,omitempty"`
-	RedisReady             *bool      `json:"redis_ready,omitempty"`
-	BrokerReady            *bool      `json:"broker_ready,omitempty"`
-	OrderSnapshotReady     *bool      `json:"order_snapshot_ready,omitempty"`
-	AcceptingTradeCommands *bool      `json:"accepting_trade_commands,omitempty"`
-	CredentialStatus       string     `json:"credential_status,omitempty"`
-	CredentialVersion      int64      `json:"credential_version,omitempty"`
-	CredentialKeyID        string     `json:"credential_key_id,omitempty"`
-	CredentialSource       string     `json:"credential_source,omitempty"`
-	ManagedAccountID       string     `json:"managed_account_id,omitempty"`
-	LastHeartbeatAt        *time.Time `json:"last_heartbeat_at,omitempty"`
+	TradeDate               string     `json:"trade_date,omitempty"`
+	AcceptingCancelCommands *bool      `json:"accepting_cancel_commands,omitempty"`
+	AccountID               string     `json:"account_id"`
+	BrokerID                string     `json:"broker_id"`
+	GatewayID               string     `json:"gateway_id"`
+	Environment             string     `json:"environment"`
+	CounterMode             string     `json:"counter_mode,omitempty"`
+	CounterSessionID        string     `json:"counter_session_id,omitempty"`
+	OrderEntryReady         bool       `json:"order_entry_ready"`
+	BrokerSessionState      string     `json:"broker_session_state"`
+	OrderEntryBlockReason   string     `json:"order_entry_block_reason,omitempty"`
+	ObservedAt              time.Time  `json:"observed_at"`
+	NextTransitionAt        *time.Time `json:"next_transition_at,omitempty"`
+	OrderEntryTimezone      string     `json:"order_entry_timezone,omitempty"`
+	ReadinessSource         string     `json:"order_entry_readiness_source,omitempty"`
+	GatewayState            string     `json:"gateway_state,omitempty"`
+	GatewayStateText        string     `json:"gateway_state_text,omitempty"`
+	RedisReady              *bool      `json:"redis_ready,omitempty"`
+	BrokerReady             *bool      `json:"broker_ready,omitempty"`
+	OrderSnapshotReady      *bool      `json:"order_snapshot_ready,omitempty"`
+	AcceptingTradeCommands  *bool      `json:"accepting_trade_commands,omitempty"`
+	CredentialStatus        string     `json:"credential_status,omitempty"`
+	CredentialVersion       int64      `json:"credential_version,omitempty"`
+	CredentialKeyID         string     `json:"credential_key_id,omitempty"`
+	CredentialSource        string     `json:"credential_source,omitempty"`
+	ManagedAccountID        string     `json:"managed_account_id,omitempty"`
+	LastHeartbeatAt         *time.Time `json:"last_heartbeat_at,omitempty"`
 }
 
 type OrderCancelAttemptPage struct {

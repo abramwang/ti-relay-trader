@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"ti-relay-trader/internal/api"
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/huaxin"
 	"ti-relay-trader/internal/ledger"
@@ -49,6 +52,7 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 		t.Fatal(err)
 	}
 	defer h.log.Close()
+	t.Run("unified_reads", func(t *testing.T) { checkTerminalReads(t, h) })
 	conn := c.Conn()
 	defer conn.Close()
 	if v := h.snapshot(ctx); v.Day != "2026-12-16" || !v.Gateway.Cancel || !v.Gateway.Submit || v.Day != v.Gateway.TradeDate ||
@@ -381,5 +385,92 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	}
 	if n := c.XLen(ctx, s.CmdTrade).Val(); n != 8 {
 		t.Fatal("wrong command count", n)
+	}
+}
+
+func checkTerminalReads(t *testing.T, h *hxTerminal) {
+	live, _ := terminalConfigs()
+	s := &portalServer{cfg: live, logger: slog.Default(), controls: map[string]*accountControls{
+		"test/demo": {paper: h},
+	}}
+	testFile := filepath.Join(t.TempDir(), "ledger.yaml")
+	raw := fmt.Sprintf(`service: {environment: test, mode: docs}
+database: {dsn: %q, expected_name: hx_trial_test}
+redis: {env: test, url: %q}
+accounts:
+  - {account_id: demo, broker_id: huaxin, gateway_id: demo, enabled: true, stream_prefix: "relay:test:v1:huaxin:demo"}
+  - {account_id: other, broker_id: huaxin, gateway_id: other, enabled: true, stream_prefix: "relay:test:v1:huaxin:other"}
+`, h.receiver.Database.DSN, h.receiver.Redis.URL)
+	if err := os.WriteFile(testFile, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	stop, err := s.bindTerminalLedger(mux, testFile, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	for _, bad := range []string{"other", "live", "demo,demo", "demo,", "demo,other"} {
+		if _, err := s.securitiesAPI(api.Dependencies{}, bad); err == nil || len(s.standardReads) != 0 {
+			t.Fatal("invalid reader set accepted", bad)
+		}
+	}
+	handler, err := s.securitiesAPI(api.Dependencies{}, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux.Handle("/v1/", handler)
+	mux.HandleFunc("/trade", s.handleTradeTerminal)
+	get := func(path string, code int) string {
+		t.Helper()
+		r := httptest.NewRecorder()
+		mux.ServeHTTP(r, httptest.NewRequest("GET", path, nil))
+		if r.Code != code {
+			t.Fatalf("%s got %d, want %d: %.250s", path, r.Code, code, r.Body.String())
+		}
+		return r.Body.String()
+	}
+	for _, id := range []string{"demo", "other"} {
+		page := get("/trade?terminal_scope=test&terminal_account="+id, 200)
+		if strings.Contains(page, `data-standard-reads="true"`) != (id == "demo") {
+			t.Fatal("incorrect terminal read path", id)
+		}
+	}
+	ctx := t.Context()
+	streams := redisstream.NewStreams(h.receiver.Accounts[0].StreamPrefix)
+	counts := func() [2]int64 {
+		return [2]int64{h.cache.XLen(ctx, streams.CmdQuery).Val(), h.cache.XLen(ctx, streams.CmdTrade).Val()}
+	}
+	before := counts()
+	waitProfile(t, "read-only event bridge", func() bool { return s.readLedger.Dependencies.EventBridgePing(ctx) == nil })
+	for _, path := range []string{"orders?account_id=demo&enrich=false", "fills?account_id=demo&enrich=false",
+		"history/orders?account_id=demo&enrich=false", "accounts/demo/positions?enrich=false"} {
+		var main, old struct{ Data json.RawMessage }
+		if json.Unmarshal([]byte(get("/v1/"+path, 200)), &main) != nil ||
+			json.Unmarshal([]byte(get(terminalLedgerPrefix+"/v1/"+path, 200)), &old) != nil ||
+			len(main.Data) == 0 || string(main.Data) != string(old.Data) {
+			t.Fatal("ledger differs by client", path)
+		}
+	}
+	get("/v1/orders?account_id=other", 404)
+	get("/v1/accounts/demo/fees", 200)
+	get("/v1/order-cancel-attempts?account_id=demo", 200)
+	get("/v1/command-status/absent?account_id=demo", 200)
+	if status := get("/v1/accounts/demo/status", 200); !strings.Contains(status, `"status":"ok"`) ||
+		!strings.Contains(status, `"trading_enabled":false`) {
+		t.Fatal(status)
+	}
+	ready := get("/v1/accounts/demo/readiness?force=true", 200)
+	for _, want := range []string{`"counter_session_id":"now"`, `"trade_date":"2026-12-16"`, `"order_entry_ready":false`, `"accepting_cancel_commands":true`} {
+		if !strings.Contains(ready, want) {
+			t.Fatal("bad readiness", ready)
+		}
+	}
+	original := h.verify
+	h.verify = func(context.Context, string) error { return errors.New("fixture offline") }
+	defer func() { h.verify = original }()
+	get("/v1/accounts/demo/readiness", 503)
+	if !strings.Contains(get("/v1/accounts/demo/status", 200), `"status":"degraded"`) || before != counts() {
+		t.Fatal("unverified receiver or command side effect")
 	}
 }

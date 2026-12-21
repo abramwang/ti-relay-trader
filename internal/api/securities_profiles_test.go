@@ -15,6 +15,7 @@ import (
 
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/trading"
 )
 
@@ -311,6 +312,15 @@ func TestSecuritiesAccountSDKCompatibility(t *testing.T) {
 		t.Skip("python3 required for SDK compatibility test")
 	}
 	live, paper, _ := discoveryProfiles(t)
+	healthy := func(context.Context) error { return nil }
+	paper.Dependencies.DatabasePing, paper.Dependencies.RedisPing = healthy, healthy
+	paper.Dependencies.WorkerPing, paper.Dependencies.EventBridgePing = healthy, healthy
+	paper.Dependencies.AccountGateway = func(_ context.Context, id string) (redisstream.GatewayRuntimeStatus, error) {
+		a, _ := paper.Config.AccountRoute(id)
+		cancel := true
+		return redisstream.GatewayRuntimeStatus{AccountID: id, BrokerID: a.BrokerID, GatewayID: a.GatewayID,
+			TradeDate: "2026-12-21", AcceptingCancelCommands: &cancel}, nil
+	}
 	live.Dependencies.Settlements = &fakeSettlementStore{commandStatus: ledger.CommandStatus{
 		OriginMessageID: "waiting", State: "pending", Replies: []ledger.CommandReplyStatus{},
 	}}
@@ -325,6 +335,7 @@ func TestSecuritiesAccountSDKCompatibility(t *testing.T) {
 	}
 	responses := make(map[string]json.RawMessage)
 	for _, path := range []string{
+		"/v1/accounts/paper-001/status", "/v1/accounts/paper-001/readiness?force=true",
 		"/v1/accounts", "/v1/accounts?environment=production", "/v1/accounts?asset_class=securities&environment=test",
 		"/v1/accounts?environment=all", "/v1/command-status/waiting?account_id=live-001",
 		"/v1/command-status/observed?account_id=paper-001",

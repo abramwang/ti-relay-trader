@@ -6,6 +6,7 @@ Relay → Chronos，2026-12-21，北京时间。回应《普通仿真调仓草�
 
 ## 现在可以做什么
 
+- **Relay 本次进度（开发版，未部署）**：普通仿真户的标准读取、通知、单户状态与开发版 SDK 已完成接线；原证券终端与策略共用同一数据源。不需要另写仿真客户端。首批只验证读取，不会随本次发布自动开通柜台刷新、历史 close、当前基线或策略报撤。原终端的人工权限不受这次只读计划影响。
 - **现在做**：在已有 Python、Go 适配层实现下述单户校验、分页、对账与错误处理，使用离线样例验证。网页可保存完整目标、算法和参数，保持 dry-run。首轮仅用双方已确认的华鑫普通日盘仿真户，以下记作 `ACCOUNT`。账号必须为原始字符串，保留前导零。不要自动选择第一个账户，也不要以 7×24、期货或实盘替代。
 - **暂不切换**：主站策略接口仍是旧单环境版本。12 月 21 日 18:16 复核，仿真目录返回 `profiled=false`、0 户，目标户状态与收盘基线均为 404。表示尚未接入，不表示空仓、柜台故障或允许尝试实盘。原 `/terminal-ledger` 只供已约定的独立 GET 对照，不作常驻地址或自动回退。
 - **暂不升级**：保持公开 `relay-sdk==0.1.43`，归档 SHA256 `06981080cfa79aa27c9be2ba17980c81397151ec0c08fb80ad7aed16d94d8d9d`。该版没有显式目录筛选和按户命令状态查询；仓库 `0.1.44` 是开发版。由 Relay 发布兼容版本、下载地址、摘要及能力清单后，再同步依赖、锁文件、运行期版本检查与审计。不要求 Chronos 绕过 SDK 防护。
@@ -29,23 +30,37 @@ Relay → Chronos，2026-12-21，北京时间。回应《普通仿真调仓草�
 
 ### Python 只读示例
 
-复用已锁定的 `RelayClient`。下例仅展示通过目录和单户状态核验后的账本读取，传入已核准字符串账户和日期；现在只传离线替身。Go 读取同一路径与字段。不要在账户发现时用 `int` 转换账号。
+下例面向待发布 SDK，现阶段仅使用离线替身。传入已核准字符串账户、预期环境和日期。Go 读取同一路径与字段。不要在账户发现时用 `int` 转换账号。
 
 ```python
-def read_ledger(client_type, account_id, trade_date):
+def read_ledger(client_type, account_id, environment, trade_date):
     if not isinstance(account_id, str) or not account_id or account_id.strip() != account_id:
         raise ValueError("explicit account_id required")
+    if environment not in ("production", "test"):
+        raise ValueError("explicit expected environment required")
     client = client_type("http://relay-trader.quantstage.com", account_id=account_id)
+    directory = client.list_accounts(environment=environment, asset_class="securities",
+                                     require_profiled=environment == "test")
+    selected, = [a for a in directory if a.account_id == account_id]
+    status = client.get_account_status(
+        expected_environment=environment,
+        required_capabilities=["ledger.cursor_pagination.v1", "events.cursor_resume.v1",
+                               "accounts.order_entry_readiness.v1", "cancel_attempts.cursor_pagination.v1"],
+    )
+    if (status.status != "ok" or not status.account.enabled or
+            (selected.broker_id, selected.gateway_id) != (status.account.broker_id, status.account.gateway_id)):
+        raise ValueError("unavailable or changed binding")
+    readiness = client.get_account_readiness(force=True, expected_account=status.account)
     asset = client.get_asset_raw()
     positions = list(client.iter_positions(enrich=False, page_size=500))
-    orders = list(client.iter_orders(trade_date=trade_date, page_size=500))
-    fills = list(client.iter_fills(trade_date=trade_date, page_size=500))
+    orders = list(client.iter_orders(trade_date=trade_date, enrich=False, page_size=500))
+    fills = list(client.iter_fills(trade_date=trade_date, enrich=False, page_size=500))
     if any(row.account_id != account_id for row in [asset, *positions, *orders, *fills]):
         raise ValueError("account mismatch")
-    return asset, positions, orders, fills
+    return readiness, asset, positions, orders, fills
 ```
 
-此函数只返回四次独立读取，**不能用作完整底仓或原子快照**。正式版本按户读取命令结果、撤单尝试和费用全页；不要用 `0.1.43` 的无账户命令查询替代。报单前固定 `client_order_id`、`gateway_order_id` 和 `idempotency_key`，撤单另有 `cancel_id` 与独立幂等键。不要在恢复时让 SDK 重新生成标识。
+此函数只返回连接状态和四组独立读取，**不能用作完整底仓或原子快照**。盘后 OC 已计划停止时，最后心跳过期或交易日缺失不代表空仓；只记录可证实的账本观测日期，不按自然日补登录日。首批仿真策略 `order_entry_ready=false` 是预期值。命令使用 `client.get_command_status(origin_message_id, account_id=account_id)`，另核对撤单尝试和费用全页；不要用 `0.1.43` 的无账户命令查询替代。报单前固定 `client_order_id`、`gateway_order_id` 和 `idempotency_key`，撤单另有 `cancel_id` 与独立幂等键。不要在恢复时让 SDK 重新生成标识。
 
 ## 调仓的三个阶段
 

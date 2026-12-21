@@ -82,6 +82,9 @@ func profileHeartbeat(cfg config.Config, account config.AccountRouteConfig, rows
 		if at.IsZero() || at.After(now.Add(time.Second)) || (managed != "" && managed != account.AccountID) {
 			return heartbeatPayload{}, time.Time{}, ledger.ErrLedgerCaptureBinding
 		}
+		if account.BrokerID == "huaxin" {
+			payload.tradeDate = huaxinCounterDate(body)
+		}
 		return payload, at, nil
 	}
 	return heartbeatPayload{}, time.Time{}, nil

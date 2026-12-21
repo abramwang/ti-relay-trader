@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 
-def verify(browser, base, width, height, *, notifications=False, authorized=False, controls=False):
+def verify(browser, base, width, height, *, notifications=False, authorized=False, controls=False, standard=False):
     page = browser.new_page(viewport={"width": width, "height": height})
     intranet = urlsplit(base).hostname == "terminal.test"
     page.set_default_timeout(6000)
@@ -29,7 +29,7 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
                   cancel_exclusions={"old": "other_session", "unknown": "missing_session", "pending": "cancel_pending"},
                   targets=[dict(id="A", security="600000.SH", qty=100), dict(id="B", security="600001.SH", qty=200)])
     page.on("pageerror", lambda err: errors.append(str(err)))
-    paper_prefix = "/terminal-ledger"
+    paper_prefix = "" if standard else "/terminal-ledger"
     mismatch = False
     paper_cash = 222
     paper_positions = []
@@ -49,7 +49,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             window.EventSource = class extends EventTarget {
                 constructor(path) {
                     super();
-                    if (!path.startsWith('/terminal-ledger/')) return new NativeStream(path);
+                    if (!path.startsWith('/terminal-ledger/') && path !== '/v1/events/stream?account_id=paper')
+                        return new NativeStream(path);
                     this.path = path;
                     window.paperStream = this;
                 }
@@ -154,7 +155,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
         elif path.endswith("/events/stream"):
             return route.fulfill(content_type="text/event-stream", body=": test\n\n")
         else:
-            paper = path.startswith(paper_prefix + "/")
+            paper = path.startswith("/terminal-ledger/") or (
+                standard and (path.startswith("/v1/accounts/paper/") or query.get("account_id") == ["paper"]))
             account = "paper" if paper else "live"
             if controls and paper:
                 account = parse_qs(urlsplit(page.url).query)["terminal_account"][0]
@@ -262,7 +264,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             expect(page.locator("#paperSnapshot")).to_have_text("就绪")
             expect(page.locator("#paperCheckpoint")).to_have_text("一致")
             assert page.locator("#trafficSettings").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
-            assert any(p.endswith("/history/orders") and q.get("trade_date") == ["20261218"] for p, q in ordinary_calls)
+            assert any(p == "/v1/history/orders" and q.get("trade_date") == ["20261218"] for p, q in ordinary_calls)
+            assert all(p.startswith("/v1/") for p, _ in ordinary_calls)
             if width == 1440 and not intranet:
                 page.fill("#trafficDaily", "99")
                 policy.update(revision=2, heartbeat_checkpoint_matched=False)
@@ -412,6 +415,7 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
                 expect(page.locator("#paperCancelAll")).to_be_disabled()
                 page.wait_for_function("id => window.paperStream?.path?.endsWith('account_id=' + id)", arg=account)
                 orders = [(p, q) for p, q in counter_calls[account] if p.endswith("/orders")]
+                assert all(p.startswith("/terminal-ledger/v1/") for p, _ in orders)
                 assert any(p.endswith("/history/orders") for p, _ in orders)
                 assert all(q.get("trade_date") == [compact] for _, q in orders)
                 check_frame()
@@ -474,8 +478,8 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
         expect(page.locator("#ledgerPositionTime")).to_have_text("2026-12-16 10:03:15")
         page.evaluate("document.querySelector('#orderForm').requestSubmit()")
         page.wait_for_function("document.querySelector('#cashAvailable').textContent.includes('222.00')")
-        assert any(p.startswith(paper_prefix) for p in calls), calls
-        assert all(p.startswith((paper_prefix, "/v1/meridian/")) or p == "/v1/status" for p in calls), calls
+        assert paper_prefix + "/v1/accounts/paper/asset" in calls, calls
+        assert all(p.startswith((paper_prefix + "/v1/", "/v1/meridian/")) or p == "/v1/status" for p in calls), calls
         assert "terminal_scope=test" in page.url
         expect(page.locator("#ledgerWarning")).to_be_hidden()
         assert "terminal_scope=test" in page.locator('[data-view-link="trade"]').get_attribute("href")
@@ -615,11 +619,12 @@ if __name__ == "__main__":
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         for viewport in ((1440, 900), (390, 844)):
-            verify(browser, sys.argv[4], *viewport, notifications=True, controls=True)
-            verify(browser, sys.argv[4].replace("127.0.0.1", "terminal.test"), *viewport, notifications=True, controls=True)
+            verify(browser, sys.argv[4], *viewport, notifications=True, controls=True, standard=True)
+            verify(browser, sys.argv[4].replace("127.0.0.1", "terminal.test"), *viewport, notifications=True,
+                   controls=True, standard=True)
         for viewport in ((1440, 900), (390, 844)):
             verify(browser, sys.argv[1], *viewport)
-        verify(browser, sys.argv[2], 1440, 900, notifications=True)
+        verify(browser, sys.argv[2], 1440, 900, notifications=True, standard=True)
         for viewport in ((1440, 900), (390, 844)):
             verify(browser, sys.argv[3], *viewport, notifications=True, authorized=True)
         browser.close()

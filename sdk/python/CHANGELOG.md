@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add account-scoped service status and capability checks, optional profiled
+  discovery, and readiness verification against the account's environment,
+  broker and gateway. Expose the observed trading day and cancel acceptance.
+
 - Allow order and fill list/page iterators to pass `enrich=False` on every
   page to skip optional instrument name lookups on supporting servers.
 

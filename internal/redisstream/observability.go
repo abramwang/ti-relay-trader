@@ -80,6 +80,7 @@ type RuntimeSummary struct {
 }
 
 type GatewayRuntimeStatus struct {
+	TradeDate               string     `json:"trade_date,omitempty"`
 	AccountID               string     `json:"account_id"`
 	Alias                   string     `json:"alias,omitempty"`
 	BrokerID                string     `json:"broker_id"`
@@ -145,6 +146,7 @@ type StreamRuntimeStatus struct {
 }
 
 type heartbeatPayload struct {
+	tradeDate               string
 	ComponentID             string `json:"component_id"`
 	ComponentRole           string `json:"component_role"`
 	CounterSessionID        string `json:"counter_session_id"`
@@ -626,6 +628,10 @@ func (service *RuntimeObservability) gatewayStatus(
 			if decodeErr == nil {
 				_ = json.Unmarshal(envelope.Payload, &payload)
 				producedAt = envelope.ProducedAt
+				if command.account.BrokerID == "huaxin" {
+					body, _ := bodyString(messages[0].Values["body"])
+					payload.tradeDate = huaxinCounterDate(body)
+				}
 			}
 		}
 	}
@@ -669,6 +675,11 @@ func (service *RuntimeObservability) evaluateGateway(now time.Time, monitoringAc
 		lastHeartbeatAt := producedAt
 		status.LastHeartbeatAt = &lastHeartbeatAt
 		status.HeartbeatAgeSecs = maxInt64(0, int64(now.Sub(lastHeartbeatAt).Seconds()))
+		if age := now.Sub(lastHeartbeatAt); age >= -time.Second && age <= time.Duration(service.cfg.Operations.HeartbeatStaleSeconds)*time.Second &&
+			status.State == "UP" && boolIsTrue(status.BrokerReady) && boolIsTrue(status.RedisReady) &&
+			status.ManagedAccountID == command.account.AccountID && status.CounterSessionID != "" {
+			status.TradeDate = payload.tradeDate
+		}
 	}
 	if !issue.ReceivedAt.IsZero() {
 		status.LastIssueCode = issue.Code

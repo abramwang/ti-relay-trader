@@ -29,8 +29,8 @@ func NewTerminalLedger(cfg config.Config, logger *slog.Logger, orders OrderServi
 	}
 	s := newServer(cfg, logger, deps)
 	mux := http.NewServeMux()
-	bind := func(path string, handler http.HandlerFunc) {
-		mux.HandleFunc("GET /v1/"+path, func(w http.ResponseWriter, r *http.Request) {
+	bindLedgerReads(func(pattern string, handler func(*Server, http.ResponseWriter, *http.Request)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			id, ok := requestAccountID(w, r)
 			if !ok || r.URL.RawPath != "" {
 				httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "one explicit account is required", nil)
@@ -40,27 +40,15 @@ func NewTerminalLedger(cfg config.Config, logger *slog.Logger, orders OrderServi
 				httpx.WriteNotFound(w, r)
 				return
 			}
-			if path == "events/stream" {
-				handler(w, r)
+			if pattern == "GET /v1/events/stream" {
+				handler(s, w, r)
 				return
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 			defer cancel()
-			handler(w, r.WithContext(ctx))
+			handler(s, w, r.WithContext(ctx))
 		})
-	}
-	for _, path := range []string{"asset", "positions", "positions/history"} {
-		bind("accounts/{account}/"+path, s.handleAccountPath)
-	}
-	bind("orders", s.handleOrders)
-	bind("fills", s.handleFills)
-	bind("transfers", s.handleComponentTransfers)
-	bind("history/orders", s.handleHistoryOrders)
-	bind("history/fills", s.handleHistoryFills)
-	bind("history/transfers", s.handleHistoryComponentTransfers)
-	if listener != nil {
-		bind("events/stream", s.handleEventsStream)
-	}
+	}, listener != nil)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet {

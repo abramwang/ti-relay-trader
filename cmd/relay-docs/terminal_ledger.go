@@ -94,6 +94,12 @@ func (s *portalServer) bindTerminalLedger(mux *http.ServeMux, path string, notif
 		return nil, err
 	}
 	mux.Handle(terminalLedgerPrefix+"/", http.StripPrefix(terminalLedgerPrefix, handler))
+	if listener != nil {
+		s.readLedger = &api.SecuritiesProfile{Config: cfg, Dependencies: api.Dependencies{
+			Orders: orders, Settlements: repo, DatabasePing: db.PingContext,
+			AccountEvents: listener.AccountHub, EventBridgePing: listener.Health,
+		}}
+	}
 	s.testAccounts = cfg.Accounts
 	s.testLedgerEvents = notifications
 	s.testQueryScopes = make(map[string]string)
@@ -145,6 +151,9 @@ func (s *portalServer) terminalSelection(r *http.Request, data map[string]string
 	for _, a := range s.testAccounts {
 		if id == a.AccountID && q.Get("terminal_scope") == "test" {
 			data["TestLedger"] = "true"
+			if s.standardReads[id] {
+				data["StandardReads"] = "true"
+			}
 			if s.testLedgerEvents {
 				data["TestLedgerEvents"] = "true"
 			}

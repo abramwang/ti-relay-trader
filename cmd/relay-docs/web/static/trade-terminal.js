@@ -436,7 +436,7 @@
   }
 
   function apiURL(path) {
-    if (testLedger && !path.startsWith("/v1/meridian/") && path !== "/v1/status" && path !== "/v1/accounts") {
+    if (testLedger && document.body.dataset.standardReads !== "true" && !path.startsWith("/v1/meridian/") && path !== "/v1/status" && path !== "/v1/accounts") {
       return "/terminal-ledger" + path;
     }
     return terminalPrefix + path;

@@ -191,6 +191,8 @@ class AccountReadiness:
     managed_account_id: str = ""
     last_heartbeat_at: str = ""
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    trade_date: str = ""
+    accepting_cancel_commands: bool | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "AccountReadiness":
@@ -221,6 +223,10 @@ class AccountReadiness:
             managed_account_id=_text(data, "managed_account_id"),
             last_heartbeat_at=_text(data, "last_heartbeat_at"),
             raw=dict(data),
+            trade_date=_text(data, "trade_date"),
+            accepting_cancel_commands=(
+                data["accepting_cancel_commands"] if isinstance(data.get("accepting_cancel_commands"), bool) else None
+            ),
         )
 
 
@@ -911,6 +917,16 @@ class SchemaCatalog:
 
     def supports(self, capability: str) -> bool:
         return str(capability).strip() in self.capabilities
+
+
+@dataclass(frozen=True)
+class AccountStatus:
+    """Service contract and health for one account, not permission to trade."""
+
+    account: Account
+    status: str
+    schema: SchemaCatalog
+    dependencies: Mapping[str, Mapping[str, Any]]
 
 
 @dataclass(frozen=True)

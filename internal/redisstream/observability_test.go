@@ -271,6 +271,8 @@ func TestGatewayStatusClassifiesHeartbeatAndBrokerNotReady(t *testing.T) {
 		"component_id":              "oc.huaxin.a1",
 		"component_role":            "broker_trader_gateway",
 		"counter_session_id":        "session-20260730-a",
+		"trade_date":                "20460816",
+		"managed_account_id":        "a1",
 		"state":                     "UP",
 		"state_text":                "running",
 		"redis_ready":               true,
@@ -288,6 +290,7 @@ func TestGatewayStatusClassifiesHeartbeatAndBrokerNotReady(t *testing.T) {
 		"protocol":     Protocol,
 		"message_type": "heartbeat",
 		"message_id":   "hb-1",
+		"trade_date":   "20460816",
 		"produced_at":  now.Add(-5 * time.Second).Format(time.RFC3339Nano),
 		"payload":      json.RawMessage(payload),
 	})
@@ -320,8 +323,16 @@ func TestGatewayStatusClassifiesHeartbeatAndBrokerNotReady(t *testing.T) {
 		status.BrokerReady == nil || !*status.BrokerReady ||
 		status.AcceptingCancelCommands == nil || !*status.AcceptingCancelCommands ||
 		!status.OrderEntryReady || status.BrokerSessionState != "ready" ||
-		status.CounterSessionID != "session-20260730-a" || status.CounterMode != "" {
+		status.CounterSessionID != "session-20260730-a" || status.CounterMode != "" || status.TradeDate != "2046-08-16" {
 		t.Fatalf("gateway status = %+v", status)
+	}
+	if stale := service.gatewayStatus(now.Add(time.Minute), true, command, ledger.GatewayIssue{}); stale.TradeDate != "" {
+		t.Fatal("stale heartbeat retained a current counter date")
+	}
+	other := command
+	other.account.AccountID = "other"
+	if sibling := service.gatewayStatus(now, true, other, ledger.GatewayIssue{}); sibling.TradeDate != "" {
+		t.Fatal("another account inherited a counter date")
 	}
 
 	status = service.gatewayStatus(now, true, command, ledger.GatewayIssue{

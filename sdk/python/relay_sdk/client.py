@@ -29,6 +29,7 @@ from .errors import (
 from .models import (
     Account,
     AccountReadiness,
+    AccountStatus,
     Asset,
     BatchCommandReceipt,
     BatchOrderOutcome,
@@ -132,12 +133,13 @@ class RelayClient:
         self.opener = opener or (request.build_opener() if trust_env else request.build_opener(request.ProxyHandler({})))
 
     def list_accounts(
-        self, *, environment: str | None = None, asset_class: str | None = None
+        self, *, environment: str | None = None, asset_class: str | None = None, require_profiled: bool = False
     ) -> list[Account]:
         """Discover securities accounts. Profile servers default to production.
 
         Explicit filters require server confirmation, never a retry without
         filters. They do not select a route for subsequent commands.
+        Set require_profiled for consumers that require account routing.
         """
         if environment not in (None, "production", "test", "all"):
             raise ValueError("environment must be production, test or all")
@@ -149,7 +151,7 @@ class RelayClient:
         mismatch = RelayError("unverified account list scope", code="ACCOUNT_SCOPE_MISMATCH")
         if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
             raise mismatch
-        if "scope" not in data and environment is None and asset_class is None:
+        if "scope" not in data and environment is None and asset_class is None and not require_profiled:
             # Pre-profile servers have no filter echo or guaranteed scope fields.
             legacy = [Account.from_dict(row) for row in rows]
             if (len({a.environment for a in legacy if a.environment}) > 1
@@ -157,7 +159,8 @@ class RelayClient:
                     or any(a.asset_class not in ("", "securities") or "performance_enabled" in a.raw for a in legacy)):
                 raise mismatch
             return legacy
-        if not isinstance(scope, Mapping) or not isinstance(scope.get("profiled"), bool):
+        if (not isinstance(scope, Mapping) or not isinstance(scope.get("profiled"), bool)
+                or (require_profiled and not scope["profiled"])):
             raise mismatch
         selected = scope.get("environment")
         allowed = (environment,) if environment else (("production",) if scope["profiled"] else ("production", "test"))
@@ -249,15 +252,52 @@ class RelayClient:
             raise RelayError("unverified lifecycle scope", code="ACCOUNT_SCOPE_MISMATCH")
         return data
 
+    def get_account_status(
+        self,
+        account_id: str | None = None,
+        *,
+        expected_environment: str,
+        required_capabilities: Iterable[str] = (),
+    ) -> AccountStatus:
+        """Check the selected securities account only. Never fall back to global status/schema."""
+        scope = self.account_id if account_id is None else account_id
+        if (not isinstance(scope, str) or not scope or scope != scope.strip() or scope in (".", "..")
+                or any(c in scope for c in "/%?#") or expected_environment not in ("production", "test")):
+            raise ValueError("explicit account and expected production/test environment required")
+        if isinstance(required_capabilities, str):
+            raise ValueError("required_capabilities must be a collection of names")
+        data = self._request("GET", f"/v1/accounts/{parse.quote(scope, safe='')}/status")
+        row = data.get("account")
+        if (not isinstance(row, Mapping) or row.get("account_id") != scope
+                or row.get("environment") != expected_environment or row.get("asset_class") != "securities"
+                or not all(isinstance(row.get(k), str) and row[k] and row[k] == row[k].strip()
+                           for k in ("broker_id", "gateway_id"))
+                or not all(isinstance(row.get(k), bool) for k in ("enabled", "trading_enabled", "simulated"))
+                or (expected_environment == "production" and row["simulated"])):
+            raise RelayError("unverified account status scope", code="ACCOUNT_SCOPE_MISMATCH")
+        status, checks, caps = data.get("status"), data.get("dependencies"), data.get("capabilities")
+        if (status not in ("ok", "degraded") or not isinstance(checks, Mapping)
+                or not {"database", "redis", "worker", "event_bridge"}.issubset(checks)
+                or not all(isinstance(c, Mapping) and isinstance(c.get("status"), str) and c["status"]
+                           for c in checks.values())
+                or (status == "ok" and any(c["status"] != "ok" or c.get("configured") is not True for c in checks.values()))
+                or not isinstance(caps, list) or not all(isinstance(c, str) and c.strip() for c in caps)):
+            raise RelayError("invalid account service status", code="INVALID_ACCOUNT_STATUS")
+        schema = self._check_capabilities(SchemaCatalog.from_dict(data), required_capabilities, TRADING_SCHEMA_VERSION)
+        return AccountStatus(Account.from_dict(row), status, schema, checks)
+
     def get_account_readiness(
         self,
         account_id: str | None = None,
         *,
         force: bool = False,
+        expected_account: Account | None = None,
     ) -> AccountReadiness:
         """Return account-level OC and order-entry readiness."""
 
         account_id = self._resolve_account(account_id)
+        if expected_account is not None and expected_account.account_id != account_id:
+            raise ValueError("expected_account does not match account_id")
         data = self._request(
             "GET",
             f"/v1/accounts/{parse.quote(account_id)}/readiness",
@@ -266,6 +306,11 @@ class RelayClient:
         row = data.get("readiness", data)
         if not isinstance(row, Mapping) or row.get("account_id") != account_id:
             raise RelayError("unverified readiness scope", code="ACCOUNT_SCOPE_MISMATCH")
+        if expected_account is not None and any(
+            not getattr(expected_account, k) or row.get(k) != getattr(expected_account, k)
+            for k in ("environment", "broker_id", "gateway_id")
+        ):
+            raise RelayError("readiness binding changed", code="ACCOUNT_SCOPE_MISMATCH")
         return AccountReadiness.from_dict(row)
 
     def verify_ready(
@@ -298,7 +343,10 @@ class RelayClient:
     ) -> SchemaCatalog:
         """Fail closed unless Relay advertises the required SDK contract."""
 
-        catalog = self.get_schema()
+        return self._check_capabilities(self.get_schema(), capabilities, schema_version)
+
+    @staticmethod
+    def _check_capabilities(catalog: SchemaCatalog, capabilities: Iterable[str], schema_version: str) -> SchemaCatalog:
         if schema_version and catalog.version != schema_version:
             raise RelayCapabilityError(
                 f"relay schema {catalog.version!r} is incompatible with required {schema_version!r}",
