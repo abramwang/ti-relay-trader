@@ -75,6 +75,9 @@ func (s *CurrentBaselineStore) ReadSources(ctx context.Context, deploymentEnviro
 	if err != nil {
 		return out, err
 	}
+	if err = out.SourceHealth.observeCommandInventory(ctx, tx, scope); err != nil {
+		return out, err
+	}
 	budget := 0
 	for _, resource := range []string{"asset", "positions", "orders", "fills"} {
 		q := CurrentBaselineQuerySources{MessageID: ids[resource], Commands: []CurrentBaselineArchive{}, Replies: []CurrentBaselineArchive{}}

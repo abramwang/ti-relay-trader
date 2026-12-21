@@ -89,10 +89,18 @@ func receiptProfile(values map[string]string) (config.Config, error) {
 }
 
 func runTestReceiptsReview(args []string, out io.Writer) error {
-	usage := errors.New("usage: relayctl test-receipts-review -config FILE -profile NAME -account ID [-refresh-batch KEY -activity-batch KEY -security-id SYMBOL.EXCHANGE -side B|S -price DECIMAL -qty N]")
+	usage := errors.New("usage: relayctl test-receipts-review -config FILE -profile NAME -account ID [-baseline-sources | -refresh-batch KEY -activity-batch KEY -security-id SYMBOL.EXCHANGE -side B|S -price DECIMAL -qty N]")
 	fs := flag.NewFlagSet("test-receipts-review", flag.ContinueOnError)
+	baseline := false
+	fs.BoolFunc("baseline-sources", "", func(value string) error {
+		if value != "true" || baseline {
+			return usage
+		}
+		baseline = true
+		return nil
+	})
 	values := receiptFlags(fs, usage, "refresh-batch", "activity-batch", "security-id", "side", "price", "qty")
-	if fs.Parse(args) != nil || fs.NArg() != 0 || (len(values) != 3 && len(values) != 9) ||
+	if fs.Parse(args) != nil || fs.NArg() != 0 || (len(values) != 3 && (len(values) != 9 || baseline)) ||
 		values["config"] == "" || values["profile"] == "" || values["account"] == "" {
 		return usage
 	}
@@ -105,6 +113,21 @@ func runTestReceiptsReview(args []string, out io.Writer) error {
 	result := map[string]any{
 		"account_id": values["account"], "profile": cfg.AccountProfile(), "environment": "test",
 		"read_only": true, "execution_authorized": false,
+	}
+	if baseline {
+		verify := worker.ProfileBindingCheckURL(cfg.Worker.HealthURL, string(cfg.Service.Environment), cfg.AccountProfile())
+		r, err := redisstream.ReviewTestBaselineSources(ctx, cfg, values["account"], verify)
+		if err != nil {
+			return errors.New("TEST baseline source binding or evidence unavailable; no action taken")
+		}
+		result["baseline_sources"] = r
+		if err := json.NewEncoder(out).Encode(result); err != nil {
+			return err
+		}
+		if len(r.Problems) > 0 {
+			return errors.New("TEST baseline source review found gaps; no action taken")
+		}
+		return nil
 	}
 	if len(values) == 9 {
 		qty, err := strconv.ParseInt(values["qty"], 10, 64)

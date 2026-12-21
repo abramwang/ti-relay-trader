@@ -36,6 +36,7 @@ type CurrentBaselineCheckpoint struct {
 // These are observations of the local archive/worker, not a Redis source epoch,
 // a page-count proof, or a broker sampling/event inclusion watermark.
 type CurrentBaselineSourceHealth struct {
+	CommandInventory                *CurrentBaselineCommandInventory    `json:"command_inventory,omitempty"`
 	ObservedAt                      time.Time                           `json:"observed_at"`
 	TrackingAvailable               bool                                `json:"tracking_available"`
 	ContinuityVerified              bool                                `json:"continuity_verified"`

@@ -122,28 +122,36 @@ func ReviewTestObligations(ctx context.Context, cfg config.Config, account strin
 }
 
 func reviewTestObligations(ctx context.Context, cfg config.Config, account string, preview *TestOrderPreview) (ledger.TestObligations, error) {
-	a, ok := testReceiptAccount(cfg, account)
-	if !ok || cfg.Database.DSN == "" || !strings.HasSuffix(cfg.Database.ExpectedName, "_test") {
-		return ledger.TestObligations{}, ledger.ErrLedgerCaptureBinding
-	}
-	pg, err := pgx.ParseConfig(cfg.Database.DSN)
-	opt, redisErr := redis.ParseURL(cfg.Redis.URL)
-	if err != nil || pg.Database != cfg.Database.ExpectedName || redisErr != nil {
-		return ledger.TestObligations{}, ledger.ErrLedgerCaptureBinding
-	}
-	db := stdlib.OpenDB(*pg)
-	defer db.Close()
-	binding := profileBinding(cfg, opt.DB, a.StreamPrefix)
-	q, err := ledger.BeginTestReceiptQuery(ctx, db, pg.Database, a.StreamPrefix, account, binding, false)
+	q, _, binding, closeReview, err := openTestReceiptReview(ctx, cfg, account)
 	if err != nil {
 		return ledger.TestObligations{}, err
 	}
-	defer q.Close()
+	defer closeReview()
 	report, err := q.ReviewObligations(ctx, binding)
 	if err == nil && preview != nil {
 		err = preview.readArchive(ctx, cfg, q, report)
 	}
 	return report, err
+}
+
+func openTestReceiptReview(ctx context.Context, cfg config.Config, account string) (*ledger.TestReceiptQuery, *redis.Options, string, func(), error) {
+	a, ok := testReceiptAccount(cfg, account)
+	if !ok || cfg.Database.DSN == "" || !strings.HasSuffix(cfg.Database.ExpectedName, "_test") {
+		return nil, nil, "", nil, ledger.ErrLedgerCaptureBinding
+	}
+	pg, err := pgx.ParseConfig(cfg.Database.DSN)
+	opt, redisErr := redis.ParseURL(cfg.Redis.URL)
+	if err != nil || pg.Database != cfg.Database.ExpectedName || redisErr != nil {
+		return nil, nil, "", nil, ledger.ErrLedgerCaptureBinding
+	}
+	db := stdlib.OpenDB(*pg)
+	binding := profileBinding(cfg, opt.DB, a.StreamPrefix)
+	q, err := ledger.BeginTestReceiptQuery(ctx, db, pg.Database, a.StreamPrefix, account, binding, false)
+	if err != nil {
+		db.Close()
+		return nil, nil, "", nil, err
+	}
+	return q, opt, binding, func() { q.Close(); db.Close() }, nil
 }
 
 type querySessionGuard struct {

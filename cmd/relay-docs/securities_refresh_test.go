@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -223,6 +224,48 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		t.Fatalf("published SDK: %v: %s", e, out)
 	}
 
+	review := func() redisstream.TestBaselineSources {
+		t.Helper()
+		r, err := redisstream.ReviewTestBaselineSources(ctx, h.receiver, id, h.verify)
+		if err != nil || r.Commands == nil || r.Commands.QueryRows != len(results) || r.Commands.TradeRows != 0 ||
+			len(r.History) != 5 || r.AllWritersVerified || r.ContinuityVerified {
+			t.Fatal("baseline review", r, err)
+		}
+		return r
+	}
+	pulse(today)
+	current := review()
+	if len(current.Problems) != 0 || current.HeartbeatID == "" || len(current.Unobserved) != 2 {
+		t.Fatal("unexpected evidence", current, current.Commands)
+	}
+	if _, err := redisstream.ReviewTestBaselineSources(ctx, other.receiver, other.account, other.verify); err == nil {
+		t.Fatal("7x24 admitted to daily baseline")
+	}
+	if !cache.Expire(ctx, streams.CmdTrade, time.Hour).Val() {
+		t.Fatal("unable to set fixture expiry")
+	}
+	if r := review(); !strings.Contains(strings.Join(r.Problems, ","), streams.CmdTrade+":stream_ttl_unverified") {
+		t.Fatal("temporary command stream accepted", r)
+	}
+	if !cache.Persist(ctx, streams.CmdTrade).Val() {
+		t.Fatal("unable to remove fixture expiry")
+	}
+	checks := 0
+	if _, err := redisstream.ReviewTestBaselineSources(ctx, h.receiver, id, func(ctx context.Context, proof string) error {
+		checks++
+		if checks == 2 {
+			return ledger.ErrLedgerCaptureBinding
+		}
+		return h.verify(ctx, proof)
+	}); err == nil || checks != 2 {
+		t.Fatal("changed source not rejected", checks, err)
+	}
+	pulse(yesterday)
+	if r := review(); !strings.Contains(strings.Join(r.Problems, ","), "snapshot_day_or_account_unverified") || r.HeartbeatID != "" {
+		t.Fatal("stale trading day", r)
+	}
+	pulse(today)
+
 	// Simulate the gap after EXEC and before archive commit. Even an OC
 	// acknowledgment cannot turn that gap into permission to issue a query.
 	if _, err := db.ExecContext(ctx, `ALTER TABLE raw_stream_messages ADD CONSTRAINT reject_refresh
@@ -242,6 +285,9 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		!strings.Contains(unknown, original.MessageID) || !strings.Contains(unknown, lost.ID) ||
 		cache.XAck(ctx, streams.CmdQuery, "oc", lost.ID).Val() != 1 {
 		t.Fatal("lost publication ambiguity", unknown)
+	}
+	if r := review(); !strings.Contains(strings.Join(r.Problems, ","), streams.CmdQuery+":history_archive_mismatch") {
+		t.Fatal("missing command hidden by OC ACK", r)
 	}
 	for _, key := range []string{"lost-receipt", "different"} {
 		if b := call("POST", path, key, "", 503); !strings.Contains(b, "history_archive_mismatch") {

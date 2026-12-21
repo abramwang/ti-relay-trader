@@ -2,6 +2,7 @@ package accountbaseline
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,47 @@ func registrationIntent(t *testing.T, id string) ledger.SecuritiesCommandIntent 
 		t.Fatal(err)
 	}
 	return ledger.SecuritiesCommandIntent{Environment: "test", AccountID: "00030484", StreamKey: a.Archive.Stream, Action: "order.submit", MessageID: id, IdempotencyKey: "shared-idempotency", Body: " \n" + string(body) + "\n"}
+}
+
+func TestCurrentAccountBaselinePhysicalCommandInventory(t *testing.T) {
+	db, ctx := sourceSchemaDatabase(t, true)
+	store, _ := ledger.NewCurrentBaselineStore(db)
+	scope := fixtureSources(t, 0).Scope
+	ids := map[string]string{"asset": "q1", "positions": "q2", "orders": "q3", "fills": "q4"}
+	src, err := store.ReadSources(ctx, "test", scope, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Assemble(src, "before-misindex", time.Now().UTC().Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := store.PublishCandidate(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trade := "relay:test:v1:huaxin:" + scope.GatewayID + ":cmd.trade"
+	for _, stream := range []string{trade, strings.TrimSuffix(trade, ":cmd.trade") + ":cmd.query", trade + "-other"} {
+		if _, err = db.ExecContext(ctx, `INSERT INTO raw_stream_messages(stream_key,stream_id,direction,stream_role,account_id,origin_message_id,body,body_text)
+VALUES($1,'101-0','out','hb','wrong-index','alias','{}','{}')`, stream); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.CollectionID = "stale"
+	if _, err = store.PublishCandidate(ctx, c); !errors.Is(err, ledger.ErrCurrentBaselineStale) {
+		t.Fatal("published after misindexed physical write", err)
+	}
+	v, err := store.CheckValidity(ctx, "test", scope, m.BaselineID)
+	if err != nil || v.Status != "invalidated" || !strings.Contains(strings.Join(v.Reasons, ","), "command_inventory_changed") {
+		t.Fatal(v, err)
+	}
+	i := v.SourceHealth.CommandInventory
+	if i.TradeRows != 1 || i.QueryRows != 1 || i.InvalidRows != 2 || i.ArchivedWithoutRegistration != 1 || i.DuplicateMessageIDs != 1 || i.Matched != 0 {
+		t.Fatal(i)
+	}
+	if m.SourceHealth.CommandInventory.TradeRows != 0 || v.SourceHealth.ContinuityVerified {
+		t.Fatal("historical data changed or false continuity")
+	}
 }
 
 func TestCurrentAccountBaselineRegisteredCommandLifecycle(t *testing.T) {
@@ -76,6 +118,7 @@ func TestCurrentAccountBaselineRegisteredCommandLifecycle(t *testing.T) {
 	}
 	store, _ := ledger.NewCurrentBaselineStore(db)
 	scope := fixtureSources(t, 0).Scope
+	scope.GatewayID = "old-gateway" // registrationIntent uses this physical route
 	ids := map[string]string{"asset": "q1", "positions": "q2", "orders": "q3", "fills": "q4"}
 	src, err := store.ReadSources(ctx, "test", scope, ids)
 	if err != nil {
@@ -83,6 +126,9 @@ func TestCurrentAccountBaselineRegisteredCommandLifecycle(t *testing.T) {
 	}
 	if len(src.TradeCommands.Registrations) != 1 || len(src.TradeCommands.Archives) != 0 {
 		t.Fatal("unarchived command disappeared")
+	}
+	if inv := src.SourceHealth.CommandInventory; inv == nil || inv.Registered != 1 || inv.Undispatched != 1 || inv.Matched != 0 {
+		t.Fatal("missing pre-dispatch evidence", inv)
 	}
 	c, err := Assemble(src, "registered", time.Now().UTC().Add(-time.Minute))
 	if err != nil {
@@ -138,6 +184,10 @@ CREATE TRIGGER fail_command_archive BEFORE INSERT ON raw_stream_messages FOR EAC
 	if err != nil || unknown.State != "dispatch_unknown" {
 		t.Fatal("partial completion", unknown, err)
 	}
+	src, err = store.ReadSources(ctx, "test", scope, ids)
+	if err != nil || src.SourceHealth.CommandInventory.DispatchUnknown != 1 || src.SourceHealth.CommandInventory.Published != 0 {
+		t.Fatal("unknown dispatch counted as publication", src.SourceHealth, err)
+	}
 	if _, err = db.ExecContext(ctx, `DROP TRIGGER fail_command_archive ON raw_stream_messages`); err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +207,24 @@ CREATE TRIGGER fail_command_archive BEFORE INSERT ON raw_stream_messages FOR EAC
 	published, err := journal.Get(ctx, r.AccountID, r.Action, r.IdempotencyKey)
 	if err != nil || published.State != "published" {
 		t.Fatal(published, err)
+	}
+	src, err = store.ReadSources(ctx, "test", scope, ids)
+	if err != nil || src.SourceHealth.CommandInventory.Matched != 1 || len(src.SourceHealth.CommandInventory.Reasons()) != 0 {
+		t.Fatal("original not matched", src.SourceHealth, err)
+	}
+	if _, err = db.ExecContext(ctx, `UPDATE raw_stream_messages SET body_text=trim(both E' \n' from body_text) WHERE stream_key=$1`, r.StreamKey); err != nil {
+		t.Fatal(err)
+	}
+	src, err = store.ReadSources(ctx, "test", scope, ids)
+	if err != nil || src.SourceHealth.CommandInventory.PublicationConflicts != 1 || src.SourceHealth.CommandInventory.Matched != 0 {
+		t.Fatal("changed bytes treated as original", src.SourceHealth, err)
+	}
+	if _, err = db.ExecContext(ctx, `DELETE FROM raw_stream_messages WHERE stream_key=$1`, r.StreamKey); err != nil {
+		t.Fatal(err)
+	}
+	src, err = store.ReadSources(ctx, "test", scope, ids)
+	if err != nil || src.SourceHealth.CommandInventory.PublishedWithoutArchive != 1 || src.SourceHealth.CommandInventory.Matched != 0 {
+		t.Fatal("publication without original", src.SourceHealth, err)
 	}
 	page, err := store.Page(ctx, scope, m.BaselineID, "commands", "", 10)
 	if err != nil || !strings.Contains(string(page.Items[0]), "registered_not_dispatched") {
@@ -227,11 +295,26 @@ func registeredSubmit(id string) trading.SubmitOrderRequest {
 	return trading.SubmitOrderRequest{AccountID: "00030484", GatewayOrderID: id, ClientOrderID: id, IdempotencyKey: "idem-" + id, Symbol: "000001", Exchange: trading.ExchangeSZ, TradeSide: trading.TradeSideBuy, BusinessType: trading.BusinessTypeStock, Qty: 100, Price: 10.125, TradeDate: "2026-11-19"}
 }
 
+// The baseline fixtures deliberately stop at migration 58 to exercise partial
+// upgrades. Real orderflow now consults the traffic policy even with no limits.
+func registeredOrderflowDatabase(t *testing.T) (*sql.DB, context.Context) {
+	t.Helper()
+	db, ctx := sourceSchemaDatabase(t, true)
+	schema, err := os.ReadFile("../../migrations/postgres/000071_order_traffic_settings.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, string(schema)); err != nil {
+		t.Fatal(err)
+	}
+	return db, ctx
+}
+
 func TestCurrentAccountBaselineRegisteredOrderflow(t *testing.T) {
 	for _, action := range []string{"submit", "batch", "cancel"} {
 		for _, lost := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/lost=%t", action, lost), func(t *testing.T) {
-				db, ctx := sourceSchemaDatabase(t, true)
+				db, ctx := registeredOrderflowDatabase(t)
 				repo := ledger.NewRepository(db)
 				journal, err := repo.SecuritiesCommandStore("postgres")
 				if err != nil {
@@ -320,7 +403,7 @@ func TestCurrentAccountBaselineRegisteredOrderflow(t *testing.T) {
 }
 
 func TestCurrentAccountBaselineRegisteredNoSendWithoutSchema(t *testing.T) {
-	db, ctx := sourceSchemaDatabase(t, true)
+	db, ctx := registeredOrderflowDatabase(t)
 	repo := ledger.NewRepository(db)
 	journal, err := repo.SecuritiesCommandStore("postgres")
 	if err != nil {

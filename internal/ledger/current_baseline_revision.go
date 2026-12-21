@@ -169,6 +169,13 @@ func (s *CurrentBaselineStore) CheckValidity(ctx context.Context, deploymentEnvi
 		if err != nil {
 			return out, err
 		}
+		if err = out.SourceHealth.observeCommandInventory(ctx, tx, scope); err != nil {
+			return out, err
+		}
+		if original, now := m.SourceHealth.CommandInventory, out.SourceHealth.CommandInventory; original != nil && (now == nil || *original != *now) {
+			out.Status = "invalidated"
+			out.Reasons = append(out.Reasons, "command_inventory_changed")
+		}
 		out.Reasons = append(out.Reasons, out.SourceHealth.Reasons...)
 	}
 	out.Reasons = append(out.Reasons, "coverage_unverified", "query_effects_unreconciled", "source_health_unverified", "validity_policy_unset")

@@ -749,7 +749,7 @@ func usage() {
   performance-scope-check  Compare API account scope to the catalog ledger read-only (-config FILE -account ID -expect-scope SHA256)
   account-handoff-check Compare existing securities receipts read-only (-config FILE -profile NAME -legacy-config FILE [-verify-history])
   test-receipts-prepare Review TEST intake or bind existing receipts (-config FILE -profile NAME -legacy-config FILE [-bind-digest SHA256])
-  test-receipts-review  Read TEST ledger obligations and optionally compare a manual order with archived query results (never sends)
+  test-receipts-review  Read TEST obligations, compare a manual order or verify -baseline-sources against Redis (never sends)
   test-order-access     Verify or provision a private Huaxin TEST trial sender offline (never sends)
   test-order-trial      Check a local Huaxin TEST buy/cancel trial (no publication by default)
   test-receipts-query   Inspect a Huaxin TEST query or pair (-config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh|activity [-after-orders-heartbeat ID] [-execute])

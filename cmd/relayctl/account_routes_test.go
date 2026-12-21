@@ -50,10 +50,21 @@ func TestAccountRoutesCheckExample(t *testing.T) {
 
 func TestReceiptsReviewRejectsWritesAndOrdinaryProfiles(t *testing.T) {
 	base := []string{"-config", "../../config/account-routes.example.yaml", "-profile", "securities-live", "-account", "live-001"}
-	for _, extra := range [][]string{nil, {"-account", "other"}, {"-execute"}, {"-bind-digest", "test"}, {"-config", "another"}, {"extra"}} {
+	for _, extra := range [][]string{nil, {"-account", "other"}, {"-execute"}, {"-bind-digest", "test"}, {"-config", "another"}, {"extra"}, {"-baseline-sources"}} {
 		var out bytes.Buffer
 		if err := runTestReceiptsReview(append(base, extra...), &out); err == nil || out.Len() != 0 {
 			t.Fatal("invalid review produced a report", extra)
+		}
+	}
+}
+
+func TestReceiptsBaselineRejectsMixedModes(t *testing.T) {
+	base := []string{"-config", "not-opened", "-profile", "p", "-account", "a", "-baseline-sources"}
+	for _, extra := range [][]string{{"-baseline-sources"}, {"-baseline-sources=false"}, {"-execute"},
+		{"-refresh-batch", "a", "-activity-batch", "b", "-price", "1", "-qty", "1", "-security-id", "600000.SH", "-side", "B"}} {
+		var out bytes.Buffer
+		if err := runTestReceiptsReview(append(base, extra...), &out); err == nil || !strings.HasPrefix(err.Error(), "usage:") || out.Len() != 0 {
+			t.Fatal("mixed review reached configuration", extra, err)
 		}
 	}
 }

@@ -79,6 +79,19 @@ relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$A
 
 先核对 `collection.asset` 和 `collection.positions` 的状态、消息与 entry ID，再看 `job_status`。顶层 `command_published=true` 只表示本次至少一条确定发出，`null` 表示不能确定，均不代表基线可用。出现 `unknown`、第二条缺失或 `job_status=unconfirmed` 时先核对原批次及运行编号；不要改批次或改用其他入口重试。没有完整来源保留缺口。
 
+### 执行前来源核对
+
+**普通仿真专用的本机运维检查，源码待部署。** 使用原收件目录、配置与位点。默认的 `test-receipts-review` 仍只查账本；显式加以下参数才连接只读 Redis、校验运行中的收件器。不能混用人工预览参数，不接受 `-execute`，不发柜台查询、报撤或 ACK，不改位点、基线或调度。
+
+```bash
+relayctl test-receipts-review -config "$CATALOG" -profile "$PROFILE" -account 00030484 -baseline-sources
+```
+
+- 只接受已启用按户快照、网关同号的华鑫日盘仿真收件配置，不接受生产、7×24 或期货。需要已绑定的真实 reply 位点。来源、权限或基础证据无法确认时非零退出，不把失败解释为空账本。
+- 查看 `baseline_sources.commands` 的登记、已发未确认、发布及逐笔匹配数；`ledger` 给出未决命令、订单及撤单。旧报撤缺少发送前登记单列，不能推断重复执行或自动补发。
+- `history` 按流列出两条命令流、reply/event/dlq 原文比对结果。历史被移除、PG 归档与 Redis 不同、位点不符、命令组未排空、存在过期时间等列入 `problems`，打印报告后非零退出。没有可对照记录的可选输出列入 `unobserved_outputs`，不能解释为历史从无订单或异常。
+- 心跳按最新原文、柜台日及查询就绪规则单独检查。15:30 后普通 OC 计划停止，旧心跳可出现 `gateway_not_query_ready`；保留历史比对结果，等下一窗口复核，不据此重启或更换来源。无差异也不等于全历史连续、所有写入路径已覆盖或获得执行授权。
+
 ## 分组绩效读取
 
 仅用于隔离核验，按逻辑账户逐户操作。在分组接口调用 `client.get_performance_scope(account_id=account_id)` 取得 `scope_sha256`。使用待核对的分组清单在本机比对同一户：
