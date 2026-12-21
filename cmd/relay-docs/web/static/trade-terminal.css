@@ -4195,6 +4195,15 @@ tr.selected,
 .trade-settings h2 { font-size: 16px; margin: 0; }
 .traffic-meta { color: var(--muted-soft); padding-bottom: 12px; flex-wrap: wrap; }
 .traffic-meta strong { color: var(--text); overflow-wrap: anywhere; }
+.paper-connection { border-top: 1px solid var(--line); padding: 12px 0; color: var(--muted-soft); }
+.paper-connection > div, .paper-connection dl > div {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 4px; flex-wrap: wrap;
+}
+.paper-connection dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 6px 20px; margin: 10px 0; }
+.paper-connection dd { margin: 0; font-weight: 600; }
+.paper-connection code { font-size: 12px; overflow-wrap: anywhere; }
+.paper-connection [data-state="ok"] { color: #67d4ba; }
+.paper-connection [data-state="warn"] { color: var(--warning); }
 .traffic-totals { padding: 12px 0; border-block: 1px solid var(--line); margin-bottom: 12px; flex-wrap: wrap; }
 .trade-settings input { background: var(--canvas); color: var(--text); border: 1px solid var(--line); border-radius: 4px; color-scheme: dark; width: 120px; text-align: right; height: 32px; padding: 4px 8px; }
 .trade-settings label { flex-wrap: wrap; }

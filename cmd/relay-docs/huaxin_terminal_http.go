@@ -14,11 +14,12 @@ import (
 type hxView struct {
 	Account string `json:"account"`
 	traffic.State
-	Gateway  redisstream.HuaxinTerminalState `json:"gateway"`
-	Targets  []hxTarget                      `json:"targets"`
-	Excluded map[string]string               `json:"cancel_exclusions,omitempty"`
-	Key      string                          `json:"key"`
-	Logs     []hxRecord                      `json:"logs"`
+	Gateway          redisstream.HuaxinTerminalState `json:"gateway"`
+	HeartbeatMatched bool                            `json:"heartbeat_checkpoint_matched,omitempty"`
+	Targets          []hxTarget                      `json:"targets"`
+	Excluded         map[string]string               `json:"cancel_exclusions,omitempty"`
+	Key              string                          `json:"key"`
+	Logs             []hxRecord                      `json:"logs"`
 }
 
 func (t *hxTerminal) snapshot(ctx context.Context) hxView {
@@ -29,17 +30,23 @@ func (t *hxTerminal) snapshot(ctx context.Context) hxView {
 	h, gatewayErr := t.gateway(ctx, conn)
 	t.day = h.TradeDate
 	state, err := t.scope().Snapshot(ctx, t.db)
-	v := hxView{Account: t.account, State: state}
+	v := hxView{Account: t.account, State: state, Gateway: h}
 	if err != nil {
 		v.Problem = err.Error()
 		return v
 	}
-	v.Gateway = h
 	repo := ledger.NewRepository(t.db)
+	if h.Heartbeat != "" && len(t.receiver.Accounts) == 1 {
+		streams := redisstream.NewStreams(t.receiver.Accounts[0].StreamPrefix)
+		cp, cpErr := repo.GetStreamCheckpoint(ctx, streams.HB)
+		v.HeartbeatMatched = cpErr == nil && h.MatchesHeartbeatCheckpoint(cp)
+	}
 	if gatewayErr != nil {
 		v.Problem = gatewayErr.Error()
+	} else if !h.Broker {
+		v.Problem = "华鑫 OC 心跳正常，交易柜台未就绪，报撤暂不可用"
 	} else if t.day == "" {
-		v.Problem = "等待华鑫柜台登录交易日，报撤暂不可用"
+		v.Problem = "华鑫交易柜台已连接，登录交易日未核实，报撤暂不可用"
 	} else if v.Problem == "" && t.receiver.AllowFirstAssetQuery() {
 		// New accounts can have a live gateway but no reply checkpoint.
 		// This is only a UI hint. Publishing still checks the full intake.

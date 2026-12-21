@@ -51,7 +51,8 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	defer h.log.Close()
 	conn := c.Conn()
 	defer conn.Close()
-	if v := h.snapshot(ctx); v.Day != "2026-12-16" || !v.Gateway.Cancel || !v.Gateway.Submit || v.Day != v.Gateway.TradeDate {
+	if v := h.snapshot(ctx); v.Day != "2026-12-16" || !v.Gateway.Cancel || !v.Gateway.Submit || v.Day != v.Gateway.TradeDate ||
+		v.Gateway.Heartbeat != "fresh" || v.Gateway.OrderSnapshotReady == nil || !*v.Gateway.OrderSnapshotReady || v.HeartbeatMatched {
 		t.Fatal("ordinary simulator ignored login day", v.Day, v.Gateway)
 	}
 	for _, a := range []string{"submit", "cancel", "cancel-all"} {
@@ -234,8 +235,33 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	if err := c.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": undated}}).Err(); err != nil {
 		t.Fatal(err)
 	}
-	if v := h.snapshot(ctx); v.Day != "" || v.Gateway.Cancel || v.Gateway.Submit || len(v.Targets) != 0 || v.Counts != nil {
+	if v := h.snapshot(ctx); v.Day != "" || v.Gateway.Cancel || v.Gateway.Submit || len(v.Targets) != 0 || v.Counts != nil || !strings.Contains(v.Problem, "交易日未核实") {
 		t.Fatal("missing counter date inherited old state", v.Day, v.Gateway)
+	}
+	offline := strings.NewReplacer(`"hb-1"`, `"not-ready"`, `"broker_ready":true`, `"broker_ready":false`, `"order_snapshot_ready":true`, `"order_snapshot_ready":false`).Replace(body)
+	if err := c.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": offline}}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if v := h.snapshot(ctx); v.Day != "" || v.Gateway.Broker || v.Gateway.Cancel || v.Gateway.Submit || v.Gateway.Heartbeat != "fresh" ||
+		v.Gateway.CredentialVersion != 1 || v.Gateway.OrderSnapshotReady == nil || *v.Gateway.OrderSnapshotReady || !strings.Contains(v.Problem, "交易柜台未就绪") {
+		t.Fatal("live process confused with logged-in broker", v.Gateway, v.Problem)
+	}
+	var old map[string]any
+	if err := json.Unmarshal([]byte(body), &old); err != nil {
+		t.Fatal(err)
+	}
+	old["message_id"] = "expired"
+	old["produced_at"] = time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339Nano)
+	stale, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": string(stale)}}).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if v := h.snapshot(ctx); v.Day != "" || v.Gateway.Session != "" || v.Gateway.Heartbeat != "stale" || v.Gateway.At.IsZero() || v.Gateway.OrderSnapshotReady != nil ||
+		v.Gateway.Broker || v.Gateway.Cancel || v.Gateway.Submit || v.Gateway.CredentialVersion != 0 || !strings.Contains(v.Problem, "已过期") {
+		t.Fatal("stale heartbeat restored execution state", v.Gateway, v.Problem)
 	}
 	// The 7x24 login may be decades away from Shanghai time.
 	h.receiver.Accounts[0].CounterTradeDate = true

@@ -5,6 +5,8 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
   const prefix = document.body.dataset.terminalPrefix || "";
   let id = "", view = null, busy = false, epoch = 0, loading = null;
   let readError = "";
+  let editorRevision = null;
+  const outdated = () => paper && dialog.open && view && editorRevision !== view.revision;
   const current = () => id && id === account();
   const active = () => current() && view && !view.problem && view.counts && view.revision > 0;
   const currentOrders = () => current() && !!view?.day && ordersDay() === view.day;
@@ -46,13 +48,13 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
     sync();
   }
   function sync() {
-    el("trafficSave").disabled = busy || !view;
+    el("trafficSave").disabled = busy || !view || !!outdated();
     if (paper) {
       el("paperPause").disabled = busy || !view?.revision;
       el("paperPause").textContent = view?.paused ? "恢复报单" : "暂停报单";
       el("paperBalances").disabled = el("paperActivity").disabled = busy || !view;
       syncCancel();
-      el("paperRateCheck").disabled = busy || !view?.revision;
+      el("paperRateCheck").disabled = busy || !view?.revision || !!outdated();
     }
     changed();
   }
@@ -71,9 +73,36 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
     if (!res.ok) throw new Error(data.message || "读取失败");
     return data;
   }
-  function render(edit) {
+  function renderConnection() {
+    const h = view.gateway || {};
+    const fresh = h.heartbeat === "fresh";
+    const stale = h.heartbeat === "stale";
+    function set(id, text, state = "") {
+      el(id).textContent = text;
+      el(id).dataset.state = state;
+    }
+    const clock = new Date(h.at);
+    const stamp = (fresh || stale) && Number.isFinite(clock.valueOf())
+      ? clock.toLocaleString("sv-SE", {timeZone:"Asia/Shanghai",hour12:false}) : "";
+    set("paperBroker", !fresh ? "交易连接待核实" : h.broker ? "交易连接成功" : "交易柜台未就绪",
+      fresh && h.broker ? "ok" : "warn");
+    set("paperHeartbeat", (fresh ? "OC 心跳 " : stale ? "心跳已过期 " : "心跳未核实") + stamp, fresh ? "" : "warn");
+    set("paperCheckpoint", view.heartbeat_checkpoint_matched ? "一致" : "待核对");
+    set("paperCredential", fresh && h.credential_version > 0 ? "已加载 v"+h.credential_version : "未核实");
+    set("paperSession", fresh && h.session || "--");
+    set("paperSwitch", !view.revision ? "未设置" : view.paused ? "已暂停" : "未暂停", view.paused ? "warn" : "");
+    for (const [id, ready, yes, no] of [
+      ["paperSnapshot", h.order_snapshot_ready, "就绪", "未就绪"],
+      ["paperSubmit", h.submit, "开放", "未开放"],
+      ["paperCancel", h.cancel, "开放", "未开放"]
+    ]) {
+      if (!fresh || typeof ready !== "boolean") set(id, "未核实");
+      else set(id, ready ? yes : no, ready ? "ok" : "warn");
+    }
+  }
+  function render(edit, problemChanged) {
     el("trafficEditor").hidden = false;
-    el("trafficDay").textContent = view.day;
+    el("trafficDay").textContent = view.day || "--";
     const c = view.counts;
     el("trafficTotal").textContent = c ? c.orders + c.cancels : "--";
     el("trafficCurrentRatio").textContent = c?.orders ? (100 * c.cancels / c.orders).toFixed(2) + "%" : "--";
@@ -81,14 +110,21 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
       el("traffic"+field).textContent = view.counts?.[key] ?? "--";
     }
     if (edit) {
+      editorRevision = view.revision;
       el("trafficDaily").value = view.limits.daily;
       el("trafficSecond").value = view.limits.second;
       el("trafficRatio").value = view.limits.cancel_bp / 100;
-      notice(view.revision ? (view.problem || "当前设置已生效") : "未启用 · 保存后对本账户全部申报生效", !!view.problem);
+    }
+    if (outdated()) {
+      notice("账户设置已在其他位置变更，请重新打开设置核对", true);
+    } else if (edit || problemChanged) {
+      notice(view.problem || (view.revision ? "当前设置已生效" : "未启用 · 保存后对本账户全部申报生效"), !!view.problem);
     }
     if (paper && dialog.open) {
-      el("paperLog").textContent = (view.logs || []).slice().reverse()
+      renderConnection();
+      const logs = (view.logs || []).slice().reverse()
         .map(row => row.at.slice(0,19).replace("T"," ")+"  "+row.category+"  "+row.message).join("\n");
+      if (el("paperLog").textContent !== logs) el("paperLog").textContent = logs;
     }
   }
   async function load(edit = false) {
@@ -99,10 +135,11 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
       const data = await request();
       if (seq !== epoch || !current()) return;
       if (data.account !== id || !data.limits) throw new Error("账户不匹配");
-      const first = !view;
+      const problemChanged = !!readError || view?.problem !== data.problem;
+      const first = !view && (!dialog.open || editorRevision === null);
       view = data;
       readError = "";
-      render(edit || first);
+      render(edit || first, problemChanged);
     } catch (err) {
       if (seq !== epoch) return;
       clearView(err.message);
@@ -115,10 +152,12 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
     e.preventDefault();
     if (id !== account()) { clearView(); id = account(); }
     if (!id) return toast("请先选择账户", "error");
+    editorRevision = null;
     const paperAccount = scope === "test" && JSON.parse(document.body.dataset.testDirectory).find(a=>a.account_id===id);
     el("trafficAccount").textContent = (paperAccount?.alias || ({production:"实盘",test:"华鑫仿真",futures:"期货仿真"})[scope])+" · "+id;
     dialog.showModal();
     if (!busy) {
+      if (paper) el("trafficEditor").hidden = true;
       if (!view) {
         notice("正在读取申报设置");
         if (loading === epoch) return;
@@ -164,6 +203,7 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
   document.querySelectorAll(".trade-settings [data-dismiss]").forEach(b=>b.addEventListener("click",()=>b.closest("dialog").close()));
   el("trafficLimits").onsubmit = e=>{
     e.preventDefault();
+    if (outdated()) return;
     const limits = {daily:el("trafficDaily").valueAsNumber,second:el("trafficSecond").valueAsNumber,
       cancel_bp:Math.round(el("trafficRatio").valueAsNumber*100)};
     if (scope==="production" && !confirm("修改实盘账户 "+id+" 的全部申报阈值？")) return;
@@ -176,7 +216,7 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
     };
     el("paperBalances").onclick = ()=>act("balances");
     el("paperActivity").onclick = ()=>act("activity");
-    el("paperRateCheck").onclick = ()=>act("rate-check");
+    el("paperRateCheck").onclick = ()=>{ if (!outdated()) act("rate-check"); };
     el("paperCancelAll").onclick = ()=>{
       const rows = view?.targets;
       if (!currentOrders() || !active() || !rows?.length || !view.key || !view.gateway.cancel) return;
@@ -187,7 +227,7 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
         act("cancel-all",{target:view.key});
       }
     };
-    setInterval(()=>{if (!document.hidden && !busy && !dialog.open) load();}, 5000);
+    setInterval(()=>{if (!document.hidden && !busy) load();}, 5000);
   }
   window.addEventListener("pagehide",()=>clearView());
   return {

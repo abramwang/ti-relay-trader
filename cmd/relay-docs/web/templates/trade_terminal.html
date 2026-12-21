@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{if .FuturesOnly}}relay期货量化交易系统{{else}}Relay Trader - 交易终端{{end}}</title>
-  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261220-9">
+  <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/trade-terminal.css?v=20261221-1">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/futures-account.css?v=20261209-2">
   <link rel="stylesheet" href="{{.TerminalPrefix}}/assets/research-costs.css?v=20261114-1">
 </head>
@@ -1103,8 +1103,22 @@
   </div>
   <dialog class="trade-settings" id="trafficSettings" aria-labelledby="trafficTitle">
     <header><h2 id="trafficTitle">设置 · 申报阈值</h2><button type="button" data-dismiss aria-label="关闭">×</button></header>
-    <div class="traffic-meta"><strong id="trafficAccount"></strong><span id="trafficDay"></span></div>
+    <div class="traffic-meta"><strong id="trafficAccount"></strong><span>{{if .PaperTrading}}柜台日 {{end}}<span id="trafficDay"></span></span></div>
     <section id="trafficEditor" hidden>
+      {{if .PaperTrading}}
+      <section class="paper-connection" aria-label="华鑫交易连接">
+        <div><strong id="paperBroker"></strong><span id="paperHeartbeat"></span></div>
+        <dl>
+          <div><dt>心跳位点</dt><dd id="paperCheckpoint"></dd></div>
+          <div><dt>登录凭据</dt><dd id="paperCredential"></dd></div>
+          <div><dt>订单快照</dt><dd id="paperSnapshot"></dd></div>
+          <div><dt>Relay 报单</dt><dd id="paperSwitch"></dd></div>
+          <div><dt>OC 报单</dt><dd id="paperSubmit"></dd></div>
+          <div><dt>OC 撤单</dt><dd id="paperCancel"></dd></div>
+        </dl>
+        <div>会话 <code id="paperSession"></code></div>
+      </section>
+      {{end}}
       <div class="traffic-totals">
         <span>累计申报 <strong id="trafficTotal">--</strong></span>
         <span>报单 <strong id="trafficOrders">--</strong></span><span>撤单 <strong id="trafficCancels">--</strong></span>
@@ -1142,7 +1156,7 @@
   <script defer src="{{.TerminalPrefix}}/assets/futures-trading-control.js?v=20261209-1"></script>
   <script defer src="{{.TerminalPrefix}}/assets/futures-execution.js?v=20261220-5"></script>
   {{end}}
-  <script defer src="{{.TerminalPrefix}}/assets/trade-controls.js?v=20261220-8"></script>
+  <script defer src="{{.TerminalPrefix}}/assets/trade-controls.js?v=20261221-1"></script>
   <script defer src="{{.TerminalPrefix}}/assets/trade-terminal.js?v=20261220-10"></script>
   {{if $testFutures}}
   <script defer src="{{.TerminalPrefix}}/assets/futures-command-history.js?v=20261208-2"></script>

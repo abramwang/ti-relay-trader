@@ -1,6 +1,7 @@
 package redisstream
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,38 @@ import (
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/ledger"
 )
+
+func TestHuaxinHeartbeatCheckpointEvidence(t *testing.T) {
+	state := HuaxinTerminalState{hbKey: "test:one:hb", hbID: "100-0", hbDigest: "sample-body-digest", binding: "sample-binding"}
+	cp := ledger.StreamCheckpoint{StreamKey: state.hbKey, Role: SuffixHB, LastStreamID: state.hbID,
+		Metadata: map[string]any{"profile_binding_sha256": state.binding, "profile_body_sha256": state.hbDigest}}
+	if !state.MatchesHeartbeatCheckpoint(cp) {
+		t.Fatal("matching evidence rejected")
+	}
+	for name, change := range map[string]func(*ledger.StreamCheckpoint){
+		"account": func(x *ledger.StreamCheckpoint) { x.StreamKey = "test:two:hb" },
+		"role":    func(x *ledger.StreamCheckpoint) { x.Role = SuffixReply },
+		"older":   func(x *ledger.StreamCheckpoint) { x.LastStreamID = "99-0" },
+		"newer":   func(x *ledger.StreamCheckpoint) { x.LastStreamID = "101-0" },
+		"unknown": func(x *ledger.StreamCheckpoint) { x.Metadata = nil },
+		"binding": func(x *ledger.StreamCheckpoint) {
+			x.Metadata = map[string]any{"profile_body_sha256": state.hbDigest, "profile_binding_sha256": "other"}
+		},
+		"body": func(x *ledger.StreamCheckpoint) {
+			x.Metadata = map[string]any{"profile_binding_sha256": state.binding, "profile_body_sha256": "other"}
+		},
+	} {
+		changed := cp
+		change(&changed)
+		if state.MatchesHeartbeatCheckpoint(changed) {
+			t.Errorf("accepted mismatched %s", name)
+		}
+	}
+	raw, err := json.Marshal(state)
+	if err != nil || strings.Contains(string(raw), "sample-") || strings.Contains(string(raw), state.hbID) || strings.Contains(string(raw), state.hbKey) {
+		t.Fatal("internal checkpoint identity exposed", err)
+	}
+}
 
 func TestProfileHeartbeatRequiresOwnCurrentEvidence(t *testing.T) {
 	cfg := config.Default()

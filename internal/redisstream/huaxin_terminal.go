@@ -18,13 +18,24 @@ import (
 // HuaxinTerminalState is an observation, not an execution credential. The
 // actual publishing connection has to repeat these checks inside WATCH.
 type HuaxinTerminalState struct {
-	Session           string    `json:"session"`
-	TradeDate         string    `json:"trade_date,omitempty"`
-	CredentialVersion int64     `json:"credential_version,omitempty"`
-	At                time.Time `json:"at"`
-	Broker            bool      `json:"broker"`
-	Submit            bool      `json:"submit"`
-	Cancel            bool      `json:"cancel"`
+	Session                        string    `json:"session"`
+	TradeDate                      string    `json:"trade_date,omitempty"`
+	CredentialVersion              int64     `json:"credential_version,omitempty"`
+	At                             time.Time `json:"at"`
+	Heartbeat                      string    `json:"heartbeat,omitempty"`
+	OrderSnapshotReady             *bool     `json:"order_snapshot_ready,omitempty"`
+	Broker                         bool      `json:"broker"`
+	Submit                         bool      `json:"submit"`
+	Cancel                         bool      `json:"cancel"`
+	hbKey, hbID, hbDigest, binding string
+}
+
+// MatchesHeartbeatCheckpoint compares only this observation. A different
+// entry may simply be newer; this does not attest the reply/event streams.
+func (s HuaxinTerminalState) MatchesHeartbeatCheckpoint(cp ledger.StreamCheckpoint) bool {
+	return s.hbKey != "" && s.hbID != "" && s.binding != "" && s.hbDigest != "" &&
+		cp.Role == SuffixHB && cp.StreamKey == s.hbKey && cp.LastStreamID == s.hbID &&
+		cp.Metadata["profile_binding_sha256"] == s.binding && cp.Metadata["profile_body_sha256"] == s.hbDigest
 }
 
 // Both Huaxin simulators publish the login TradingDay in R3. It can be
@@ -67,20 +78,26 @@ func InspectHuaxinTerminal(ctx context.Context, conn *redis.Conn, cfg config.Con
 	if err != nil || at.IsZero() || hb.ManagedAccountID != account {
 		return state, errors.New("华鑫仿真心跳格式或账户不匹配")
 	}
+	body, _ := bodyString(rows[0].Values["body"])
+	state = HuaxinTerminalState{
+		At: at, Heartbeat: "fresh", hbKey: s.HB, hbID: rows[0].ID,
+		hbDigest: profileDigest(body), binding: profileBinding(cfg, opts.DB, a.StreamPrefix),
+	}
 	if now.Sub(at) > time.Duration(cfg.Operations.HeartbeatStaleSeconds)*time.Second {
+		state.Heartbeat = "stale"
 		return state, errors.New("华鑫仿真心跳已过期，最后时间 " + timeutil.InBusinessLocation(at).Format("01-02 15:04:05"))
 	}
 	if strings.TrimSpace(hb.CounterSessionID) == "" {
 		return state, errors.New("等待柜台登录会话")
 	}
-	state.Session, state.At = hb.CounterSessionID, at
+	state.Session = hb.CounterSessionID
+	state.OrderSnapshotReady = hb.OrderSnapshotReady
 	state.Broker = hb.State == "UP" && boolIsTrue(hb.RedisReady) && boolIsTrue(hb.BrokerReady)
 	ready := state.Broker && boolIsTrue(hb.OrderSnapshotReady) && hb.CredentialStatus == "loaded" && hb.CredentialVersion > 0 && hb.CredentialKeyID != "" && hb.CredentialSource == "relay_redis_encrypted"
 	if hb.CredentialStatus == "loaded" {
 		state.CredentialVersion = hb.CredentialVersion
 	}
 	if state.Broker {
-		body, _ := bodyString(rows[0].Values["body"])
 		state.TradeDate = huaxinCounterDate(body)
 	}
 	ready = ready && state.TradeDate != ""

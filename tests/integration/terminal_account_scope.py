@@ -23,7 +23,9 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
     ordinary_calls = []
     policy = dict(account="paper", day="2026-12-18", revision=1, paused=False, key="snapshot",
                   counts=dict(orders=22, cancels=4, second=0), limits=dict(daily=1000, second=20, cancel_bp=10000),
-                  gateway=dict(broker=True, session="S", submit=True, cancel=True),
+                  heartbeat_checkpoint_matched=True,
+                  gateway=dict(heartbeat="fresh", at="2026-12-18T02:15:40Z", credential_version=1,
+                               order_snapshot_ready=True, broker=True, session="S", submit=True, cancel=True),
                   cancel_exclusions={"old": "other_session", "unknown": "missing_session", "pending": "cancel_pending"},
                   targets=[dict(id="A", security="600000.SH", qty=100), dict(id="B", security="600001.SH", qty=200)])
     page.on("pageerror", lambda err: errors.append(str(err)))
@@ -94,7 +96,9 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             assert url.netloc == urlsplit(base).netloc
             assert route.request.method == "GET"
             return route.fulfill(json=dict(policy, account=control_account, day=counter_days[control_account],
-                                           paused=False, targets=[], cancel_exclusions={}, gateway=dict(broker=True, session="S"+control_account, submit=True, cancel=True)))
+                                           paused=False, targets=[], cancel_exclusions={}, gateway=dict(
+                                               heartbeat="fresh", at="2026-12-18T02:15:42Z", broker=True,
+                                               session="S"+control_account, submit=False, cancel=True)))
         if controls and path == "/terminal-controls/v1/test/paper" and url.netloc == urlsplit(base).netloc:
             if route.request.method == "GET":
                 return route.fulfill(json=policy)
@@ -246,7 +250,29 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             page.click("#trafficSettingsButton")
             expect(page.locator("#trafficDay")).to_have_text("2026-12-18")
             expect(page.locator("#trafficOrders")).to_have_text("22")
+            expect(page.locator("#paperBroker")).to_have_text("交易连接成功")
+            expect(page.locator("#paperSession")).to_have_text("S")
+            expect(page.locator("#paperHeartbeat")).to_contain_text("2026-12-18 10:15:40")
+            expect(page.locator("#paperCredential")).to_have_text("已加载 v1")
+            expect(page.locator("#paperSnapshot")).to_have_text("就绪")
+            expect(page.locator("#paperCheckpoint")).to_have_text("一致")
+            assert page.locator("#trafficSettings").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
             assert any(p.endswith("/history/orders") and q.get("trade_date") == ["20261218"] for p, q in ordinary_calls)
+            if width == 1440 and not intranet:
+                page.fill("#trafficDaily", "99")
+                policy.update(revision=2, heartbeat_checkpoint_matched=False)
+                policy["gateway"]["at"] = "2026-12-18T02:15:45Z"
+                expect(page.locator("#paperHeartbeat")).to_contain_text("10:15:45", timeout=8500)
+                expect(page.locator("#paperCheckpoint")).to_have_text("待核对")
+                expect(page.locator("#trafficDaily")).to_have_value("99")
+                expect(page.locator("#trafficSave")).to_be_disabled()
+                expect(page.locator("#paperRateCheck")).to_be_disabled()
+                expect(page.locator("#trafficNotice")).to_contain_text("设置已在其他位置变更")
+                page.keyboard.press("Escape")
+                page.click("#trafficSettingsButton")
+                expect(page.locator("#trafficDaily")).to_have_value("1000")
+                expect(page.locator("#trafficSave")).to_be_enabled()
+                assert not actions
             page.fill("#trafficRatio", "25.50")
             page.click("#trafficSave")
             expect(page.locator("#trafficNotice")).to_have_text("操作完成")
@@ -311,14 +337,28 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
             assert len({a["id"] for a in actions}) == 4
             page.keyboard.press("Escape")
             policy.update(day="", problem="等待华鑫柜台登录交易日")
+            policy["gateway"].update(heartbeat="stale", submit=False, cancel=False, broker=False)
             page.click("#trafficSettingsButton")
+            expect(page.locator("#paperBroker")).to_have_text("交易连接待核实")
+            expect(page.locator("#paperHeartbeat")).to_contain_text("心跳已过期")
+            for field in ("Credential", "Snapshot", "Cancel", "Submit"):
+                expect(page.locator("#paper"+field)).to_have_text("未核实")
+            expect(page.locator("#paperSession")).to_have_text("--")
+            expect(page.locator("#paperSwitch")).to_have_text("已暂停")
             expect(page.locator("#tradeDate")).to_have_text("柜台日待确认")
             expect(page.locator("#ordersTradeDate")).to_have_value("")
             expect(page.locator("#assetTradeDate")).to_have_value("")
             expect(page.locator("#paperCancelAll")).to_be_disabled()
             expect(page.locator("#paperBalances")).to_be_enabled()
             page.keyboard.press("Escape")
+            policy["gateway"].update(heartbeat="fresh", order_snapshot_ready=False)
+            page.click("#trafficSettingsButton")
+            expect(page.locator("#paperBroker")).to_have_text("交易柜台未就绪")
+            expect(page.locator("#paperSnapshot")).to_have_text("未就绪")
+            expect(page.locator("#paperSubmit")).to_have_text("未开放")
+            page.keyboard.press("Escape")
             policy.update(day="2026-12-21", problem="")
+            policy["gateway"].update(broker=True, order_snapshot_ready=True, submit=True, cancel=True)
             page.click("#trafficSettingsButton")
             expect(page.locator("#tradeDate")).to_have_text("柜台 2026-12-21")
             expect(page.locator("#ordersTradeDate")).to_have_value("20261221")
@@ -342,6 +382,12 @@ def verify(browser, base, width, height, *, notifications=False, authorized=Fals
                 expect(page.locator("#trafficLogin, #trafficCredential, #trafficLock")).to_have_count(0)
                 expect(page.locator("#paperAccess")).to_have_text("申报设置")
                 expect(page.locator("#trafficDay")).to_have_text(day)
+                expect(page.locator("#paperSession")).to_have_text("S"+account)
+                expect(page.locator("#paperCredential")).to_have_text("未核实")
+                expect(page.locator("#paperSnapshot")).to_have_text("未核实")
+                expect(page.locator("#paperSubmit")).to_have_text("未开放")
+                expect(page.locator("#paperCancel")).to_have_text("开放")
+                expect(page.locator("#paperHeartbeat")).to_contain_text("2026-12-18 10:15:42")
                 page.keyboard.press("Escape")
                 expect(page.locator("#ordersTradeDate")).to_have_value(compact)
                 expect(page.locator("#assetTradeDate")).to_have_value(compact)
