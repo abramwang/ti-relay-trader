@@ -120,6 +120,7 @@ func reviewTestObligations(ctx context.Context, cfg config.Config, account strin
 type querySessionGuard struct {
 	session         string
 	ordersHeartbeat string
+	snapshotDay     string
 }
 
 type queryBoundary struct {
@@ -241,7 +242,7 @@ func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, 
 		return r.block("command_boundary_changed")
 	}
 	boundary := queryBoundary{source: proof, commands: history}
-	problem := r.verifyIntake(ctx, cfg, q, conn, binding, guard.session, &boundary)
+	problem := r.verifyIntake(ctx, cfg, q, conn, binding, guard, &boundary)
 	if problem != "" {
 		if problem == "hb_not_caught_up" && priorBoundary.source == "" {
 			*priorBoundary = boundary
@@ -286,7 +287,7 @@ func sameOrdersSession(ctx context.Context, cfg config.Config, conn *redis.Conn,
 	return true
 }
 
-func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, conn *redis.Conn, binding, session string, boundary *queryBoundary) string {
+func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, conn *redis.Conn, binding string, guard querySessionGuard, boundary *queryBoundary) string {
 	a := cfg.Accounts[0]
 	for _, role := range []string{SuffixReply, SuffixHB} {
 		key := a.StreamPrefix + ":" + role
@@ -331,8 +332,11 @@ func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q
 			hb.RedisReady == nil || !*hb.RedisReady || hb.BrokerReady == nil || !*hb.BrokerReady {
 			return "gateway_not_query_ready"
 		}
-		if session != "" && hb.CounterSessionID != session {
+		if guard.session != "" && hb.CounterSessionID != guard.session {
 			return "batch_gateway_session_changed"
+		}
+		if guard.snapshotDay != "" && (hb.tradeDate != guard.snapshotDay || hb.ManagedAccountID != a.AccountID) {
+			return "snapshot_day_or_account_unverified"
 		}
 		body, _ := bodyString(rows[0].Values["body"])
 		boundary.heartbeatID, boundary.heartbeatSHA = rows[0].ID, profileDigest(body)

@@ -45,8 +45,8 @@ func TestHuaxinTrialIsolatedFirstQuery(t *testing.T) {
 		catalog := fmt.Sprintf(`redis_profiles:
   %s: {source_id: fixture, worker_health_addr: %q, test_receive_only: true, allow_first_asset_query: true, environment: test, asset_class: securities, url: %q, database: {dsn: %q, expected_name: new_account_test}}
 accounts:
-  - {account_id: %q, environment: test, asset_class: securities, broker_id: huaxin, gateway_id: %q, redis_profile: %s, enabled: true, counter_trade_date: %t}
-`, profile, srv.Listener.Addr().String(), url, dsn, id, id, profile, counter)
+  - {account_id: %q, environment: test, asset_class: securities, broker_id: huaxin, gateway_id: %q, redis_profile: %s, enabled: true, counter_trade_date: %t, daily_snapshots_enabled: %t}
+`, profile, srv.Listener.Addr().String(), url, dsn, id, id, profile, counter, !counter)
 		r, e := config.DecodeAccountRoutes(strings.NewReader(catalog))
 		if e != nil {
 			t.Fatal(e)
@@ -146,6 +146,81 @@ accounts:
 	check(regular, "2026-12-18", "查询资券")
 	t.Run("query_with_active_order", func(t *testing.T) {
 		checkHuaxinActiveOrderQuery(t, db, client, anytime)
+	})
+	t.Run("scheduled_asset_positions", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		const batch = "daily-20261218-broker_close"
+		run := func(a account, b, date string, send bool) redisstream.TestRefreshReport {
+			return redisstream.RefreshDayReceipts(ctx, a.cfg, a.cfg.Accounts[0].AccountID, b, date, send, a.verify)
+		}
+		if r := run(all, batch, "2046-08-16", true); r.Asset.Problem != "invalid_snapshot_scope" {
+			t.Fatal("7x24 accepted for daily capture", r)
+		}
+		if r := run(day, batch, "2026-12-17", true); r.Asset.Problem != "snapshot_day_or_account_unverified" {
+			t.Fatal("wrong broker day", r)
+		}
+		s := day.streams
+		if r := run(day, batch, "2026-12-18", false); r.State != "ready" || client.XLen(ctx, s.CmdQuery).Val() != 0 {
+			t.Fatal("preflight side effect or rejection", r)
+		}
+		send := func(b string) <-chan redisstream.TestRefreshReport {
+			result := make(chan redisstream.TestRefreshReport, 1)
+			go func() { result <- run(day, b, "2026-12-18", true) }()
+			return result
+		}
+		respond := func(b, kind, result, payload string, switchDay bool) {
+			t.Helper()
+			rows, e := client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: "oc", Consumer: "owner", Streams: []string{s.CmdQuery, ">"}, Count: 1, Block: 3 * time.Second}).Result()
+			if e != nil || len(rows) != 1 || len(rows[0].Messages) != 1 {
+				t.Fatal("query not delivered", kind, e)
+			}
+			m := rows[0].Messages[0]
+			var cmd redisstream.CommandEnvelope
+			if json.Unmarshal([]byte(m.Values["body"].(string)), &cmd) != nil || cmd.RequestID != "hx-"+b+"-"+kind {
+				t.Fatal("unexpected command", kind)
+			}
+			if switchDay {
+				hb, e := client.XRevRangeN(ctx, s.HB, "+", "-", 1).Result()
+				if e != nil || len(hb) != 1 {
+					t.Fatal(e)
+				}
+				raw := strings.ReplaceAll(hb[0].Values["body"].(string), "20261218", "20261221")
+				raw = strings.Replace(raw, "hb-00000001", "hb-changed-day", 1)
+				if err := client.XAdd(ctx, &redis.XAddArgs{Stream: s.HB, Values: map[string]any{"body": raw}}).Err(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reply := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"reply","message_id":%q,
+				"origin_message_id":%q,"request_id":%q,"action":%q,"result_type":%q,"produced_at":%q,
+				"routing":{"env":"test","broker_id":"huaxin","gateway_id":"00000001","account_id":"00000001"},
+				"status":"completed","chunk":{"is_last":true},"payload":%s}`, "r-"+cmd.MessageID, cmd.MessageID, cmd.RequestID, cmd.Action, result, time.Now().Format(time.RFC3339Nano), payload)
+			if client.XAdd(ctx, &redis.XAddArgs{Stream: s.Reply, Values: map[string]any{"body": reply}}).Err() != nil ||
+				client.XAck(ctx, s.CmdQuery, "oc", m.ID).Val() != 1 {
+				t.Fatal("query reply/ACK", kind)
+			}
+		}
+		const funds = `{"account":{"account_id":"00000001","cash_total":100,"cash_available":80,"market_value":0,"net_asset":100}}`
+		done := send(batch)
+		respond(batch, "asset", "asset_page", funds, false)
+		respond(batch, "positions", "position_page", `{"items":[]}`, false)
+		r := <-done
+		if r.State != "completed" || !r.Asset.Published || r.Positions == nil || !r.Positions.Published {
+			t.Fatal("missing pair", r)
+		}
+		archive, _, err := redisstream.ArchivedRefresh(ctx, db, day.cfg, "00000001", batch)
+		if err != nil || archive.Positions.MessageID != r.Positions.MessageID || archive.Asset.MessageID != r.Asset.MessageID {
+			t.Fatal("wrong archive", err)
+		}
+		if seen := run(day, batch, "2026-12-18", true); seen.State != "completed" || seen.Asset.Published || seen.Positions.Published {
+			t.Fatal("replayed query", seen)
+		}
+		done = send("switch")
+		respond("switch", "asset", "asset_page", funds, true)
+		if r := <-done; r.State != "blocked" || r.Positions == nil || r.Positions.Problem != "snapshot_day_or_account_unverified" ||
+			client.XLen(ctx, s.CmdQuery).Val() != 3 || client.XLen(ctx, s.CmdTrade).Val() != 0 {
+			t.Fatal("did not stop before second leg", r, r.Positions)
+		}
 	})
 }
 

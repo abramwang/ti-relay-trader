@@ -7,6 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"ti-relay-trader/internal/redisstream"
+	"ti-relay-trader/internal/timeutil"
 )
 
 func TestAccountRoutesCheckExample(t *testing.T) {
@@ -83,6 +87,11 @@ func TestSecuritiesSnapshotRejectsLiveAndAmbiguousPublication(t *testing.T) {
 		{"-kind", "open", "-batch", "demo", "-execute"}, {"-kind", "close", "-batch", "demo"},
 		{"-kind", "open", "-batch", "demo", "-publish", "-publish"},
 		{"-kind", "broker_close", "-batch", "demo", "-account", "other"},
+		{"-kind", "broker_close", "-collect", "-publish"},
+		{"-kind", "open", "-collect", "-publish", "-batch", "other"},
+		{"-kind", "broker_close", "-collect", "-collect", "-publish"},
+		{"-kind", "broker_close", "-collect=false", "-publish"},
+		{"-kind", "close", "-capture-run-id", "r0", "-collect", "-publish"},
 	} {
 		var out bytes.Buffer
 		err := runSecuritiesSnapshot(append(base, extra...), &out)
@@ -92,6 +101,63 @@ func TestSecuritiesSnapshotRejectsLiveAndAmbiguousPublication(t *testing.T) {
 		if !strings.HasPrefix(err.Error(), "usage:") && !strings.Contains(err.Error(), "isolated TEST receipt profile") {
 			t.Fatal("did not reject before opening ledger", extra, err)
 		}
+	}
+}
+
+func TestSecuritiesSnapshotClosedWindowSkipsAllConnections(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "paper.yaml")
+	receipts := `redis_profiles:
+  paper: {source_id: demo, worker_health_addr: "127.0.0.1:19229", test_receive_only: true, environment: test, asset_class: securities, url: "redis://fixture.invalid/2", database: {dsn: "postgres://fixture.invalid/daily_test", expected_name: daily_test}}
+accounts:
+  - {account_id: "00000009", enabled: true, daily_snapshots_enabled: true, environment: test, asset_class: securities, broker_id: huaxin, gateway_id: "00000009", redis_profile: paper}
+`
+	if err := os.WriteFile(path, []byte(receipts), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"open", "broker_close"} {
+		for _, publish := range []bool{false, true} {
+			args := []string{"-config", path, "-profile", "paper", "-account", "00000009", "-trade-date", "2001-01-01",
+				"-run-id", "example", "-kind", kind, "-collect"}
+			if publish {
+				args = append(args, "-publish")
+			}
+			var out bytes.Buffer
+			err := runSecuritiesSnapshot(args, &out)
+			var result map[string]any
+			if err == nil || !strings.Contains(err.Error(), "outside ordinary") || json.Unmarshal(out.Bytes(), &result) != nil ||
+				result["batch"] != "daily-20010101-"+kind || result["command_published"] != false ||
+				result["job_status"] != "not_started" || result["ready"] != false || result["check_only"] != !publish {
+				t.Fatal("unsafe dispatch result", err, out.String())
+			}
+		}
+	}
+}
+
+func TestSecuritiesCollectionBounds(t *testing.T) {
+	day := time.Date(2026, 12, 21, 0, 0, 0, 0, timeutil.Location())
+	for kind, bounds := range map[string][2]int{"open": {535, 555}, "broker_close": {900, 930}} {
+		start, end := day.Add(time.Duration(bounds[0])*time.Minute), day.Add(time.Duration(bounds[1])*time.Minute)
+		for _, at := range []time.Time{start, end.Add(-time.Nanosecond)} {
+			if got, err := collectionDeadline(day, kind, at.UTC()); err != nil || !got.Equal(end) {
+				t.Fatal(kind, at, got, err)
+			}
+		}
+		for _, at := range []time.Time{start.Add(-time.Nanosecond), end, start.Add(24 * time.Hour)} {
+			if _, err := collectionDeadline(day, kind, at); err == nil {
+				t.Fatal("accepted outside window", kind, at)
+			}
+		}
+	}
+	if _, err := collectionDeadline(day, "close", day.Add(15*time.Hour)); err == nil {
+		t.Fatal("valuation must never query broker")
+	}
+	r := redisstream.TestRefreshReport{State: "unknown"}
+	if publicationStatus(r) != nil {
+		t.Fatal("unknown publication must not claim no command sent")
+	}
+	r.Asset.Published = true
+	if publicationStatus(r) != true {
+		t.Fatal("lost first query on uncertain second command")
 	}
 }
 

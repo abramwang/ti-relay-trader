@@ -57,6 +57,28 @@ relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$A
 3. 仅在另获数据发布授权后，在对应单条命令加 `-publish`。沿用上一交易日盘前估值、柜台原始采集、当日收盘估值的规则；收盘估值可等日线就绪后再做。发布时事务内复核，编号和同户同日同类快照均不覆盖。结果不明先查原编号。不会启用定时任务、策略交易、绩效或改写原始回包。
 4. 由主站在内部定位该户批次，客户端只用标准 `positions/baseline` 接口，不传 `account_ids`。缺证时不可将缺行视为零，历史基线不能用于直接下单。见[给 Chronos 的验收口径](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md)。
 
+### 窗口内采集候选
+
+**仅源码及隔离测试，未部署、未安装计划、未发业务查询。** 在上述同一工具中增加 `-collect`，与 `-batch`、`-capture-run-id` 互斥。仅用于已获快照权限的普通日盘仿真账户。生产作业、7×24、手工入口和策略权限不变。
+
+| 参数 | 柜台查询 | 快照写入 |
+| --- | --- | --- |
+| `-collect` | 不发。窗口内只读检查占用、Meridian 交易日、收件来源、柜台日和可查询状态 | 不写，`ready=true` 不是预约 |
+| `-collect -publish` | 另获授权后，依次查资金、持仓；两次发送前分别核验同户、柜台日和同一登录会话 | 只有本次两条均实际发布、收到完整结果且归档复核通过，才进入对应快照发布 |
+| `-batch KEY -publish` | 不发，明确复核已完成的原批次 | 按上述归档流程发布，不覆盖同日同类已发布结果 |
+| `-kind close -capture-run-id ID -publish` | 不发 | 使用原 `broker_close` 及当日日线另行估值 |
+
+北京时间窗口为 `open` 08:55（含）至 09:15（不含），`broker_close` 15:00（含）至 15:30（不含）。例如按现有日任务节奏在 09:01、15:01 分别预检，不使用 7×24 的模拟日替代普通交易日：
+
+```bash
+relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$ACCOUNT" -trade-date "$DAY" -run-id "$OPEN" -kind open -collect
+relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$ACCOUNT" -trade-date "$DAY" -run-id "$CAPTURE" -kind broker_close -collect
+```
+
+每户固定批次 `daily-YYYYMMDD-open` 或 `daily-YYYYMMDD-broker_close`，不由运行编号决定。复用终端资券查询链路；只在资金查询完整、原组已处理且同会话仍可用时发持仓。收件等待最长 30 秒，受窗口截止限制。已存在的批次只核对，不自动续发第二条、不重复采集；已占用的快照或运行编号在采集前阻断，最终仍在发布事务内复核。
+
+先核对 `collection.asset` 和 `collection.positions` 的状态、消息与 entry ID，再看 `job_status`。顶层 `command_published=true` 只表示本次至少一条确定发出，`null` 表示不能确定，均不代表基线可用。出现 `unknown`、第二条缺失或 `job_status=unconfirmed` 时先核对原批次及运行编号；不要改批次或改用其他入口重试。没有完整来源保留缺口。
+
 ## 分组绩效读取
 
 仅用于隔离核验，按逻辑账户逐户操作。在分组接口调用 `client.get_performance_scope(account_id=account_id)` 取得 `scope_sha256`。使用待核对的分组清单在本机比对同一户：

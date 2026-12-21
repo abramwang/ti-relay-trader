@@ -104,10 +104,27 @@ func ContinueTestActivity(ctx context.Context, cfg config.Config, account, batch
 // An existing asset command is inspection-only, even when it completed before
 // the previous caller crashed or ran out of time.
 func RefreshTestReceipts(ctx context.Context, cfg config.Config, account, batch string, execute bool, verify func(context.Context, string) error) TestRefreshReport {
+	return refreshReceipts(ctx, cfg, account, batch, "", execute, verify)
+}
+
+// RefreshDayReceipts is the same command pair as the manual terminal, with
+// the caller's calendar day checked on each watched heartbeat. The caller
+// supplies the collection deadline; no archive can authorize the next leg.
+func RefreshDayReceipts(ctx context.Context, cfg config.Config, account, batch, day string, execute bool, verify func(context.Context, string) error) TestRefreshReport {
+	d, err := time.Parse(time.DateOnly, day)
+	_, bounded := ctx.Deadline()
+	if _, ok := cfg.ProfileJobAccount(account, false); !ok || !bounded || err != nil || d.Year() == 0 {
+		r := TestQueryReport{Account: account}
+		return TestRefreshReport{Batch: batch, State: "blocked", Asset: r.block("invalid_snapshot_scope")}
+	}
+	return refreshReceipts(ctx, cfg, account, batch, day, execute, verify)
+}
+
+func refreshReceipts(ctx context.Context, cfg config.Config, account, batch, day string, execute bool, verify func(context.Context, string) error) TestRefreshReport {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	return runTestRefresh(ctx, batch, execute, func(kind string, send bool, session string) TestQueryReport {
-		return probeTestQuery(ctx, cfg, account, batch, kind, send, verify, querySessionGuard{session: session})
+		return probeTestQuery(ctx, cfg, account, batch, kind, send, verify, querySessionGuard{session: session, snapshotDay: day})
 	})
 }
 

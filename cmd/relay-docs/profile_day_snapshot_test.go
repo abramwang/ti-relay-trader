@@ -207,6 +207,13 @@ accounts:
 		rows int
 	}{{"2026-10-09", 0}, {"2026-10-12", 501}} {
 		req := fixture(tc.day, "", tc.rows)
+		slot := func(id string) error {
+			view, e := ledger.BeginProfileReview(ctx, db, cfg.Database.ExpectedName)
+			must(e)
+			defer view.Close()
+			return view.CheckCaptureSlot(ctx, req.Account, tc.day, "broker_close", id)
+		}
+		must(slot(req.RunID))
 		for _, kind := range []string{"broker_close", "close"} {
 			if kind == "close" {
 				req.Kind, req.CaptureRunID, req.RunID, req.Batch = kind, req.RunID, "close-"+tc.day, ""
@@ -219,6 +226,9 @@ accounts:
 			must(e)
 			if run.Status != "succeeded" {
 				t.Fatal(run.Status)
+			}
+			if slot("different-id") != ledger.ErrBrokerCloseConflict {
+				t.Fatal("occupied day permits a second collection")
 			}
 			if _, e = api.RunReceiptSnapshot(ctx, cfg, db, req); e == nil {
 				t.Fatal("duplicate snapshot published")

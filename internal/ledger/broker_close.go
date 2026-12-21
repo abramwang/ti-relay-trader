@@ -98,12 +98,44 @@ func (repo *Repository) CheckBrokerCapture(ctx context.Context, run JobRun, rout
 	return nil
 }
 
+func checkCaptureSlot(ctx context.Context, q *sql.Tx, account, day, kind string) error {
+	kinds := []string{"broker_close", "close"}
+	if kind == "open" {
+		kinds = []string{"open"}
+	} else if kind != "broker_close" {
+		return ErrInvalidLedgerInput
+	}
+	var exists bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM asset_snapshots WHERE account_id=$1 AND trade_date=$2::date AND snapshot_type=ANY($3::text[])
+		UNION ALL
+		SELECT 1 FROM position_snapshots WHERE account_id=$1 AND trade_date=$2::date AND snapshot_type=ANY($3::text[])
+	)`, account, day, kinds).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return ErrBrokerCloseConflict
+	}
+	return nil
+}
+
+// CheckCaptureSlot avoids new queries for an already materialized day.
+// It is not a reservation: publication repeats the check inside the transaction.
+func (r *ProfileReview) CheckCaptureSlot(ctx context.Context, account, day, kind, runID string) error {
+	var exists bool
+	if err := r.tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM job_runs WHERE run_id=$1)", runID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return ErrBrokerCloseConflict
+	}
+	return checkCaptureSlot(ctx, r.tx, account, day, kind)
+}
+
 func (repo *Repository) publishBrokerCapture(ctx context.Context, run JobRun, routes []BrokerCloseRoute, price OpeningPricing) (JobRun, error) {
 	kind := "broker_close"
-	conflictKinds := []string{"broker_close", "close"}
 	if price != nil {
 		kind = "open"
-		conflictKinds = []string{"open"}
 		day, _ := run.Report["trading_day"].(map[string]any)
 		if flag, provided := day["is_trading_day"]; provided && flag != true {
 			return JobRun{}, ErrInvalidLedgerInput
@@ -210,15 +242,8 @@ func (repo *Repository) publishBrokerCapture(ctx context.Context, run JobRun, ro
 			item["errors"] = []string{reason}
 			continue
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM asset_snapshots WHERE account_id=$1 AND trade_date=$2::date AND snapshot_type=ANY($3::text[])
-			UNION ALL
-			SELECT 1 FROM position_snapshots WHERE account_id=$1 AND trade_date=$2::date AND snapshot_type=ANY($3::text[])
-		)`, a.AccountID, run.TargetTradeDate, conflictKinds).Scan(&exists); err != nil {
+		if err := checkCaptureSlot(ctx, tx, a.AccountID, run.TargetTradeDate, kind); err != nil {
 			return JobRun{}, err
-		}
-		if exists {
-			return JobRun{}, ErrBrokerCloseConflict
 		}
 		if err := writer.writeBrokerObservation(ctx, run, kind, obs, opening); err != nil {
 			return JobRun{}, err

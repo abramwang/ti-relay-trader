@@ -753,7 +753,7 @@ func usage() {
   test-order-access     Verify or provision a private Huaxin TEST trial sender offline (never sends)
   test-order-trial      Check a local Huaxin TEST buy/cancel trial (no publication by default)
   test-receipts-query   Inspect a Huaxin TEST query or pair (-config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh|activity [-after-orders-heartbeat ID] [-execute])
-  securities-snapshot   Check or explicitly publish an ordinary TEST snapshot (-config FILE -profile NAME -account ID -trade-date YYYY-MM-DD -run-id ID -kind open|broker_close|close -batch KEY|-capture-run-id ID [-publish])
+  securities-snapshot   Ordinary TEST snapshot (-config FILE -profile NAME -account ID -trade-date YYYY-MM-DD -run-id ID -kind open|broker_close|close -batch KEY|-capture-run-id ID|-collect [-publish]; only -collect -publish sends queries)
   account-lifecycle-record  Record evidence-backed operating dates (dry-run default; no permission or NAV change)
   checkpoint-reconcile  Audit and recover a TEST reply checkpoint with four read-only queries
   ledger-sync    Archive Redis reply/event streams into PostgreSQL ledger
