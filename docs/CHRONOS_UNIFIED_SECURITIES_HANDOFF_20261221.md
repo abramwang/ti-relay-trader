@@ -62,6 +62,18 @@ def read_ledger(client_type, account_id, environment, trade_date):
 
 此函数只返回连接状态和四组独立读取，**不能用作完整底仓或原子快照**。盘后 OC 已计划停止时，最后心跳过期或交易日缺失不代表空仓；只记录可证实的账本观测日期，不按自然日补登录日。首批仿真策略 `order_entry_ready=false` 是预期值。命令使用 `client.get_command_status(origin_message_id, account_id=account_id)`，另核对撤单尝试和费用全页；不要用 `0.1.43` 的无账户命令查询替代。报单前固定 `client_order_id`、`gateway_order_id` 和 `idempotency_key`，撤单另有 `cancel_id` 与独立幂等键。不要在恢复时让 SDK 重新生成标识。
 
+## 下一批只读验收（尚未上线）
+
+仍用 `0.1.44`。等该户 `status` 实际声明 `positions.close_baseline.v1` 后，用现有实盘接口查询上一交易日。客户端不传 `account_ids`、收件配置或任务编号。
+
+```python
+page = client.get_position_baseline(trade_date=previous_trading_day, expected_environment="test")
+if not page.baseline.is_complete or not page.baseline.missing_security_means_zero:
+    raise RuntimeError("close baseline unavailable; keep draft")
+```
+
+Relay 在隔离账本用已发布 SDK 验过 501 行跨页和摘要。线上尚无这次新采集；404、不可用、缺页、409 或摘要不一致均保留草稿。能力上线不等于已有数据；12 月 21 日不追补。收到真实基线后请只回传交易日、基线 ID、行数、摘要及校验结果，暂不发策略命令。
+
 ## 调仓的三个阶段
 
 1. **生成计划**：用上一交易日 `positions.close_baseline.v1`，即 `GET /v1/accounts/{account_id}/positions/baseline?trade_date=YYYY-MM-DD&snapshot_type=close`。首读后固定 `baseline_id`，复读全部页并核对身份、日期、行数、摘要和完成证明。只有 `completeness=complete` 且 `missing_security_means_zero=true` 才按缺项为零处理。完整空仓也要有完成证明。批次和其他账户由 Relay 内部处理。不能用旧持仓加成交、当前分页或全额买入替代缺失的底仓。

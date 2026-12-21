@@ -70,7 +70,29 @@ accounts:
 	if err != nil || len(c.Accounts) != 1 || !c.Accounts[0].CounterTradeDate || c.AllowFirstAssetQuery() || c.Accounts[0].StreamPrefix != "relay:test:v1:huaxin:00000002" {
 		t.Fatal("invalid TEST projection", err)
 	}
+	ordinary := strings.Replace(paper, "counter_trade_date: true", "daily_snapshots_enabled: true", 1)
+	daily, err := DecodeAccountRoutes(strings.NewReader(ordinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := daily.SecuritiesReviewConfig("test-24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := receiver.ProfileJobAccount("00000002", false); !ok {
+		t.Fatal("explicit daily snapshot scope missing")
+	}
+	if _, ok := receiver.ProfileJobAccount("00000002", true); ok {
+		t.Fatal("daily permission grants performance")
+	}
+	if _, ok := c.ProfileJobAccount("00000002", false); ok {
+		t.Fatal("7x24 entered ordinary snapshot schedule")
+	}
 	for _, bad := range []string{
+		paper + "    daily_snapshots_enabled: true\n",
+		strings.Replace(ordinary, "test_receive_only: true", "test_receive_only: false", 1),
+		strings.Replace(ordinary, "enabled: true", "enabled: false", 1),
+		routingPlan + "    daily_snapshots_enabled: true\n",
 		paper + `    order_entry_schedule: {counter_mode: test, windows: [{start: "09:00", end: "11:30"}]}`,
 		strings.Replace(paper, `gateway_id: "00000002"`, `gateway_id: "00000003"`, 1),
 		strings.Replace(routingPlan, "performance_enabled: true", "counter_trade_date: true", 1),

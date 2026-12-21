@@ -90,7 +90,6 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	// Expose only operations with explicit account identity. In particular,
 	// no implicit job, aggregate, performance or futures fallback.
 	bindSecuritiesReads(bind)
-	bind("GET /v1/accounts/{account}/positions/baseline", (*Server).handleAccountPath)
 	bind("GET /v1/accounts/{account}/performance/lifecycle", (*Server).handleAccountPath)
 	for _, kind := range []string{"scope", "daily", "series", "economic-nav", "nav-reconciliations", "preview"} {
 		bind("GET /v1/accounts/{account}/performance/"+kind, func(s *Server, w http.ResponseWriter, r *http.Request) {
@@ -119,7 +118,7 @@ func bindSecuritiesReads(bind func(string, func(*Server, http.ResponseWriter, *h
 	bindLedgerReads(bind, true)
 	bind("GET /v1/operations/status", (*Server).handleProfileOperations)
 	bind("GET /v1/accounts/{account}/status", (*Server).handleProfileAccountStatus)
-	for _, path := range []string{"fees", "readiness"} {
+	for _, path := range []string{"fees", "readiness", "positions/baseline"} {
 		bind("GET /v1/accounts/{account}/"+path, (*Server).handleAccountPath)
 	}
 	bind("GET /v1/command-status/{message}", (*Server).handleCommandStatus)
@@ -173,7 +172,10 @@ func (s *Server) handleProfileAccountStatus(w http.ResponseWriter, r *http.Reque
 	}
 	if !s.readOnlyProfile {
 		capabilities = append(capabilities, trading.CapabilityBatchChildOutcomes, trading.CapabilityExplicitCommandIDs,
-			trading.CapabilityAssetReadinessErrors, trading.CapabilityManagedCredentialState, trading.CapabilityPositionCloseBaseline)
+			trading.CapabilityAssetReadinessErrors, trading.CapabilityManagedCredentialState)
+	}
+	if s.cfg.Service.Environment == config.EnvironmentProduction || s.dayBaselineEnabled(account.AccountID) {
+		capabilities = append(capabilities, trading.CapabilityPositionCloseBaseline)
 	}
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
 		"account": s.securitiesAccountView(account, ""), "status": status, "dependencies": deps,

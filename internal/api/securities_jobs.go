@@ -19,7 +19,7 @@ import (
 	"ti-relay-trader/internal/ledger"
 )
 
-// A job owns one exact set of logical accounts in one production ledger.
+// A job owns one exact set of logical accounts in one ledger.
 // Reordering the selection must not change its history; a subset must.
 type securitiesJob struct {
 	server        *Server
@@ -55,8 +55,18 @@ func resolveSecuritiesJob(accounts map[string]*Server, name, selected string) (s
 		bindings = append(bindings, [4]string{id, a.BrokerID, a.GatewayID, a.NativeAccountID})
 	}
 	cfg := job.server.cfg
+	domain, profile := "securities.job.v1", cfg.AccountProfile()
+	if cfg.Service.Environment == config.EnvironmentTest {
+		// One ordinary session per capture. The read-only portal uses the
+		// source identity projected from the receiver, never a client hint.
+		if len(job.ids) != 1 {
+			return securitiesJob{}, false
+		}
+		a, _ := cfg.AccountRoute(job.ids[0])
+		domain, profile = "securities.job.v1/test", a.ProfileDailySnapshotSource
+	}
 	digestFor := func(operation string) string {
-		raw, _ := json.Marshal([]any{"securities.job.v1", cfg.AccountProfile(), cfg.Database.ExpectedName, cfg.Redis.ProfileSourceID, operation, bindings})
+		raw, _ := json.Marshal([]any{domain, profile, cfg.Database.ExpectedName, cfg.Redis.ProfileSourceID, operation, bindings})
 		digest := sha256.Sum256(raw)
 		return hex.EncodeToString(digest[:])
 	}
@@ -70,7 +80,7 @@ func resolveSecuritiesJob(accounts map[string]*Server, name, selected string) (s
 
 func (job securitiesJob) route(id string) ledger.BrokerCloseRoute {
 	a, _ := job.server.cfg.AccountRoute(id)
-	return ledger.BrokerCloseRoute{AccountID: id, NativeAccountID: a.NativeAccountID,
+	return ledger.BrokerCloseRoute{Environment: string(job.server.cfg.Service.Environment), AccountID: id, NativeAccountID: a.NativeAccountID,
 		BrokerID: a.BrokerID, GatewayID: a.GatewayID, ReplyStream: a.StreamPrefix + ":reply"}
 }
 
@@ -142,7 +152,7 @@ func bindSecuritiesJobs(mux *http.ServeMux, accounts map[string]*Server) {
 
 func (job securitiesJob) scope() map[string]any {
 	return map[string]any{
-		"environment": config.EnvironmentProduction, "asset_class": config.AssetSecurities,
+		"environment": job.server.cfg.Service.Environment, "asset_class": config.AssetSecurities,
 		"job_name": job.name, "account_ids": job.ids, "performance_only": job.performance,
 	}
 }
@@ -175,7 +185,7 @@ func (job securitiesJob) read(w http.ResponseWriter, r *http.Request, query ledg
 		summary[job.name] = jobRunStatusView(runs[0])
 	}
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
-		"scope": job.scope(), "environment": config.EnvironmentProduction, "status": statusFromDependencies(deps),
+		"scope": job.scope(), "environment": job.server.cfg.Service.Environment, "status": statusFromDependencies(deps),
 		"dependencies": deps, "job_runs": summary, "execution_enabled": false,
 	})
 }
@@ -263,7 +273,7 @@ func (job securitiesJob) matchesReport(run ledger.JobRun) bool {
 	date, err := normalizeAPIDate(run.TargetTradeDate)
 	reportDate, reportErr := normalizeAPIDate(target)
 	if err != nil || reportErr != nil || date != reportDate || report["job"] != job.name ||
-		scope["environment"] != "production" || scope["asset_class"] != "securities" || scope["performance_only"] != job.performance {
+		scope["environment"] != string(job.server.cfg.Service.Environment) || scope["asset_class"] != "securities" || scope["performance_only"] != job.performance {
 		return false
 	}
 	if id, exists := report["run_id"]; exists && (id != run.RunID || run.RunID == "" || strings.TrimSpace(run.RunID) != run.RunID) {
@@ -341,7 +351,7 @@ func (job securitiesJob) validReferences(value any) bool {
 						return false
 					}
 				}
-			case k == "environment" && v != "production", k == "asset_class" && v != "securities", k == "relay_job_scope":
+			case k == "environment" && v != string(job.server.cfg.Service.Environment), k == "asset_class" && v != "securities", k == "relay_job_scope":
 				return false
 			}
 			if !job.validReferences(v) {

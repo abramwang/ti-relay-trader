@@ -1,0 +1,257 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"ti-relay-trader/internal/api"
+	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/events"
+	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/orderflow"
+	"ti-relay-trader/internal/redisstream"
+	"ti-relay-trader/internal/terminalquery"
+	"ti-relay-trader/internal/timeutil"
+)
+
+func TestPositionBaselineDayReceipt(t *testing.T) {
+	dsn, db := profilePG(t, isolatedPGConfig(t), "daily_test")
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id = "00000009"
+	const prefix = "relay:test:v1:huaxin:" + id
+	const path = "/v1/accounts/" + id + "/positions/baseline?trade_date="
+	catalog := fmt.Sprintf(`redis_profiles:
+  paper: {source_id: demo, worker_health_addr: "127.0.0.1:19229", test_receive_only: true, environment: test, asset_class: securities, url: "redis://fixture.invalid/2", database: {dsn: %q, expected_name: daily_test}}
+accounts:
+  - {account_id: %q, enabled: true, daily_snapshots_enabled: true, environment: test, asset_class: securities, broker_id: huaxin, gateway_id: %q, redis_profile: paper}
+`, dsn, id, id)
+	routes, err := config.DecodeAccountRoutes(strings.NewReader(catalog))
+	must(err)
+	cfg, err := routes.SecuritiesReviewConfig("paper")
+	must(err)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path == "/v1/metadata/trading-day" {
+			d := q.Get("date")
+			fmt.Fprintf(w, `{"data":{"date":%q,"is_trading_day":true,"previous_or_current_trading_date":%q}}`, d, d)
+			return
+		}
+		if r.URL.Path != "/v1/market/bars" || q.Get("adjustment") != "none" || q.Get("start_date") != "20261012" {
+			t.Error("unexpected valuation", r.URL)
+			w.WriteHeader(400)
+			return
+		}
+		var bars []any
+		for _, symbol := range strings.Split(q.Get("security_ids"), ",") {
+			bars = append(bars, map[string]any{"trade_date": "20261012", "security_id": symbol, "close": 10})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": bars})
+	}))
+	defer upstream.Close()
+	cfg.Market.BaseURL = upstream.URL
+	_, err = db.ExecContext(ctx, "INSERT INTO accounts(account_id,broker_id,enabled,trading_enabled) VALUES($1,'huaxin',true,false)", id)
+	must(err)
+	repo := ledger.NewRepository(db)
+	live := config.Default()
+	live.Service.Environment, live.Service.Mode, live.Database.ExpectedName = config.EnvironmentProduction, config.ModeDocs, "live"
+	reader, err := terminalLedgerConfig(live, cfg)
+	must(err)
+	orders, err := orderflow.New(orderflow.Options{Config: reader, Ledger: repo})
+	must(err)
+	cache := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+	defer cache.Close()
+	portal := func(receiver config.Config) profileCall {
+		s := portalServer{cfg: live, controls: map[string]*accountControls{"test/" + id: {paper: &hxTerminal{
+			account: id, receiver: receiver, cache: cache, verify: func(context.Context, string) error { return nil },
+		}}}, testQueryScopes: map[string]string{id: terminalquery.Scope(cfg, id)},
+			readLedger: &api.SecuritiesProfile{Config: reader, Dependencies: api.Dependencies{Orders: orders, Settlements: repo,
+				DatabasePing: db.PingContext, AccountEvents: func(string) *events.Hub { return nil }, EventBridgePing: db.PingContext}}}
+		handler, e := s.securitiesAPI(api.Dependencies{}, id)
+		must(e)
+		return profileRequest(t, handler)
+	}
+	call := portal(cfg)
+	check := func(body string, parts ...string) {
+		t.Helper()
+		for _, p := range parts {
+			if !strings.Contains(body, p) {
+				t.Fatal("missing", p, body[:min(len(body), 500)])
+			}
+		}
+	}
+	check(call("GET", path+"20261012", "", "", 200), `"completeness":"unavailable"`, `"missing_security_means_zero":false`)
+	check(call("GET", "/v1/accounts/"+id+"/status", "", "", 200), `"positions.close_baseline.v1"`, `"trading_enabled":false`)
+	call("GET", path+"20261012&account_ids="+id, "", "", 400)
+	call("POST", "/v1/accounts/"+id+"/positions/refresh", "", "", 404)
+	call("POST", "/v1/orders", `{"account_id":"00000009"}`, "", 403)
+	seq := 0
+	hash := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	binding := hash(`test-receive-only.v1:["paper","test","demo",2,"daily_test",[["` + prefix + `","` + id + `",""]]]`)
+	encode := func(x any) string { raw, e := json.Marshal(x); must(e); return string(raw) }
+	wire := map[string]string{"env": "test", "broker_id": "huaxin", "account_id": id, "gateway_id": id}
+	archive := func(role string, at time.Time, body string) {
+		t.Helper()
+		var m struct {
+			MessageType    string `json:"message_type"`
+			MessageID      string `json:"message_id"`
+			Origin         string `json:"origin_message_id"`
+			RequestID      string `json:"request_id"`
+			Key            string `json:"idempotency_key"`
+			Action, Status string
+		}
+		must(json.Unmarshal([]byte(body), &m))
+		seq++
+		ref := ledger.StreamRef{Key: prefix + ":" + role, ID: fmt.Sprintf("100-%d", seq)}
+		direction := "out"
+		if role == "cmd.query" {
+			direction, m.Origin = "in", m.MessageID
+		}
+		must(repo.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{StreamRef: ref, SourceRef: ledger.SourceRef{
+			OriginMessageID: m.Origin, RequestID: m.RequestID, IdempotencyKey: m.Key, CorrelationID: m.RequestID},
+			Role: role, Direction: direction, AccountID: id, MessageType: m.MessageType, Action: m.Action, Status: m.Status,
+			Body: json.RawMessage(body), BodyText: body, ReceivedAt: at.Add(time.Millisecond)}))
+		if role == "reply" {
+			must(repo.UpsertStreamCheckpoint(ctx, ledger.StreamCheckpoint{StreamKey: ref.Key, Role: role, LastStreamID: ref.ID,
+				Metadata: map[string]any{"receive_only": true, "profile_body_sha256": hash(body), "profile_binding_sha256": binding}}))
+		}
+	}
+	fixture := func(day, variant string, n int) api.ReceiptSnapshot {
+		t.Helper()
+		at, e := time.ParseInLocation("2006-01-02 15:04:05", day+" 15:01:00", timeutil.Location())
+		must(e)
+		if variant == "late" {
+			at = at.Add(29 * time.Minute)
+		}
+		if variant == "open" {
+			at = at.Add(-6 * time.Hour)
+		}
+		heartbeat := func(ts time.Time, session string) {
+			d := ts.Format("20060102")
+			if variant == "wrong-day" {
+				d = "20261001"
+			}
+			archive("hb", ts, encode(map[string]any{"protocol": "relay.stream.v1", "message_id": "h-" + session + day, "message_type": "heartbeat",
+				"routing": wire, "produced_at": ts, "trade_date": d, "payload": map[string]any{"state": "UP", "trade_date": d,
+					"broker_ready": true, "redis_ready": true, "managed_account_id": id, "counter_session_id": session}}))
+		}
+		if variant != "no-heartbeat" {
+			heartbeat(at, "s1")
+		}
+		if variant == "switched" {
+			heartbeat(at.Add(2500*time.Millisecond), "s2")
+		}
+		if variant == "during-dispatch" {
+			// The new login arrives after sent_at, before command archival.
+			heartbeat(at.Add(time.Second-500*time.Microsecond), "s2")
+		}
+		step := func(kind, action, result string, second int, payload any) {
+			sent := at.Add(time.Duration(second) * time.Second)
+			request := "hx-" + day + "-" + kind
+			key := kind + ":query:" + id + ":" + request
+			message := fmt.Sprintf("msg-%s-query-%d-%s", kind, sent.UnixNano(), hash(key)[:16])
+			cmd := redisstream.NewCommandEnvelope(action, message, request, request, key, map[string]string{"account_id": id}, sent)
+			archive("cmd.query", sent, encode(cmd))
+			if variant == "missing" && kind == "positions" {
+				return
+			}
+			ts := sent.Add(time.Second)
+			archive("reply", ts, encode(map[string]any{"protocol": "relay.stream.v1", "message_type": "reply", "message_id": "reply-" + message,
+				"origin_message_id": message, "request_id": request, "routing": wire, "produced_at": ts, "action": action, "result_type": result,
+				"status": "completed", "chunk": map[string]bool{"is_last": true}, "payload": payload}))
+		}
+		step("asset", "account.asset.query", "asset_page", 1, map[string]any{"account": map[string]any{"account_id": id,
+			"cash_total": 100, "cash_available": 80, "market_value": n * 10, "net_asset": 100 + n*10}})
+		items := []any{}
+		for i := 1; i <= n; i++ {
+			item := map[string]any{"account_id": id, "symbol": fmt.Sprintf("%06d", i), "exchange": "SZ", "quantity": 1, "sellable_qty": 0}
+			if variant == "wrong-position-day" {
+				item["trade_date"] = "20261001"
+			}
+			items = append(items, item)
+		}
+		step("positions", "account.positions.query", "position_page", 3, map[string]any{"items": items})
+		return api.ReceiptSnapshot{Account: id, Day: day, Kind: "broker_close", RunID: "capture-" + day, Batch: day}
+	}
+	for i, variant := range []string{"wrong-day", "switched", "late", "missing", "no-heartbeat", "during-dispatch", "wrong-position-day"} {
+		req := fixture(fmt.Sprintf("2026-09-%02d", i+1), variant, 1)
+		req.Publish = true
+		if _, e := api.RunReceiptSnapshot(ctx, cfg, db, req); e == nil {
+			t.Fatal("unsafe capture", variant)
+		}
+	}
+	open := fixture("2026-10-13", "open", 1)
+	open.Kind, open.Publish = "open", true
+	run, err := api.RunReceiptSnapshot(ctx, cfg, db, open)
+	must(err)
+	if run.Status != "succeeded" || run.Report["open_snapshot"] == nil {
+		t.Fatal("opening publication missing")
+	}
+	for _, tc := range []struct {
+		day  string
+		rows int
+	}{{"2026-10-09", 0}, {"2026-10-12", 501}} {
+		req := fixture(tc.day, "", tc.rows)
+		for _, kind := range []string{"broker_close", "close"} {
+			if kind == "close" {
+				req.Kind, req.CaptureRunID, req.RunID, req.Batch = kind, req.RunID, "close-"+tc.day, ""
+			}
+			req.Publish = false
+			_, e := api.RunReceiptSnapshot(ctx, cfg, db, req)
+			must(e)
+			req.Publish = true
+			run, e := api.RunReceiptSnapshot(ctx, cfg, db, req)
+			must(e)
+			if run.Status != "succeeded" {
+				t.Fatal(run.Status)
+			}
+			if _, e = api.RunReceiptSnapshot(ctx, cfg, db, req); e == nil {
+				t.Fatal("duplicate snapshot published")
+			}
+		}
+		raw := call("GET", path+tc.day, "", "", 200)
+		check(raw, `"completeness":"complete"`, `"execution_ready":false`, `"missing_security_means_zero":true`, `"counter_session_id":"s1"`, `"environment":"test"`)
+		if strings.Contains(raw, `"account_ids"`) {
+			t.Fatal("leaked internal group")
+		}
+		var page struct {
+			Data ledger.PositionBaselinePage `json:"data"`
+		}
+		must(json.Unmarshal([]byte(raw), &page))
+		if page.Data.Baseline.TotalRows != tc.rows || page.Data.Count != min(500, tc.rows) {
+			t.Fatal("invalid totals")
+		}
+		if tc.rows > 500 {
+			url := path + tc.day + "&baseline_id=" + page.Data.Baseline.BaselineID + "&cursor=" + page.Data.NextCursor
+			second := call("GET", url, "", "", 200)
+			check(second, `"count":1`, `"offset":500`, `"page_complete":true`)
+			cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", "0.1.44", "close")
+			cmd.Stdin = strings.NewReader("[" + raw + "," + second + "]")
+			if out, e := cmd.CombinedOutput(); e != nil {
+				t.Fatalf("published SDK: %v: %s", e, out)
+			}
+			other := cfg
+			other.Redis.ProfileSourceID = "different"
+			portal(other)("GET", url, "", "", 409)
+			_, e := db.ExecContext(ctx, "UPDATE position_snapshots SET quantity=9 WHERE account_id=$1 AND trade_date=$2 AND snapshot_type='close' AND symbol='000001'", id, tc.day)
+			must(e)
+			call("GET", url, "", "", 409)
+			check(call("GET", path+tc.day, "", "", 200), `"missing_security_means_zero":false`)
+		}
+	}
+}

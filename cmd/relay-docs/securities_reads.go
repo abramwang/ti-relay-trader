@@ -32,6 +32,16 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected string) (ht
 			s.testQueryScopes[id] == "" || s.testQueryScopes[id] != terminalquery.Scope(h.receiver, id) {
 			return nil, errors.New("securities reader does not match receiver")
 		}
+		// Import only the verified snapshot binding, not the receiver's
+		// transport or any write permissions.
+		if route, ok := h.receiver.ProfileJobAccount(id, false); ok {
+			if a.CounterTradeDate || a.StreamPrefix != route.StreamPrefix {
+				return nil, errors.New("daily snapshot binding does not match reader")
+			}
+			p.Config.Redis.ProfileSourceID = h.receiver.Redis.ProfileSourceID
+			a.NativeAccountID = route.NativeAccountID
+			a.ProfileDailySnapshotSource = route.ProfileDailySnapshotSource
+		}
 		p.Config.Accounts = []config.AccountRouteConfig{a}
 		p.Dependencies.Market = deps.Market
 		p.Dependencies.RedisPing = func(ctx context.Context) error { return h.cache.Ping(ctx).Err() }

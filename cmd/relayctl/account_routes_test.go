@@ -73,6 +73,28 @@ func TestReceiptQueryRejectsInvalidArgumentsAndOrdinaryProfiles(t *testing.T) {
 	}
 }
 
+func TestSecuritiesSnapshotRejectsLiveAndAmbiguousPublication(t *testing.T) {
+	base := []string{"-config", "../../config/account-routes.example.yaml", "-profile", "securities-live",
+		"-account", "live-001", "-trade-date", "2026-10-12", "-run-id", "r1"}
+	for _, extra := range [][]string{
+		{"-kind", "open", "-batch", "demo"}, {"-kind", "broker_close", "-batch", "demo", "-publish"},
+		{"-kind", "close", "-capture-run-id", "r0", "-publish"},
+		{"-kind", "close", "-capture-run-id", "r1"}, {"-kind", "broker_close", "-capture-run-id", "r0"},
+		{"-kind", "open", "-batch", "demo", "-execute"}, {"-kind", "close", "-batch", "demo"},
+		{"-kind", "open", "-batch", "demo", "-publish", "-publish"},
+		{"-kind", "broker_close", "-batch", "demo", "-account", "other"},
+	} {
+		var out bytes.Buffer
+		err := runSecuritiesSnapshot(append(base, extra...), &out)
+		if err == nil || out.Len() != 0 {
+			t.Fatal("invalid snapshot produced a report", extra)
+		}
+		if !strings.HasPrefix(err.Error(), "usage:") && !strings.Contains(err.Error(), "isolated TEST receipt profile") {
+			t.Fatal("did not reject before opening ledger", extra, err)
+		}
+	}
+}
+
 func TestAccountRoutesCheckNoFallbackOrPartialOutput(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "invalid.yaml")
 	if err := os.WriteFile(path, []byte("redis_profiles: redacted\n"), 0600); err != nil {

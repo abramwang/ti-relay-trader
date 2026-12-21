@@ -2,9 +2,13 @@ package redisstream
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/ledger"
 )
 
 // TestRefreshReport retains the two independent receipt proofs. A successful
@@ -14,6 +18,42 @@ type TestRefreshReport struct {
 	State     string           `json:"state"`
 	Asset     TestQueryReport  `json:"asset"`
 	Positions *TestQueryReport `json:"positions,omitempty"`
+}
+
+// ArchivedRefresh reads the original command and every reply in one
+// read-only transaction. It has no Redis client or dispatch path.
+func ArchivedRefresh(ctx context.Context, db *sql.DB, cfg config.Config, account, batch string) (TestRefreshReport, time.Time, error) {
+	r := TestRefreshReport{Batch: batch, Positions: &TestQueryReport{}}
+	var start time.Time
+	a, ok := testReceiptAccount(cfg, account)
+	opt, err := redis.ParseURL(cfg.Redis.URL)
+	if err != nil || !ok || !testBatch.MatchString(batch) {
+		return r, start, ledger.ErrLedgerCaptureBinding
+	}
+	q, err := ledger.BeginTestReceiptQuery(ctx, db, cfg.Database.ExpectedName, a.StreamPrefix, account, profileBinding(cfg, opt.DB, a.StreamPrefix), false)
+	if err != nil {
+		return r, start, err
+	}
+	defer q.Close()
+	s := NewStreams(a.StreamPrefix)
+	for _, step := range []struct {
+		kind   string
+		result *TestQueryReport
+	}{{"asset", &r.Asset}, {"positions", r.Positions}} {
+		cmd := testQueryCommand(account, batch, step.kind, time.Now())
+		*step.result = TestQueryReport{Account: account, Profile: cfg.AccountProfile(), Action: cmd.Action, RequestID: cmd.RequestID}
+		found := inspectTestQuery(ctx, q, cfg, s, batch, step.kind, step.result, func(at time.Time, _ EntryEnvelope) bool {
+			if start.IsZero() {
+				start = at
+			}
+			return !at.Before(start)
+		})
+		if !found || step.result.State != "completed" || step.result.Rows == nil {
+			return r, start, ledger.ErrLedgerCaptureConflict
+		}
+	}
+	r.State = "completed"
+	return r, start, nil
 }
 
 // TestActivityReport is separate from the terminal refresh contract. It

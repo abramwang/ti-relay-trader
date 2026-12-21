@@ -35,7 +35,8 @@ func (b SecuritiesClose) accountIDs() ([]string, error) {
 	}
 	ids := make([]string, len(b.Routes))
 	for i, r := range b.Routes {
-		if !r.valid() || (i > 0 && ids[i-1] >= r.AccountID) {
+		env := r.snapshotEnvironment()
+		if env == "" || (env == "test" && len(b.Routes) != 1) || (i > 0 && ids[i-1] >= r.AccountID) {
 			return nil, ErrInvalidLedgerInput
 		}
 		ids[i] = r.AccountID
@@ -58,7 +59,7 @@ func (repo *Repository) CloseSymbols(ctx context.Context, b SecuritiesClose) ([]
 	if err != nil {
 		return nil, err
 	}
-	if job.Capture.Result.RunID != b.CaptureRunID {
+	if job.Capture.Result.RunID != b.CaptureRunID || (b.Routes[0].Environment == "test" && job.AccountScope.Environment != "test") {
 		return nil, ErrJobRunScopeConflict
 	}
 	rows, err := q.QueryContext(ctx, `SELECT DISTINCT symbol,exchange FROM position_snapshots
@@ -115,7 +116,8 @@ func (repo *Repository) PublishSecuritiesClose(ctx context.Context, b Securities
 		return JobRun{}, err
 	}
 	capture := report.Capture.Result
-	if capture.RunID != b.CaptureRunID || !capture.validScopedPublication(b.TradeDate, "broker_close") ||
+	if capture.RunID != b.CaptureRunID || (b.Routes[0].Environment == "test" && report.AccountScope.Environment != "test") ||
+		!capture.validScopedPublication(b.TradeDate, "broker_close") ||
 		len(capture.Accounts) != len(ids) || len(report.Accounts) != len(ids) {
 		return JobRun{}, ErrJobRunScopeConflict
 	}
@@ -189,7 +191,7 @@ func (repo *Repository) PublishSecuritiesClose(ctx context.Context, b Securities
 	run := JobRun{RunID: b.RunID, JobName: job, ScopeDigest: b.CloseScope, TargetTradeDate: b.TradeDate, Status: status, StartedAt: started, FinishedAt: finished,
 		Report: map[string]any{
 			"job": job, "ok": complete, "selected_account_ids": ids, "snapshot_account_ids": published, "capture_run_id": b.CaptureRunID,
-			"account_scope": map[string]any{"environment": "production", "asset_class": "securities", "performance_only": false},
+			"account_scope": map[string]any{"environment": b.Routes[0].snapshotEnvironment(), "asset_class": "securities", "performance_only": false},
 			"trading_day":   map[string]any{"target_trade_date": b.TradeDate},
 			"settlement_snapshot": map[string]any{"ok": complete, "result": map[string]any{
 				"run_id": b.RunID, "trade_date": b.TradeDate, "source": job, "status": publication, "completed_at": baselineTime(finished),
@@ -212,7 +214,8 @@ func (repo *Repository) PublishSecuritiesClose(ctx context.Context, b Securities
 
 func (b SecuritiesClose) matchesSource(s baselineSnapshot, obs brokerObservation) bool {
 	if !s.Exists || !snapshotScopeMatches(s, b.CaptureScope) || s.Raw.RunID != b.CaptureRunID || s.Raw.Source != "post_close_capture" ||
-		s.Raw.CaptureRunID != "" || s.Raw.InputSnapshotType != "" || !s.CapturedAt.Equal(obs.capturedAt) ||
+		(obs.counterSession != "" && s.Raw.CounterSession != obs.counterSession) || s.Raw.CaptureRunID != "" ||
+		s.Raw.InputSnapshotType != "" || !s.CapturedAt.Equal(obs.capturedAt) ||
 		!baselineAssetFactEqual(s.Raw.Asset, &obs.asset) || !baselineAssetFactEqual(s.Raw.BrokerAsset, &obs.asset) {
 		return false
 	}

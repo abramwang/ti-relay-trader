@@ -95,7 +95,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 			handler(s, w, r)
 		})
 	})
-	// An unsupported account operation (including a baseline read) cannot
+	// An unsupported account operation cannot
 	// fall through to the production store. Keep the existing production
 	// handlers for accounts owned by that service.
 	mux.HandleFunc("/v1/accounts/{account}/{rest...}", func(w http.ResponseWriter, r *http.Request) {

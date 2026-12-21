@@ -8,7 +8,8 @@
 
 - 路径选户：GET `/v1/accounts/{account_id}/` 下的 `status`、`readiness`、`asset`、`positions`、`positions/history`、`fees`。不带环境覆盖参数。服务健康与柜台连接分开，OC 按户启用时，`readiness` 可带 `trade_date`（YYYY-MM-DD）及 `accepting_cancel_commands`。交易日须由本户新鲜登录心跳的顶层和 payload 一致提供，不以自然日推算。OC 可接收不等于策略有权发单。
 - 查询参数选户：GET `/v1/orders`、`fills`、`transfers` 及相应 `history/...`，另有 `command-status/{message_id}`、`order-cancel-attempts`、`events/stream`、`operations/status`，均只带一个明确 `account_id`。单户运维仅返回本户网关；旧无账户的运维、推送和命令查询只访问实盘。命令所属账户、回执或撤单尝试不匹配返回 404；尚无任何结果的 pending 不证明命令已执行。
-- 仿真读取合同只声明 `ledger.cursor_pagination.v1`、`events.cursor_resume.v1`、`accounts.order_entry_readiness.v1`、`cancel_attempts.cursor_pagination.v1`。不开放策略报撤（403）、柜台刷新、收盘基线、当前基线、绩效或任务。绑定异常不切到其他账户。标准 POST 报撤只认 JSON 顶层账户，拒绝重复、跨位置或路由覆盖；启用期间沿用分组解析的 1 MiB 请求体限制。
+- 已部署的仿真读取合同只声明 `ledger.cursor_pagination.v1`、`events.cursor_resume.v1`、`accounts.order_entry_readiness.v1`、`cancel_attempts.cursor_pagination.v1`。不开放策略报撤（403）、柜台刷新、收盘基线、当前基线、绩效或任务。绑定异常不切到其他账户。标准 POST 报撤只认 JSON 顶层账户，拒绝重复、跨位置或路由覆盖；启用期间沿用分组解析的 1 MiB 请求体限制。
+- **下一批，未上线**：在上述读取权限之上，显式启用[普通仿真按户快照](TRADING_DAY_WORKFLOW.md#普通仿真按户快照)的账户才声明 `positions.close_baseline.v1`。`GET /v1/accounts/{account_id}/positions/baseline?trade_date=YYYY-MM-DD&snapshot_type=close` 沿用实盘单户分页合同，拒绝传 `account_ids`。未启用返回 404；启用但无证据为 `unavailable`，不是空仓。跨页证据变动须停止读取，不能拼接或改用当前持仓。`execution_ready` 始终为 false。
 
 ## 证券分组入口
 

@@ -20,14 +20,29 @@ var ErrBrokerCloseConflict = errors.New("broker close publication already exists
 // Opening and closing captures use the same account and reply stream.
 type BrokerCloseRoute struct {
 	AccountID, NativeAccountID, BrokerID, GatewayID, ReplyStream string
+	Environment                                                  string
 }
 
+// Coverage, performance and live day-order reconciliation remain production-only.
 func (route BrokerCloseRoute) valid() bool {
-	return route.AccountID != "" && route.BrokerID != "" && route.GatewayID != "" &&
+	return (route.Environment == "" || route.Environment == "production") &&
+		route.AccountID != "" && route.BrokerID != "" && route.GatewayID != "" &&
 		route.ReplyStream == "relay:prod:v1:"+route.BrokerID+":"+route.GatewayID+":reply"
 }
 
+func (route BrokerCloseRoute) snapshotEnvironment() string {
+	if route.valid() {
+		return "production"
+	}
+	if route.Environment == "test" && route.AccountID != "" && route.BrokerID == "huaxin" &&
+		route.GatewayID == route.AccountID && route.ReplyStream == "relay:test:v1:huaxin:"+route.AccountID+":reply" {
+		return "test"
+	}
+	return ""
+}
+
 type brokerObservation struct {
+	counterSession                string
 	asset                         trading.Asset
 	positions                     []trading.Position
 	capturedAt                    time.Time
@@ -58,6 +73,29 @@ func (repo *Repository) PublishBrokerClose(ctx context.Context, run JobRun, rout
 		return JobRun{}, ErrInvalidLedgerInput
 	}
 	return repo.publishBrokerCapture(ctx, run, routes, nil)
+}
+
+// CheckBrokerCapture verifies a single archive without materializing a
+// snapshot. Publishing always repeats this check in its own transaction.
+func (repo *Repository) CheckBrokerCapture(ctx context.Context, run JobRun, route BrokerCloseRoute, kind string) error {
+	q, err := repo.queryer()
+	if err != nil {
+		return err
+	}
+	var report baselineJobReport
+	raw, err := json.Marshal(run.Report)
+	if err != nil || json.Unmarshal(raw, &report) != nil || len(report.Accounts) != 1 || route.snapshotEnvironment() == "" ||
+		report.Accounts[0].AccountID != route.AccountID || report.AccountScope.Environment != route.snapshotEnvironment() {
+		return ErrInvalidLedgerInput
+	}
+	_, reason, err := readBrokerObservation(ctx, q, route, run.TargetTradeDate, repo.now(), report, 0, kind)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return ErrJobRunScopeConflict
+	}
+	return nil
 }
 
 func (repo *Repository) publishBrokerCapture(ctx context.Context, run JobRun, routes []BrokerCloseRoute, price OpeningPricing) (JobRun, error) {
@@ -99,7 +137,8 @@ func (repo *Repository) publishBrokerCapture(ctx context.Context, run JobRun, ro
 	indices := make([]int, len(routes))
 	for i, route := range routes {
 		index, found := byID[route.AccountID]
-		if !found || !route.valid() {
+		env := route.snapshotEnvironment()
+		if !found || env == "" || report.AccountScope.Environment != env || (env == "test" && len(routes) != 1) {
 			return JobRun{}, ErrInvalidLedgerInput
 		}
 		indices[i] = index
@@ -223,6 +262,9 @@ func (repo *Repository) writeBrokerObservation(ctx context.Context, run JobRun, 
 	base := map[string]any{"trade_date": run.TargetTradeDate, "snapshot_type": kind, "source": run.JobName,
 		"run_id": run.RunID, "relay_job_scope": run.ScopeDigest, "input_snapshot_type": "",
 		"asset_query_message_id": obs.assetQueryID, "position_query_message_id": obs.positionQueryID}
+	if obs.counterSession != "" {
+		base["counter_session_id"] = obs.counterSession
+	}
 	asset, positions := obs.asset, obs.positions
 	if kind == "open" {
 		positions = slices.Clone(obs.positions)
@@ -271,7 +313,7 @@ func readBrokerObservation(ctx context.Context, tx Queryer, route BrokerCloseRou
 	if err != nil {
 		return obs, "", err
 	}
-	q := PositionBaselineQuery{Environment: "production", AccountID: route.AccountID, BrokerID: route.BrokerID, GatewayID: route.GatewayID, TradeDate: day}
+	q := PositionBaselineQuery{Environment: route.snapshotEnvironment(), AccountID: route.AccountID, BrokerID: route.BrokerID, GatewayID: route.GatewayID, TradeDate: day}
 	meta := PositionBaseline{Proof: map[string]bool{}}
 	expected, asset, start, err := inspectBaselineArchive(&meta, q, now, report, positions, assets)
 	if err != nil {
@@ -282,6 +324,12 @@ func readBrokerObservation(ctx context.Context, tx Queryer, route BrokerCloseRou
 	}
 	if asset == nil || !captureBusinessTime(kind, day, start) || meta.SourceBrokerAccountID != firstNonEmpty(route.NativeAccountID, route.AccountID) {
 		return obs, "cash_source_unverified", nil
+	}
+	if q.Environment == "test" {
+		obs.counterSession, err = verifyDayCapture(ctx, tx, route, kind, day, start, meta, assets, positions)
+		if err != nil || obs.counterSession == "" {
+			return brokerObservation{}, "counter_day_or_session_unverified", err
+		}
 	}
 	obs.asset = *asset
 	obs.assetQueryID, obs.positionQueryID = terms.Asset.MessageID, terms.Positions.MessageID
@@ -338,7 +386,7 @@ func (o *brokerObservation) collect(raw baselineRawReply, kind, day string, star
 		return false
 	}
 	matchesDay := func(explicit string) bool {
-		return kind != "open" || explicit == "" || explicit == day || explicit == strings.ReplaceAll(day, "-", "")
+		return (kind != "open" && o.counterSession == "") || explicit == "" || explicit == day || explicit == strings.ReplaceAll(day, "-", "")
 	}
 	if !matchesDay(page.TradeDate) {
 		return false

@@ -144,7 +144,8 @@ type AccountRouteConfig struct {
 	OrderEntrySchedule *OrderEntryScheduleConfig `yaml:"order_entry_schedule"`
 
 	// A legacy configuration has no performance flag, unlike explicit false.
-	ProfilePerformanceEnabled *bool `yaml:"-" json:"-"`
+	ProfilePerformanceEnabled  *bool  `yaml:"-" json:"-"`
+	ProfileDailySnapshotSource string `yaml:"-" json:"-"`
 }
 
 type OrderEntryScheduleConfig struct {

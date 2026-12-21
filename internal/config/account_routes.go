@@ -28,12 +28,13 @@ const (
 // AccountBinding contains no connection secrets. Never infer the scope from
 // Simulated: a TEST account may use a production-mode broker API.
 type AccountBinding struct {
-	AccountRouteConfig `yaml:",inline"`
-	BrokerAccountID    string      `yaml:"broker_account_id,omitempty" json:"-"`
-	Environment        Environment `yaml:"environment"`
-	AssetClass         AssetClass  `yaml:"asset_class"`
-	RedisProfile       string      `yaml:"redis_profile"`
-	PerformanceEnabled bool        `yaml:"performance_enabled"`
+	AccountRouteConfig    `yaml:",inline"`
+	BrokerAccountID       string      `yaml:"broker_account_id,omitempty" json:"-"`
+	Environment           Environment `yaml:"environment"`
+	AssetClass            AssetClass  `yaml:"asset_class"`
+	RedisProfile          string      `yaml:"redis_profile"`
+	PerformanceEnabled    bool        `yaml:"performance_enabled"`
+	DailySnapshotsEnabled bool        `yaml:"daily_snapshots_enabled,omitempty"`
 }
 
 type RouteProfile struct {
@@ -131,6 +132,10 @@ func (doc routeDocument) validate() (*AccountRoutes, error) {
 		}
 		if a.PerformanceEnabled && (!a.Enabled || a.Simulated || a.Environment != EnvironmentProduction || a.AssetClass != AssetSecurities) {
 			return nil, fmt.Errorf("accounts[%d]: performance_enabled requires enabled non-simulated production securities", i)
+		}
+		if a.DailySnapshotsEnabled && (!p.TestReceiveOnly || !a.Enabled || a.Environment != EnvironmentTest || a.AssetClass != AssetSecurities ||
+			a.BrokerID != "huaxin" || a.GatewayID != a.AccountID || a.CounterTradeDate) {
+			return nil, fmt.Errorf("accounts[%d]: daily_snapshots_enabled requires an enabled ordinary Huaxin TEST account", i)
 		}
 		if a.OrderEntrySchedule != nil && strings.TrimSpace(a.OrderEntrySchedule.Timezone) == "" {
 			a.OrderEntrySchedule.Timezone = timeutil.LocationName
@@ -356,6 +361,11 @@ func (routes *AccountRoutes) SecuritiesReviewConfig(name string) (Config, error)
 // production account can still participate in performance reporting.
 func (cfg Config) ProfileJobAccount(id string, performance bool) (AccountRouteConfig, bool) {
 	a, ok := cfg.AccountRoute(id)
+	if cfg.Service.Environment == EnvironmentTest {
+		return a, ok && !performance && a.ProfileDailySnapshotSource != "" && a.Enabled && !a.CounterTradeDate &&
+			a.BrokerID == "huaxin" && a.AccountID == a.GatewayID && a.StreamPrefix == "relay:test:v1:huaxin:"+id &&
+			cfg.Redis.Env == "test" && cfg.Redis.ProfileSourceID != "" && strings.HasSuffix(strings.ToLower(cfg.Database.ExpectedName), "_test")
+	}
 	return a, ok && cfg.Service.Environment == EnvironmentProduction && a.Enabled && !a.Simulated &&
 		(!performance || (a.ProfilePerformanceEnabled != nil && *a.ProfilePerformanceEnabled))
 }
@@ -430,6 +440,13 @@ func (routes *AccountRoutes) securitiesConfig(name, healthAddr string, mode Mode
 		if a.RedisProfile == name {
 			a.AccountRouteConfig.NativeAccountID = a.BrokerAccountID
 			a.AccountRouteConfig.ProfilePerformanceEnabled = &a.PerformanceEnabled
+			if a.DailySnapshotsEnabled {
+				opt, err := redis.ParseURL(p.URL)
+				if err != nil {
+					return Config{}, errors.New("invalid daily snapshot source")
+				}
+				a.ProfileDailySnapshotSource = name + "/" + strconv.Itoa(opt.DB)
+			}
 			// The staged production journal does not authorize profile trading.
 			if mode == ModeAPI && p.Environment == EnvironmentProduction {
 				a.TradingEnabled = false

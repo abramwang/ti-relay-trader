@@ -8,12 +8,19 @@ import (
 	"strconv"
 	"strings"
 
+	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/httpx"
 	"ti-relay-trader/internal/ledger"
 )
 
 type positionBaselineStore interface {
 	GetPositionBaseline(context.Context, ledger.PositionBaselineQuery) (ledger.PositionBaselinePage, error)
+}
+
+func (s *Server) dayBaselineEnabled(id string) bool {
+	_, allowed := s.cfg.ProfileJobAccount(id, false)
+	_, readable := s.settles.(positionBaselineStore)
+	return s.cfg.Service.Environment == config.EnvironmentTest && allowed && readable
 }
 
 func (s *Server) snapshotGroup(accountID, selected string) (securitiesJob, *ledger.PositionBaselineGroup) {
@@ -31,7 +38,8 @@ func (s *Server) snapshotGroup(accountID, selected string) (securitiesJob, *ledg
 func (s *Server) handlePositionBaseline(w http.ResponseWriter, r *http.Request, accountID string) {
 	w.Header().Set("Cache-Control", "no-store")
 	route, exists := s.cfg.AccountRoute(accountID)
-	if !exists {
+	dayAccount := s.cfg.Service.Environment == config.EnvironmentTest && (s.readOnlyProfile || s.cfg.AccountProfile() != "")
+	if !exists || (dayAccount && !s.dayBaselineEnabled(accountID)) {
 		httpx.WriteNotFound(w, r)
 		return
 	}
@@ -43,7 +51,13 @@ func (s *Server) handlePositionBaseline(w http.ResponseWriter, r *http.Request, 
 	values := r.URL.Query()
 	var group *ledger.PositionBaselineGroup
 	var ids []string
-	if s.cfg.AccountProfile() != "" {
+	if dayAccount {
+		_, group = s.snapshotGroup(accountID, accountID)
+		if group == nil {
+			httpx.WriteNotFound(w, r)
+			return
+		}
+	} else if s.cfg.AccountProfile() != "" {
 		var job securitiesJob
 		job, group = s.snapshotGroup(accountID, values.Get("account_ids"))
 		if group == nil || len(values["account_ids"]) != 1 {
@@ -106,7 +120,7 @@ func (s *Server) handlePositionBaseline(w http.ResponseWriter, r *http.Request, 
 		}
 		return
 	}
-	if group != nil {
+	if len(ids) > 0 {
 		page.Query["account_ids"] = ids
 	}
 	httpx.WriteOK(w, r, http.StatusOK, page)

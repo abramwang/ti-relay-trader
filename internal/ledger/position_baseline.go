@@ -102,6 +102,7 @@ type baselineSnapshot struct {
 	CapturedAt time.Time
 	Raw        struct {
 		JobScope          string         `json:"relay_job_scope"`
+		CounterSession    string         `json:"counter_session_id"`
 		CaptureRunID      string         `json:"capture_run_id"`
 		AssetQueryID      string         `json:"asset_query_message_id"`
 		PositionQueryID   string         `json:"position_query_message_id"`
@@ -176,6 +177,9 @@ type captureQueryTerminals struct {
 }
 
 type baselineJobReport struct {
+	AccountScope struct {
+		Environment string `json:"environment"`
+	} `json:"account_scope"`
 	Selected  []string `json:"selected_account_ids"`
 	Published []string `json:"snapshot_account_ids"`
 	Open      struct {
@@ -252,8 +256,8 @@ func (repo *Repository) GetPositionBaseline(ctx context.Context, query PositionB
 	if query.AccountID == "" || query.BrokerID == "" || query.GatewayID == "" || (query.Environment != "production" && query.Environment != "test") {
 		return PositionBaselinePage{}, fmt.Errorf("%w: explicit baseline scope required", ErrInvalidLedgerInput)
 	}
-	if g := query.Group; g != nil && (query.Environment != "production" || g.CaptureScope == "" || g.CloseScope == "" ||
-		!g.Route.valid() || g.Route.AccountID != query.AccountID || g.Route.BrokerID != query.BrokerID || g.Route.GatewayID != query.GatewayID) {
+	if g := query.Group; g != nil && (g.Route.snapshotEnvironment() != query.Environment || g.CaptureScope == "" || g.CloseScope == "" ||
+		g.Route.AccountID != query.AccountID || g.Route.BrokerID != query.BrokerID || g.Route.GatewayID != query.GatewayID) {
 		return PositionBaselinePage{}, ErrInvalidLedgerInput
 	}
 	date, err := normalizeTradeDate(query.TradeDate)
@@ -336,6 +340,16 @@ func (repo *Repository) readPositionBaseline(ctx context.Context, query Position
 	page, err := assemblePositionBaseline(query, closeSnapshot, brokerSnapshot, closeJob, captureJob, replies, assetReplies)
 	if err != nil {
 		return PositionBaselinePage{}, err
+	}
+	if g := query.Group; g != nil && query.Environment == "test" && page.Baseline.MissingSecurityMeansZero {
+		start, _ := time.Parse(time.RFC3339Nano, page.Baseline.CollectionStartedAt)
+		session, err := verifyDayCapture(ctx, q, g.Route, "broker_close", query.TradeDate, start, page.Baseline, assetReplies, replies)
+		if err != nil {
+			return PositionBaselinePage{}, err
+		}
+		if session == "" || session != brokerSnapshot.Raw.CounterSession {
+			return PositionBaselinePage{}, ErrJobRunScopeConflict
+		}
 	}
 	return paginatePositionBaseline(page, query)
 }
@@ -760,6 +774,18 @@ func assemblePositionBaseline(query PositionBaselineQuery, closeSnapshot, broker
 		meta.CashObservedAt = baselineTime(archivedAsset.UpdatedAt)
 	}
 	if g := query.Group; g != nil {
+		if query.Environment == "test" {
+			meta.Proof["counter_session_linked"] = broker.Raw.CounterSession != "" &&
+				(meta.CounterSessionID == "" || meta.CounterSessionID == broker.Raw.CounterSession) &&
+				captureJob.AccountScope.Environment == "test" && closeJob.AccountScope.Environment == "test" &&
+				len(captureJob.Selected) == 1 && captureJob.Selected[0] == query.AccountID &&
+				len(closeJob.Selected) == 1 && closeJob.Selected[0] == query.AccountID
+			if !meta.Proof["counter_session_linked"] {
+				fail("counter_day_or_session_unverified")
+			} else {
+				meta.CounterSessionID = broker.Raw.CounterSession
+			}
+		}
 		meta.Proof["source_generation_verified"] = cashLinked && broker.Raw.RunID != "" &&
 			closeSnapshot.Raw.CaptureRunID == broker.Raw.RunID && closeJob.CaptureRunID == broker.Raw.RunID &&
 			broker.Raw.Source == "post_close_capture" && closeSnapshot.Raw.Source == "post_close_settlement" &&

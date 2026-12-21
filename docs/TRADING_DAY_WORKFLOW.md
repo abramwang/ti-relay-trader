@@ -41,6 +41,22 @@ PYTHONPATH=sdk/python:src .venv/bin/python -m relay.jobs.post_close_capture \
 2. 写入前在同一事务内复核任务、原回包和 `broker_close`，以原资金观测时刻核算在途逆回购本金。原采集失败户不估值，其他已证实账户可发布，整批状态仍为失败。没有可发布户、来源不一致、已有同日收盘快照或写入异常则不提交。响应未知时按日期和编号查该范围的任务报告，不换编号补发。
 3. 读取某户历史基线时，每页带原 `account_ids`；核验两份发布报告、同源快照、归档资金和完整持仓。只有 `completeness=complete` 且 `missing_security_means_zero=true` 才能将缺失证券解释为零。历史基线不提供执行许可，不代表绩效、对账或净值已发布。
 
+## 普通仿真按户快照
+
+**候选，隔离验证通过，未部署。** 复用上述采集、估值和完整性校验。仅在华鑫普通户的专属 `test_receive_only: true` 收件目录中，对该账户显式设置 `daily_snapshots_enabled: true`。默认关闭。要求账户已启用、网关同号、账本独立；柜台模拟日的 7×24 户、实盘和期货不能设置。保持原来源、库、原生账户及收件位点。主站另须已开启该户[标准读取](ARCHITECTURE.md#主站证券统一读取)。
+
+1. 使用已经完成的「查询资券」操作 ID 或同户原 `refresh` 批次，不能把两次操作的资金和持仓拼接。核对原始指令、回报末页、收件位点及覆盖两查询的登录心跳。心跳顶层和载荷的柜台日必须相符；会话变化、缺证或间隔超过 30 秒拒绝。北京时间 `open` 须在 09:15 前，`broker_close` 须在 15:00（含）至 15:30（不含）内完成。缺少当时的证据不补历史。
+2. 本机 `relayctl securities-snapshot` 默认只校验，不写快照、不发 Redis 命令。以下三条是不同阶段的检查示例，均需提供真实的既有来源。前两项检查原始归档，不取估值；最后一项仅核对已发布的采集范围与标的，不证明收盘价就绪。预检不占用编号或预留快照。
+
+```bash
+relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$ACCOUNT" -trade-date "$DAY" -run-id "$OPEN" -kind open -batch "$AM_BATCH"
+relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$ACCOUNT" -trade-date "$DAY" -run-id "$CAPTURE" -kind broker_close -batch "$PM_BATCH"
+relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$ACCOUNT" -trade-date "$DAY" -run-id "$CLOSE" -kind close -capture-run-id "$CAPTURE"
+```
+
+3. 仅在另获数据发布授权后，在对应单条命令加 `-publish`。沿用上一交易日盘前估值、柜台原始采集、当日收盘估值的规则；收盘估值可等日线就绪后再做。发布时事务内复核，编号和同户同日同类快照均不覆盖。结果不明先查原编号。不会启用定时任务、策略交易、绩效或改写原始回包。
+4. 由主站在内部定位该户批次，客户端只用标准 `positions/baseline` 接口，不传 `account_ids`。缺证时不可将缺行视为零，历史基线不能用于直接下单。见[给 Chronos 的验收口径](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md)。
+
 ## 分组绩效读取
 
 仅用于隔离核验，按逻辑账户逐户操作。在分组接口调用 `client.get_performance_scope(account_id=account_id)` 取得 `scope_sha256`。使用待核对的分组清单在本机比对同一户：

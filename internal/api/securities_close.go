@@ -39,21 +39,32 @@ func (job securitiesJob) publishClose(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "closing snapshot publisher unavailable", nil)
 		return
 	}
-	b := ledger.SecuritiesClose{RunID: fields["run_id"], CaptureRunID: fields["capture_run_id"], TradeDate: day,
-		CloseScope: job.digest, CaptureScope: job.captureDigest, Routes: job.routes()}
-	ids, err := store.CloseSymbols(r.Context(), b)
+	b := job.closeBatch(day, fields["run_id"], fields["capture_run_id"])
+	saved, err := job.valueClose(r.Context(), store, b)
 	if err != nil {
 		writeJobLedgerError(w, r, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), settlementValuationTimeout)
-	quotes, err := job.server.verifiedClosingQuotes(ctx, ids, day)
+	httpx.WriteOK(w, r, http.StatusAccepted, map[string]any{"scope": job.scope(), "run": saved})
+}
+
+func (job securitiesJob) closeBatch(day, run, capture string) ledger.SecuritiesClose {
+	return ledger.SecuritiesClose{RunID: run, CaptureRunID: capture, TradeDate: day,
+		CloseScope: job.digest, CaptureScope: job.captureDigest, Routes: job.routes()}
+}
+
+func (job securitiesJob) valueClose(ctx context.Context, store securitiesClosePublisher, b ledger.SecuritiesClose) (ledger.JobRun, error) {
+	ids, err := store.CloseSymbols(ctx, b)
+	if err != nil {
+		return ledger.JobRun{}, err
+	}
+	priceCtx, cancel := context.WithTimeout(ctx, settlementValuationTimeout)
+	quotes, err := job.server.verifiedClosingQuotes(priceCtx, ids, b.TradeDate)
 	cancel()
 	if err != nil {
-		writeJobLedgerError(w, r, err)
-		return
+		return ledger.JobRun{}, err
 	}
-	saved, err := store.PublishSecuritiesClose(r.Context(), b, func(asset trading.Asset, positions []trading.Position, fills []trading.Fill) (trading.Asset, error) {
+	return store.PublishSecuritiesClose(ctx, b, func(asset trading.Asset, positions []trading.Position, fills []trading.Fill) (trading.Asset, error) {
 		clearPositionValuations(positions)
 		applySettlementPositionQuotes(positions, fills, quotes)
 		if len(missingPositionValuations(positions)) > 0 {
@@ -65,11 +76,6 @@ func (job securitiesJob) publishClose(w http.ResponseWriter, r *http.Request) {
 		asset.NetAsset = asset.CashTotal + asset.MarketValue + asset.ReverseRepoReceivable
 		return asset, nil
 	})
-	if err != nil {
-		writeJobLedgerError(w, r, err)
-		return
-	}
-	httpx.WriteOK(w, r, http.StatusAccepted, map[string]any{"scope": job.scope(), "run": saved})
 }
 
 func (s *Server) verifiedClosingQuotes(ctx context.Context, ids []string, day string) (map[string]positionMarketQuote, error) {
