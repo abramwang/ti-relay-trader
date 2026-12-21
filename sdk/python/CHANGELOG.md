@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Allow order and fill list/page iterators to pass `enrich=False` on every
+  page to skip optional instrument name lookups on supporting servers.
+
 - Pass an explicit or client-default account to `get_command_status` and
   batch reconciliation. Reject mismatched commands, replies and cancellation
   attempts without falling back to an unscoped lookup. An empty ledger pending

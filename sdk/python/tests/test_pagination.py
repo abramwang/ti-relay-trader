@@ -96,6 +96,20 @@ def paged_responder(item_key: str, rows: list[dict[str, Any]], *, max_page_size:
 
 
 class RelayPaginationTests(unittest.TestCase):
+    def test_ledger_only_activity_option_survives_pagination(self):
+        for kind, factory in (("order", order_row), ("fill", fill_row)):
+            client = ScriptedClient(paged_responder(kind + "s", [factory(1), factory(2)]))
+            for method in (f"iter_{kind}_pages", f"iter_{kind}s"):
+                client.calls.clear()
+                rows = list(getattr(client, method)(history=True, enrich=False, page_size=1))
+                self.assertEqual(len(rows), 2)
+                self.assertEqual([(m, path, q["enrich"]) for m, path, q in client.calls],
+                                 [("GET", f"/v1/history/{kind}s", False)] * 2)
+            getattr(client, f"list_{kind}s")(enrich=False)
+            self.assertIs(client.calls[-1][2]["enrich"], False)
+            getattr(client, f"list_{kind}s")()
+            self.assertIsNone(client.calls[-1][2].get("enrich"))
+
     def test_fee_pages_include_tail_and_audit_even_if_limit_is_capped(self):
         for total, counts in ((0, [0]), (500, [500, 0]), (1293, [500, 500, 293]), (1375, [500, 500, 375])):
             with self.subTest(total=total):

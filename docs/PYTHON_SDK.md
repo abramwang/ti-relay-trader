@@ -54,7 +54,7 @@ catalog = client.list_accounts(environment="all")  # 显式列出所有证券账
 21. `get_meridian_etf_components()`、`get_meridian_etf_cash_components()` 和 `get_meridian_etf_pcf_status()`，透明读取 Meridian ETF PCF 数据；字段和日期约束完全沿用 Meridian。
 22. `get_command_status(origin_message_id)` 查询 OC 查询或交易命令的归档状态；`Position` 增加 `total_cost`、`avg_cost_source` 和 `cost_complete` 成本质量字段。
 23. `get_meridian_instruments()` 和 `get_meridian_metadata_status()` 透明读取 Meridian `metadata_instrument.v2` 价位字段及 `metadata_status.v2` 质量状态。
-24. `OrderPage`、`FillPage`、`PositionPage` 保留服务端游标、规范化查询和 envelope 审计字段；`iter_orders()`、`iter_fills()`、`iter_positions()` 提供全量业务对象读取，`iter_order_pages()`、`iter_fill_pages()`、`iter_position_pages()` 提供逐页全量读取和完整审计留证，统一具备重复游标、查询漂移、计数和页数保护。
+24. `OrderPage`、`FillPage`、`PositionPage` 保留服务端游标、规范化查询和 envelope 审计字段；`iter_orders()`、`iter_fills()`、`iter_positions()` 提供全量业务对象读取，`iter_order_pages()`、`iter_fill_pages()`、`iter_position_pages()` 提供逐页全量读取和完整审计留证，统一具备重复游标、查询漂移、计数和页数保护。委托和成交的单页与迭代读取新增可选 `enrich=False`（源码，未发包），在支持该选项的服务上逐页跳过证券名称补全，不改变交易状态。
 25. `RelayEvent.event_id`、`Last-Event-ID`、API 进程内 2,048 事件有限回放和显式 `relay.gap`；`reconcile_current_state()` 以全分页方式读取当前资金、持仓、订单和成交，并保留构成快照的全部页审计集合。
 26. `get_schema()` / `require_capabilities()` 读取 `relay.trading.v1alpha1` 和机器可读能力，缺能力时失败关闭。
 27. `submit_orders()` 返回 `BatchCommandReceipt` 逐单保留调用方 ID 与 Relay 接受/重放结果；`get_batch_order_outcomes()` / `wait_batch_order_outcomes()` 结合 `origin_message_id`、订单账本和命令回报返回异步子单结果。

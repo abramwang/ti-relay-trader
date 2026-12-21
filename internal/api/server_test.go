@@ -2683,6 +2683,32 @@ func TestListOrders(t *testing.T) {
 	}
 }
 
+func TestActivityPagesCanSkipEnrichment(t *testing.T) {
+	meridian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("ledger-only query requested market metadata")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer meridian.Close()
+	cfg := config.Default()
+	cfg.Market.BaseURL = meridian.URL
+	service := &fakeOrderSubmitter{
+		listOrdersResult: orderflow.ListOrdersResult{Count: 1, NextCursor: "2",
+			Orders: []trading.Order{{Symbol: "600000", Exchange: trading.ExchangeSH}}},
+		listFillsResult: orderflow.ListFillsResult{Count: 1, NextCursor: "2",
+			Fills: []trading.Fill{{Symbol: "600000", Exchange: trading.ExchangeSH}}},
+	}
+	handler := NewWithDependencies(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), Dependencies{Orders: service})
+	for _, path := range []string{"/v1/orders", "/v1/fills", "/v1/history/orders", "/v1/history/fills"} {
+		for flag, want := range map[string]int{"false": http.StatusOK, "invalid": http.StatusBadRequest} {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path+"?account_id=acct-1&cursor=1&limit=1&enrich="+flag, nil))
+			if rec.Code != want || (want == http.StatusOK && !strings.Contains(rec.Body.String(), `"next_cursor":"2"`)) {
+				t.Fatalf("%s enrich=%s: %d %s", path, flag, rec.Code, rec.Body.String())
+			}
+		}
+	}
+}
+
 func TestListOrdersEnrichesInstrumentName(t *testing.T) {
 	meridian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/metadata/instruments" {

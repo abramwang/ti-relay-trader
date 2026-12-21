@@ -673,6 +673,7 @@ class RelayClient:
         date_from: str | None = None,
         date_to: str | None = None,
         history: bool | None = None,
+        enrich: bool | None = None,
         limit: int | None = 100,
     ) -> list[Order]:
         return list(
@@ -687,6 +688,7 @@ class RelayClient:
                 date_from=date_from,
                 date_to=date_to,
                 history=history,
+                enrich=enrich,
                 limit=limit,
             ).items
         )
@@ -704,6 +706,7 @@ class RelayClient:
         date_from: str | None = None,
         date_to: str | None = None,
         history: bool | None = None,
+        enrich: bool | None = None,
         limit: int | None = 100,
         cursor: str | None = None,
     ) -> OrderPage:
@@ -720,6 +723,7 @@ class RelayClient:
             "date_from": date_from,
             "date_to": date_to,
             "history": history,
+            "enrich": enrich,
             "limit": limit,
             "cursor": cursor,
         }
@@ -740,6 +744,7 @@ class RelayClient:
         date_from: str | None = None,
         date_to: str | None = None,
         history: bool | None = None,
+        enrich: bool | None = None,
         page_size: int = 500,
         cursor: str | None = None,
         max_pages: int = 1000,
@@ -759,6 +764,7 @@ class RelayClient:
                 date_from=date_from,
                 date_to=date_to,
                 history=history,
+                enrich=enrich,
                 limit=page_size,
                 cursor=next_cursor,
             ),
@@ -780,6 +786,7 @@ class RelayClient:
         date_from: str | None = None,
         date_to: str | None = None,
         history: bool | None = None,
+        enrich: bool | None = None,
         page_size: int = 500,
         cursor: str | None = None,
         max_pages: int = 1000,
@@ -798,6 +805,7 @@ class RelayClient:
                 date_from=date_from,
                 date_to=date_to,
                 history=history,
+                enrich=enrich,
                 limit=page_size,
                 cursor=next_cursor,
             ),
@@ -930,6 +938,7 @@ class RelayClient:
         date_from: str | None = None,
         date_to: str | None = None,
         history: bool | None = None,
+        enrich: bool | None = None,
         limit: int | None = 100,
     ) -> list[Fill]:
         return list(
@@ -942,6 +951,7 @@ class RelayClient:
                 date_from=date_from,
                 date_to=date_to,
                 history=history,
+                enrich=enrich,
                 limit=limit,
             ).items
         )
@@ -957,6 +967,7 @@ class RelayClient:
         date_from: str | None = None,
         date_to: str | None = None,
         history: bool | None = None,
+        enrich: bool | None = None,
         limit: int | None = 100,
         cursor: str | None = None,
     ) -> FillPage:
@@ -971,6 +982,7 @@ class RelayClient:
             "date_from": date_from,
             "date_to": date_to,
             "history": history,
+            "enrich": enrich,
             "limit": limit,
             "cursor": cursor,
         }
@@ -989,6 +1001,7 @@ class RelayClient:
         date_from: str | None = None,
         date_to: str | None = None,
         history: bool | None = None,
+        enrich: bool | None = None,
         page_size: int = 500,
         cursor: str | None = None,
         max_pages: int = 1000,
@@ -1006,6 +1019,7 @@ class RelayClient:
                 date_from=date_from,
                 date_to=date_to,
                 history=history,
+                enrich=enrich,
                 limit=page_size,
                 cursor=next_cursor,
             ),
@@ -1025,6 +1039,7 @@ class RelayClient:
         date_from: str | None = None,
         date_to: str | None = None,
         history: bool | None = None,
+        enrich: bool | None = None,
         page_size: int = 500,
         cursor: str | None = None,
         max_pages: int = 1000,
@@ -1041,6 +1056,7 @@ class RelayClient:
                 date_from=date_from,
                 date_to=date_to,
                 history=history,
+                enrich=enrich,
                 limit=page_size,
                 cursor=next_cursor,
             ),

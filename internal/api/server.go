@@ -2226,13 +2226,7 @@ func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid order query", err.Error())
 		return
 	}
-	result, err := s.orders.ListOrders(r.Context(), query)
-	if err != nil {
-		s.writeOrderError(w, r, err)
-		return
-	}
-	s.enrichOrderNames(r.Context(), result.Orders)
-	httpx.WriteOK(w, r, http.StatusOK, result)
+	s.writeOrderList(w, r, query)
 }
 
 func (s *Server) handleHistoryOrders(w http.ResponseWriter, r *http.Request) {
@@ -2250,12 +2244,23 @@ func (s *Server) handleHistoryOrders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query.History = true
+	s.writeOrderList(w, r, query)
+}
+
+func (s *Server) writeOrderList(w http.ResponseWriter, r *http.Request, query trading.OrderQuery) {
+	enrich, err := parseEnrichQuery(r.URL.Query())
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid order query", err.Error())
+		return
+	}
 	result, err := s.orders.ListOrders(r.Context(), query)
 	if err != nil {
 		s.writeOrderError(w, r, err)
 		return
 	}
-	s.enrichOrderNames(r.Context(), result.Orders)
+	if enrich {
+		s.enrichOrderNames(r.Context(), result.Orders)
+	}
 	httpx.WriteOK(w, r, http.StatusOK, result)
 }
 
@@ -4189,13 +4194,7 @@ func (s *Server) handleFills(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid fill query", err.Error())
 		return
 	}
-	result, err := s.orders.ListFills(r.Context(), query)
-	if err != nil {
-		s.writeOrderError(w, r, err)
-		return
-	}
-	s.enrichFillNames(r.Context(), result.Fills)
-	httpx.WriteOK(w, r, http.StatusOK, result)
+	s.writeFillList(w, r, query)
 }
 
 func (s *Server) handleHistoryFills(w http.ResponseWriter, r *http.Request) {
@@ -4213,12 +4212,23 @@ func (s *Server) handleHistoryFills(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query.History = true
+	s.writeFillList(w, r, query)
+}
+
+func (s *Server) writeFillList(w http.ResponseWriter, r *http.Request, query trading.FillQuery) {
+	enrich, err := parseEnrichQuery(r.URL.Query())
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid fill query", err.Error())
+		return
+	}
 	result, err := s.orders.ListFills(r.Context(), query)
 	if err != nil {
 		s.writeOrderError(w, r, err)
 		return
 	}
-	s.enrichFillNames(r.Context(), result.Fills)
+	if enrich {
+		s.enrichFillNames(r.Context(), result.Fills)
+	}
 	httpx.WriteOK(w, r, http.StatusOK, result)
 }
 

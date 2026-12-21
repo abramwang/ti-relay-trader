@@ -705,6 +705,8 @@ ETF 二级市场买卖按普通证券二级市场订单提交，使用 `business
 
 `POST /v1/orders/{gateway_order_id}/cancel` 会先读取 PostgreSQL 订单账本，只有非终态且 `leaves_qty > 0` 的订单才会写入 Redis `order.cancel`。撤单 `202 Accepted` 只表示撤单请求已提交到前置，是否撤成仍以 `order.event.gateway_status=cancelled` 为准。已核实当日失效的委托按终态拒绝新撤单，不影响已归档的幂等回读。
 
+`GET /v1/orders`、`/v1/fills` 及相应的 `/v1/history/` 列表新增可选 `enrich=false`（源码，待部署）：跳过 Meridian 证券名称补全，保留账本已有名称、有效订单状态和原分页规则。默认仍补全名称，此选项不属于筛选条件，不加入 `query` 回显。旧服务可能忽略它。
+
 `GET /v1/orders` 和 `GET /v1/history/orders` 对符合[盘后自动完结条件](TRADING_DAY_WORKFLOW.md#盘后委托自动完结)的华鑫实盘股票委托返回有效状态。可选 `day_end` 保留 `raw_status/raw_leaves_qty/raw_cancelled_qty` 和已有的 `capture_run_id/order_query_message_id/fill_query_message_id`。`gateway_status`、`adapter_status_name` 和 `cum_filled_qty` 仍为柜台原值，`status` 过滤按有效状态执行，分页应原样使用 `next_cursor`。
 
 - `day_end.reason=day_end_expired`：`status=cancelled`、`is_terminal=true`、`terminal_at` 为当日上海时间 15:00，`cancelled_qty` 为已核实的未成交余量，`leaves_qty=0`。这是收盘失效，不代表 OC 收到撤单请求或柜台发来撤成回报。
