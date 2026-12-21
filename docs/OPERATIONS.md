@@ -592,7 +592,7 @@ PYTHONPATH=src python3 scripts/test-job-alert-webhook.py
 
 12月20日上线：复核接口在每个 `open/close` 下增加 `count_sources`，逐项说明 `positions_count/orders_count/fills_count/non_terminal_orders` 的来源。旧数值字段保留兼容，不能仅凭 0 判断空仓或当日无交易。落盘结果且该项有效为 `snapshot`；缺结算行时有明确标记的当前持仓为 `ledger_pages_complete`、委托成交为 `sample`，都不是收盘证明。未采集、读取失败或旧报告来源不明为 `unavailable`，任务页显示 `--`。来源标签不改变复核状态，也不代替交易基线。
 
-仅保存快照（含 `broker_close`）时不显示未统计的交易数；采集任务另外列示委托和成交样本、费用完整条数/总条数。任一户缺范围或有效数量，不将其他户小计当全体结果。
+12月21日开发，待部署：[委托和成交完整分页](TRADING_DAY_WORKFLOW.md#委托成交摘要分页)后也可标为 `ledger_pages_complete`，不再将新报告计为样本。仅保存快照（含 `broker_close`）时不显示未统计的交易数；采集任务另外列示账本计数或旧样本、费用完整条数/总条数。任一户缺范围、无有效数量或新旧口径混用，不将其他户小计当全体结果。
 
 ## 待增强项
 

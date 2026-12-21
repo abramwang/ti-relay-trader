@@ -353,7 +353,9 @@
       const value = snapshot[field];
       if (snapshot[scopeField] !== scope || !Number.isSafeInteger(value) || value < 0) return null;
       if (field === "complete_fees_count" && value > snapshot.fees_count) return null;
+      if (field === "non_terminal_orders" && value > snapshot.orders_count) return null;
       sum += value;
+      if (!Number.isSafeInteger(sum)) return null;
     }
     return sum;
   }
@@ -515,11 +517,18 @@
         const positions = sumAccountSnapshot(accounts, "positions_count", "positions_scope", "ledger_pages_complete");
         parts.push(`账本持仓 ${formatNumber(positions, 0)}`);
       }
-      const orders = sumAccountSnapshot(accounts, "orders_count", "orders_scope", "sample");
-      const fills = sumAccountSnapshot(accounts, "fills_count", "fills_scope", "sample");
-      parts.push(`订单样本 ${formatNumber(orders, 0)}`, `成交样本 ${formatNumber(fills, 0)}`);
-      const active = sumAccountSnapshot(accounts, "non_terminal_orders", "orders_scope", "sample");
-      if (active && orders != null && active <= orders) parts.push(`样本未终态 ${formatNumber(active, 0)}`);
+      // Old jobs sampled activity. Never add those rows to a paged ledger total.
+      for (const [kind, label] of [["orders", "订单"], ["fills", "成交"]]) {
+        const field = kind + "_scope";
+        const sample = accounts.some(a => a?.snapshot?.[field] === "sample");
+        const scope = sample ? "sample" : "ledger_pages_complete";
+        const total = sumAccountSnapshot(accounts, kind + "_count", field, scope);
+        parts.push(`${sample ? label + "样本" : "账本" + label} ${formatNumber(total, 0)}`);
+        if (kind === "orders" && total != null) {
+          const active = sumAccountSnapshot(accounts, "non_terminal_orders", field, scope);
+          if (active || !sample) parts.push(`${sample ? "样本" : "账本"}未终态 ${formatNumber(active, 0)}`);
+        }
+      }
       if (run.job_name === "post_close_capture") {
         const total = sumAccountSnapshot(accounts, "fees_count", "fees_scope", "ledger_pages_complete");
         const complete = sumAccountSnapshot(accounts, "complete_fees_count", "fees_scope", "ledger_pages_complete");

@@ -32,6 +32,13 @@ func TestDailyReviewCountSources(t *testing.T) {
 		}
 	}
 	check("ledger_pages_complete", "sample", "unavailable", "sample")
+	observed := flow["snapshot"].(map[string]any)
+	observed["orders_scope"], observed["fills_scope"] = "ledger_pages_complete", "ledger_pages_complete"
+	observed["orders_count"], observed["fills_count"] = 590, 1001
+	check("ledger_pages_complete", "ledger_pages_complete", "ledger_pages_complete", "ledger_pages_complete")
+	observed["non_terminal_orders"] = 591
+	observed["positions_scope"] = "sample"
+	check("unavailable", "ledger_pages_complete", "ledger_pages_complete", "unavailable")
 	result["accounts"] = []any{settled}
 	check("snapshot", "snapshot", "snapshot", "snapshot")
 	s := dailyReviewSnapshot(run, "settlement_snapshot", "a")

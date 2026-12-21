@@ -41,6 +41,22 @@ test("capture reports samples and verified fee pages, never placeholder settleme
   assert.doesNotMatch(jobs.finalResult(close), /订单 0|成交 0/);
 });
 
+test("capture ledger totals require all account pages and keep old samples distinct", () => {
+  const done = {orders_scope:"ledger_pages_complete", fills_scope:"ledger_pages_complete", non_terminal_orders:0};
+  const a = {account_id:"a", snapshot:{...done, orders_count:520, fills_count:600}};
+  const b = {account_id:"b", snapshot:{...done, orders_count:501, fills_count:0}};
+  const run = {job_name:"post_close_capture", report:{selected_account_ids:["a","b"], accounts:[a,b],
+    broker_close_snapshot:{result:{snapshot_type:"broker_close", orders_count:0, fills_count:0}}}};
+  assert.match(jobs.finalResult(run), /账本订单 1,021.*账本未终态 0.*账本成交 600/);
+  a.snapshot.non_terminal_orders = 521;
+  assert.match(jobs.finalResult(run), /账本未终态 --/);
+  b.snapshot.orders_scope = "sample";
+  b.snapshot.fills_scope = "unavailable";
+  const partial = jobs.finalResult(run);
+  assert.doesNotMatch(partial, /1,021|未终态|600/);
+  assert.match(partial, /订单样本 --.*账本成交 --/);
+});
+
 test("review distinguishes a confirmed zero, unavailable count and current ledger observation", () => {
   const close = {positions_count: 602, orders_count: 0, fills_count: 0, non_terminal_orders: 2,
     count_sources: {positions_count:"ledger_pages_complete", orders_count:"snapshot",

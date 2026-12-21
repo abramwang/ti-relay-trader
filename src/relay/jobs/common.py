@@ -35,7 +35,8 @@ from .performance_evidence import current_nav, rebuild_receipts, record_publicat
 TIMEZONE_NAME = "Asia/Shanghai"
 DEFAULT_BASE_URL = "http://relay-trader.quantstage.com"
 DEFAULT_MERIDIAN_BASE_URL = "http://meridian-data.quantstage.com"
-DEFAULT_QUERY_LIMIT = 500
+MAX_ACTIVITY_PAGE_SIZE = 500
+DEFAULT_QUERY_LIMIT = MAX_ACTIVITY_PAGE_SIZE
 DEFAULT_REFRESH_TIMEOUT_SECONDS = 60.0
 DEFAULT_REFRESH_POLL_SECONDS = 1.0
 DEFAULT_TRANSIENT_QUERY_RETRY_SECONDS = 5.0
@@ -181,7 +182,7 @@ def parse_args(job_name: str, description: str) -> JobOptions:
         ),
         help="seconds between retries after an explicitly retryable OC query failure",
     )
-    parser.add_argument("--query-limit", type=int, default=DEFAULT_QUERY_LIMIT, help="orders/fills sample limit")
+    parser.add_argument("--query-limit", type=int, default=DEFAULT_QUERY_LIMIT, help="orders/fills page size (maximum 500)")
     parser.add_argument("--dry-run", action="store_true", help="do not publish refresh commands")
     parser.add_argument("--skip-refresh", action="store_true", help="skip refresh commands and only query local ledger")
     parser.add_argument("--persist", action="store_true", help="persist the final report through relay POST /v1/jobs/runs")
@@ -281,7 +282,6 @@ def run_post_close_settlement(options: JobOptions, *, client: Any | None = None,
         snapshot_type="close",
         input_snapshot_type="broker_close",
         snapshot_report_key="settlement_snapshot",
-        classify_day_end_expiry=True,
     )
 
 
@@ -307,7 +307,6 @@ def run_post_close_capture(options: JobOptions, *, client: Any | None = None, tr
         required_dependencies=BROKER_CAPTURE_DEPENDENCIES,
         use_status_trading_day_hint=True,
         raw_ledger_reads=True,
-        classify_day_end_expiry=True,
     )
 
 
@@ -328,7 +327,6 @@ def run_daily_performance(options: JobOptions, *, client: Any | None = None, tra
         phase="performance_daily",
         refresh_steps=(),
         check_non_terminal_orders=True,
-        classify_day_end_expiry=True,
     )
     if report.get("skipped") or not report.get("accounts"):
         return report
@@ -498,8 +496,9 @@ def empty_account_proven(
 ) -> bool:
     """A missing NAV is exempt only with positive evidence of zero activity."""
     snapshot = account_report["snapshot"]
-    if (account_report.get("errors") or snapshot.get("positions_scope") != "ledger_pages_complete"
-            or snapshot.get("orders_scope") != "sample" or snapshot.get("fills_scope") != "sample"):
+    if account_report.get("errors") or any(
+        snapshot.get(key) != "ledger_pages_complete" for key in ("positions_scope", "orders_scope", "fills_scope")
+    ):
         return False
     account = account_report["account_id"]
     amounts = nav.get("nav")
@@ -569,7 +568,6 @@ def run_daily_job(
     required_dependencies: tuple[str, ...] = REQUIRED_JOB_DEPENDENCIES,
     use_status_trading_day_hint: bool = False,
     raw_ledger_reads: bool = False,
-    classify_day_end_expiry: bool = False,
 ) -> dict[str, Any]:
     started_at = now_iso()
     relay_client = client or RelayClient(options.base_url, timeout=options.timeout, trust_env=False)
@@ -683,7 +681,6 @@ def run_daily_job(
             check_non_terminal_orders=check_non_terminal_orders,
             include_fees="fees" in refresh_steps,
             raw_ledger_reads=raw_ledger_reads,
-            classify_day_end_expiry=classify_day_end_expiry,
         )
 
     report["accounts"] = account_reports
@@ -851,23 +848,103 @@ def read_fee_totals(client: Any, account_id: str, trade_date: str) -> dict[str, 
     raise ValueError("fee pagination ended without a final page")
 
 
-def read_activity_sample(client: Any, kind: str, account_id: str, day: str, limit: int) -> list[Any]:
-    """Read one bounded page; an absent array must never look like a quiet day."""
-    read = client.list_orders_page if kind == "orders" else client.list_fills_page
-    page = read(account_id=account_id, trade_date=day, history=True, limit=limit)
-    data = page.raw["data"]
-    rows = data.get(kind)
-    query = page.query
-    if (set(query) != {"account_id", "trade_date", "history", "limit"} or query["history"] is not True
-            or query["account_id"] != account_id or not same_day(query["trade_date"], day)
-            or type(query["limit"]) is not int or not 0 < query["limit"] <= limit):
-        raise ValueError(f"unexpected {kind} sample scope")
-    if (not isinstance(rows, list) or type(data.get("count")) is not int
-            or len(rows) != data["count"] or len(rows) != len(page.items) or len(rows) > query["limit"]
-            or (not rows and data.get("next_cursor", "") != "")
-            or any(row.get("account_id") != account_id or not same_day(row.get("trade_date"), day) for row in rows)):
-        raise ValueError(f"invalid {kind} sample rows")
-    return list(page.items)
+def activity_id(value: Any) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ValueError("missing or invalid activity identity")
+    return value
+
+
+def fill_identity(row: Mapping[str, Any], order_id: str) -> tuple[Any, ...]:
+    # Match the two per-account, per-day unique indexes in migration 000012.
+    if row.get("fill_id") != "":
+        return order_id, activity_id(row.get("fill_id"))
+    stamp, qty, price = row.get("match_timestamp"), row.get("qty"), row.get("price")
+    if (type(stamp) is not int or stamp <= 0 or type(qty) is not int or qty <= 0
+            or type(price) not in (int, float) or not math.isfinite(price) or price <= 0):
+        raise ValueError("unverified fill fallback identity")
+    return activity_id(row.get("order_stream_id")), stamp, qty, price
+
+
+def order_activity_state(row: Mapping[str, Any]) -> str:
+    # Only the server can corroborate a day-end cancellation against the capture.
+    terminal = row.get("is_terminal")
+    if type(terminal) is not bool:
+        raise ValueError("unverified order terminal flag")
+    decision = row.get("day_end")
+    if decision is None:
+        return "terminal" if terminal else "working"
+    if isinstance(decision, Mapping):
+        if decision.get("reason") == "pending_review" and not terminal:
+            return "working"
+        if decision.get("reason") == "day_end_expired" and terminal and row.get("status") == "cancelled":
+            for key in ("capture_run_id", "order_query_message_id", "fill_query_message_id"):
+                activity_id(decision.get(key))
+            return "expired"
+    raise ValueError("unverified order day-end decision")
+
+
+def read_activity_totals(
+    client: Any, kind: str, account_id: str, day: str, limit: int, pages: list[dict[str, Any]],
+    *, check_non_terminal_orders: bool,
+) -> dict[str, Any]:
+    """Keep only identities and bounded examples. Never publish a partial page sum."""
+    orders = kind == "orders"
+    read = client.iter_order_pages if orders else client.iter_fill_pages
+    seen: set[tuple[Any, ...]] = set()
+    working = expired = 0
+    open_ids: list[str] = []
+    expired_ids: list[str] = []
+    for page in read(account_id=account_id, trade_date=day, history=True, enrich=False, page_size=limit):
+        data, query = page.raw["data"], page.query
+        rows = data.get(kind)
+        cursor = str(len(seen)) if seen else ""
+        if (not page.request_id.strip() or query.get("account_id") != account_id
+                or not same_day(query.get("trade_date"), day) or query.get("history") is not True
+                or type(query.get("limit")) is not int or query["limit"] != limit
+                or query.get("cursor", "") != cursor
+                or set(query) - {"account_id", "trade_date", "history", "limit", "cursor"}):
+            raise ValueError(f"unexpected {kind} page scope or missing request id")
+        if (not isinstance(rows, list) or type(data.get("count")) is not int
+                or len(rows) != data["count"] or len(rows) != len(page.items) or len(rows) > limit):
+            raise ValueError(f"invalid {kind} page or row count")
+        for row in rows:
+            if row.get("account_id") != account_id or not same_day(row.get("trade_date"), day):
+                raise ValueError(f"unexpected {kind} row scope")
+            order_id = activity_id(row.get("gateway_order_id"))
+            identity = (order_id,) if orders else fill_identity(row, order_id)
+            if identity in seen:
+                raise ValueError(f"repeated {kind} identity")
+            seen.add(identity)
+            if orders:
+                state = order_activity_state(row)
+                if state == "working":
+                    working += 1
+                    if check_non_terminal_orders and len(open_ids) < 20:
+                        open_ids.append(order_id)
+                elif state == "expired":
+                    expired += 1
+                    if len(expired_ids) < 20:
+                        expired_ids.append(order_id)
+        next_cursor = data.get("next_cursor", "")
+        # At the API cap the store cannot peek ahead, even on an exact multiple.
+        if len(rows) == MAX_ACTIVITY_PAGE_SIZE and next_cursor == "":
+            raise ValueError(f"missing {kind} continuation at page limit")
+        if next_cursor != "" and (len(rows) != limit or next_cursor != str(len(seen))):
+            raise ValueError(f"unexpected next {kind} offset")
+        pages.append({"request_id": page.request_id, "count": len(rows)})
+        if next_cursor == "":
+            break
+    else:
+        raise ValueError(f"{kind} pagination ended without a final page")
+
+    result: dict[str, Any] = {f"{kind}_count": len(seen)}
+    if orders:
+        result.update(non_terminal_orders=working, day_end_expired_orders=expired)
+        if open_ids:
+            result["non_terminal_order_ids"] = open_ids
+        if expired_ids:
+            result["day_end_expired_order_ids"] = expired_ids
+    return result
 
 
 def complete_account_flow(
@@ -879,7 +956,6 @@ def complete_account_flow(
     check_non_terminal_orders: bool,
     include_fees: bool = False,
     raw_ledger_reads: bool = False,
-    classify_day_end_expiry: bool = False,
 ) -> None:
     account_id = str(account_report["account_id"])
     asset_reader = raw_ledger_reader(client, "asset") if raw_ledger_reads else client.get_asset
@@ -889,42 +965,27 @@ def complete_account_flow(
     )
     if positions is not None:
         positions_report["pages"] = positions.pages
-    orders_value, orders_report = capture_call(
-        "list_orders", read_activity_sample, client, "orders", account_id, trade_date, query_limit, include_result=False,
-    )
-    fills_value, fills_report = capture_call(
-        "list_fills", read_activity_sample, client, "fills", account_id, trade_date, query_limit, include_result=False,
-    )
-    snapshot_reports = {
-        "asset": asset_report,
-        "positions": positions_report,
-        "orders": orders_report,
-        "fills": fills_report,
-    }
-    snapshot_values = {
-        "asset": asset_value,
-        "orders": orders_value,
-        "fills": fills_value,
-    }
-    summary = summarize_snapshot(
-        snapshot_values,
-        check_non_terminal_orders=check_non_terminal_orders,
-        classify_day_end_expiry=classify_day_end_expiry,
-        trade_date=trade_date,
-    )
+    snapshot_reports = {"asset": asset_report, "positions": positions_report}
+    summary = summarize_asset(asset_value)
+    page_size = min(query_limit, MAX_ACTIVITY_PAGE_SIZE)
     summary.update(
         positions_scope="ledger_pages_complete" if positions else "unavailable",
         positions_count=positions.count if positions else None,
         positions_latest_updated_at=format_optional_datetime(positions.latest if positions else None),
-        orders_scope="sample" if orders_report["ok"] else "unavailable",
-        fills_scope="sample" if fills_report["ok"] else "unavailable",
-        sample_limit=query_limit,
+        orders_count=None, fills_count=None, non_terminal_orders=None, day_end_expired_orders=None,
+        activity_page_size=page_size,
         fees_scope="not_requested", fees_count=None, complete_fees_count=None,
     )
-    if not orders_report["ok"]:
-        summary.update(orders_count=None, non_terminal_orders=None, day_end_expired_orders=None)
-    if not fills_report["ok"]:
-        summary["fills_count"] = None
+    for kind in ("orders", "fills"):
+        pages: list[dict[str, Any]] = []
+        totals, result = capture_call(
+            f"list_{kind}", read_activity_totals, client, kind, account_id, trade_date, page_size, pages,
+            check_non_terminal_orders=check_non_terminal_orders, include_result=False,
+        )
+        snapshot_reports[kind] = dict(result, pages=pages)
+        summary[f"{kind}_scope"] = "ledger_pages_complete" if totals else "unavailable"
+        if totals:
+            summary.update(totals)
     if include_fees:
         totals, fees_report = capture_call(
             "iter_order_fee_pages", read_fee_totals, client, account_id, trade_date, include_result=False,
@@ -942,33 +1003,7 @@ def complete_account_flow(
             account_report["errors"].append(result["error"])
 
 
-def summarize_snapshot(
-    snapshot: Mapping[str, Any],
-    *,
-    check_non_terminal_orders: bool,
-    classify_day_end_expiry: bool = False,
-    trade_date: str = "",
-    observed_at: datetime | None = None,
-) -> dict[str, Any]:
-    asset = snapshot.get("asset")
-    orders = snapshot.get("orders") or []
-    fills = snapshot.get("fills") or []
-    classify_expiry_now = classify_day_end_expiry and trade_date_is_closed(
-        trade_date,
-        observed_at or datetime.now(BUSINESS_TZ),
-    )
-    day_end_expired_orders = [
-        order for order in orders
-        if classify_expiry_now and is_queued_day_order_expiry_candidate(order)
-    ]
-    day_end_expired_ids = {
-        str(getattr(order, "gateway_order_id", "")) for order in day_end_expired_orders
-    }
-    non_terminal_orders = [
-        order for order in orders
-        if not bool(getattr(order, "is_terminal", False))
-        and str(getattr(order, "gateway_order_id", "")) not in day_end_expired_ids
-    ]
+def summarize_asset(asset: Any) -> dict[str, Any]:
     # SDK models default absent amounts to zero. Preserve the distinction for the
     # clean-start exemption without storing the complete broker response.
     asset_summary = model_summary(asset, fields=("account_id", "net_asset", "cash_available",
@@ -978,63 +1013,11 @@ def summarize_snapshot(
         for key in asset_summary:
             if key != "account_id" and type(raw_asset.get(key)) not in (int, float):
                 asset_summary[key] = None
-    summary = {
-        "asset": asset_summary,
-        "orders_count": len(orders),
-        "fills_count": len(fills),
-        "non_terminal_orders": len(non_terminal_orders),
-        "day_end_expired_orders": len(day_end_expired_orders),
-    }
+    summary = {"asset": asset_summary}
     asset_updated_at = model_datetime(asset, fields=("updated_at", "captured_at"))
     if asset_updated_at is not None:
         summary["asset_updated_at"] = format_optional_datetime(asset_updated_at)
-    if check_non_terminal_orders and non_terminal_orders:
-        summary["non_terminal_order_ids"] = [
-            str(getattr(order, "gateway_order_id", "")) for order in non_terminal_orders[:20]
-        ]
-    if day_end_expired_orders:
-        summary["day_end_expired_order_ids"] = [
-            str(getattr(order, "gateway_order_id", "")) for order in day_end_expired_orders[:20]
-        ]
     return summary
-
-
-def is_queued_day_order_expiry_candidate(order: Any) -> bool:
-    status = str(getattr(order, "status", "")).strip().lower()
-    gateway_status = str(getattr(order, "gateway_status", "")).strip().lower()
-    adapter_status_name = str(order_model_value(order, "adapter_status_name", "")).strip().lower()
-    business_type = str(getattr(order, "business_type", "")).strip().upper()
-    return (
-        not bool(getattr(order, "is_terminal", False))
-        and status in {"accepted", "working", "partially_filled"}
-        and gateway_status == "working"
-        and adapter_status_name == "queued"
-        and business_type == "S"
-        and int(getattr(order, "order_qty", 0) or 0) > 0
-        and int(getattr(order, "leaves_qty", 0) or 0) > 0
-    )
-
-
-def order_model_value(order: Any, field_name: str, default: Any = None) -> Any:
-    value = getattr(order, field_name, None)
-    if value not in (None, ""):
-        return value
-    raw = getattr(order, "raw", None)
-    if isinstance(raw, Mapping):
-        return raw.get(field_name, default)
-    return default
-
-
-def trade_date_is_closed(trade_date: str, observed_at: datetime) -> bool:
-    normalized = normalize_trade_date(trade_date)
-    if len(normalized) != 8:
-        return False
-    try:
-        parsed = datetime.strptime(normalized, "%Y%m%d").replace(tzinfo=BUSINESS_TZ)
-    except ValueError:
-        return False
-    close_at = parsed.replace(hour=15, minute=0, second=0, microsecond=0)
-    return observed_at.astimezone(BUSINESS_TZ) >= close_at
 
 
 def wait_for_refreshed_ledgers(

@@ -404,11 +404,13 @@ func reviewCountSources(observed, settled, result map[string]any) map[string]str
 		}
 	} else {
 		// A job's current ledger read cannot stand in for a missing close.
-		for field, scope := range map[string]string{
-			"positions_count": "ledger_pages_complete", "orders_count": "sample", "fills_count": "sample",
-		} {
-			if _, valid := reviewCount(observed[field]); valid && observed[strings.TrimSuffix(field, "_count")+"_scope"] == scope {
-				sources[field] = scope
+		for _, kind := range []string{"positions", "orders", "fills"} {
+			scope, _ := observed[kind+"_scope"].(string)
+			if scope != "ledger_pages_complete" && !(scope == "sample" && kind != "positions") {
+				continue
+			}
+			if _, valid := reviewCount(observed[kind+"_count"]); valid {
+				sources[kind+"_count"] = scope
 			}
 		}
 	}

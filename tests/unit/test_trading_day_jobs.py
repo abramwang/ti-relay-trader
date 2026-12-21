@@ -29,7 +29,7 @@ from relay.jobs.common import (  # noqa: E402
     retryable_query_failure_steps,
     select_accounts,
     settlement_snapshot_client,
-    summarize_snapshot,
+    order_activity_state,
 )
 from relay_sdk import RelayClient, RelayError  # noqa: E402
 from relay_sdk.models import Asset, FillPage, OrderFeeRecord, OrderPage, PositionPage  # noqa: E402
@@ -214,6 +214,14 @@ class FakeClient:
             "positions": rows, "count": len(rows), "query": {"account_id": account_id, "limit": page_size},
         }})
 
+    def iter_order_pages(self, *, page_size, enrich, **query):
+        assert enrich is False
+        yield self.list_orders_page(**query, limit=page_size)
+
+    def iter_fill_pages(self, *, page_size, enrich, **query):
+        assert enrich is False
+        yield self.list_fills_page(**query, limit=page_size)
+
     def list_orders_page(self, **query):
         scope = dict(account_id=query["account_id"], trade_date=query["trade_date"])
         rows = [] if query["account_id"] in self.empty_accounts else [
@@ -226,7 +234,8 @@ class FakeClient:
 
     def list_fills_page(self, **query):
         rows = [] if query["account_id"] in self.empty_accounts else [
-            dict(account_id=query["account_id"], trade_date=query["trade_date"], fill_id="fill-1")
+            dict(account_id=query["account_id"], trade_date=query["trade_date"],
+                 gateway_order_id="gw-filled", fill_id="fill-1")
         ]
         return FillPage.from_envelope({"request_id": "fills-1", "data": {
             "query": query, "count": len(rows), "fills": rows,
@@ -491,8 +500,8 @@ class TradingDayJobTest(unittest.TestCase):
             snapshot = report["snapshot"]
             self.assertFalse(report["errors"])
             self.assertEqual(calls, offsets)
-            self.assertEqual(snapshot["orders_scope"], "sample")
-            self.assertEqual(snapshot["fills_scope"], "sample")
+            self.assertEqual(snapshot["orders_scope"], "ledger_pages_complete")
+            self.assertEqual(snapshot["fills_scope"], "ledger_pages_complete")
             self.assertEqual(snapshot["fees_scope"], "ledger_pages_complete")
             self.assertEqual((snapshot["fees_count"], snapshot["complete_fees_count"]), (n, complete))
             self.assertEqual([p["request_id"] for p in report["queries"]["fees"]["pages"]],
@@ -598,39 +607,111 @@ class TradingDayJobTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 select_accounts([SimpleNamespace(account_id="invalid", enabled=True, raw=raw)], (), legacy_environment="production")
 
-    def test_post_close_summary_classifies_queued_day_order_as_expired(self) -> None:
-        order = SimpleNamespace(
-            gateway_order_id="queued-expiry",
-            is_terminal=False,
-            status="working",
-            gateway_status="working",
-            business_type="S",
-            order_qty=1_000_000,
-            leaves_qty=1_000_000,
-            raw={"adapter_status_name": "queued"},
-        )
+    def test_post_close_activity_uses_server_decision_not_wall_clock(self) -> None:
+        queued = dict(gateway_order_id="queued", is_terminal=False, status="working", gateway_status="working",
+                      business_type="S", order_qty=100, leaves_qty=100, adapter_status_name="queued")
+        self.assertEqual(order_activity_state(queued), "working")
+        self.assertEqual(order_activity_state(dict(queued, day_end={"reason": "pending_review"})), "working")
+        cancelled = dict(queued, status="cancelled", is_terminal=True, leaves_qty=0)
+        self.assertEqual(order_activity_state(cancelled), "terminal")
+        decision = dict(reason="day_end_expired", capture_run_id="batch",
+                        order_query_message_id="orders", fill_query_message_id="fills")
+        self.assertEqual(order_activity_state(dict(cancelled, day_end=decision)), "expired")
+        for row in (dict(queued, day_end=decision), dict(cancelled, day_end={"reason": "day_end_expired"}),
+                    dict(cancelled, day_end={"reason": "pending_review"}), dict(queued, is_terminal="false")):
+            with self.assertRaises(ValueError):
+                order_activity_state(row)
 
-        summary = summarize_snapshot(
-            {"orders": [order]},
-            check_non_terminal_orders=True,
-            classify_day_end_expiry=True,
-            trade_date="20260807",
-            observed_at=datetime(2026, 8, 7, 15, 1, tzinfo=BUSINESS_TZ),
-        )
+    def test_activity_pages_count_tail_and_reject_incomplete_or_repeated_rows(self):
+        scope = dict(account_id="acct-1", trade_date="2026-06-15")
+        working = dict(scope, is_terminal=False, status="working")
+        expired = dict(scope, gateway_order_id="expired", is_terminal=True, status="cancelled",
+                       day_end=dict(reason="day_end_expired", capture_run_id="batch",
+                                    order_query_message_id="orders", fill_query_message_id="fills"))
+        orders = [dict(working, gateway_order_id=f"o-{i}", is_terminal=True, status="filled") for i in range(500)]
+        fills = [dict(scope, gateway_order_id=f"o-{i}", fill_id="same-fill-id") for i in range(500)]
+        fallback = dict(scope, gateway_order_id="gw", fill_id="", order_stream_id="stream",
+                        match_timestamp=123, qty=100, price=2.5)
 
-        self.assertEqual(summary["non_terminal_orders"], 0)
-        self.assertEqual(summary["day_end_expired_orders"], 1)
-        self.assertEqual(summary["day_end_expired_order_ids"], ["queued-expiry"])
+        def read(order_rows, fill_rows, fault=""):
+            client = FakeClient()
+            sdk = RelayClient("http://localhost")
+            calls = []
 
-        before_close = summarize_snapshot(
-            {"orders": [order]},
-            check_non_terminal_orders=True,
-            classify_day_end_expiry=True,
-            trade_date="20260807",
-            observed_at=datetime(2026, 8, 7, 14, 59, tzinfo=BUSINESS_TZ),
-        )
-        self.assertEqual(before_close["non_terminal_orders"], 1)
-        self.assertEqual(before_close["day_end_expired_orders"], 0)
+            def page(method, path, *, query):
+                kind = path.split("/")[-1]
+                self.assertEqual((method, path), ("GET", "/v1/history/" + kind))
+                self.assertIs(query["enrich"], False)
+                self.assertEqual(query["limit"], 500)
+                start = int(query["cursor"] or 0)
+                calls.append((kind, start))
+                rows = (order_rows if kind == "orders" else fill_rows)[start:start + 500]
+                echoed = {k: v for k, v in query.items() if v is not None and k != "enrich"}
+                echoed["trade_date"] = scope["trade_date"]
+                data = {"query": echoed, kind: rows, "count": len(rows)}
+                if len(rows) == 500:
+                    data["next_cursor"] = str(start + 500)
+                    if kind == "orders" and fault == "missing_cursor":
+                        del data["next_cursor"]
+                if kind == "orders" and start:
+                    if fault == "timeout":
+                        raise TimeoutError("missing page")
+                    if fault == "offset":
+                        echoed["cursor"] = "90"
+                    if fault == "drift":
+                        echoed["account_id"] = "acct-2"
+                    if fault == "bad_next":
+                        data["next_cursor"] = "900"
+                    if fault == "missing":
+                        del data[kind]
+                    if fault == "count":
+                        data["count"] = True
+                return {"data": data, "request_id": f"{kind}-{start}"}
+
+            sdk._request_envelope = page
+            client.iter_order_pages = sdk.iter_order_pages
+            client.iter_fill_pages = sdk.iter_fill_pages
+            report = {"account_id": "acct-1", "errors": []}
+            complete_account_flow(client, report, trade_date="20260615", query_limit=1000,
+                                  check_non_terminal_orders=True)
+            return report, calls
+
+        tail = [dict(working, gateway_order_id=f"pending-{i}") for i in range(23)]
+        report, calls = read(orders + [expired] + tail, fills)
+        self.assertFalse(report["errors"])
+        self.assertEqual(calls, [("orders", 0), ("orders", 500), ("fills", 0), ("fills", 500)])
+        s = report["snapshot"]
+        self.assertEqual((s["orders_count"], s["fills_count"], s["non_terminal_orders"]), (524, 500, 23))
+        self.assertEqual(s["day_end_expired_order_ids"], ["expired"])
+        self.assertEqual(s["non_terminal_order_ids"], [f"pending-{i}" for i in range(20)])
+        self.assertEqual(report["queries"]["fills"]["pages"][-1], {"count": 0, "request_id": "fills-500"})
+        self.assertNotIn("same-fill-id", json.dumps(report))
+        self.assertEqual(read([], fills + [fallback])[0]["snapshot"]["fills_count"], 501)
+        truncated, _ = read(orders + [expired], [], "missing_cursor")
+        self.assertEqual(truncated["queries"]["orders"]["pages"], [])
+        self.assertEqual(truncated["snapshot"]["orders_scope"], "unavailable")
+        self.assertIsNone(truncated["snapshot"]["orders_count"])
+        self.assertEqual(truncated["snapshot"]["fills_count"], 0)
+
+        for fault in ("timeout", "offset", "drift", "bad_next", "missing", "count", "duplicate", "account"):
+            with self.subTest(fault=fault):
+                extra = orders[0] if fault == "duplicate" else expired
+                if fault == "account":
+                    extra = dict(expired, account_id="other")
+                report, _ = read(orders + [extra], fills, fault)
+                self.assertTrue(report["errors"])
+                self.assertEqual(report["snapshot"]["orders_scope"], "unavailable")
+                self.assertEqual(report["snapshot"]["fills_count"], 500)
+                for key in ("orders_count", "non_terminal_orders", "day_end_expired_orders"):
+                    self.assertIsNone(report["snapshot"][key])
+                self.assertEqual(report["queries"]["orders"]["pages"], [{"request_id": "orders-0", "count": 500}])
+        for extra in (fills[0], dict(fallback, qty=True), dict(fallback, price=None),
+                      dict(fallback, order_stream_id=""), dict(fallback, gateway_order_id="another")):
+            with self.subTest(extra=extra):
+                report, _ = read([], fills + [fallback, extra])
+                self.assertEqual(report["snapshot"]["fills_scope"], "unavailable")
+                self.assertIsNone(report["snapshot"]["fills_count"])
+                self.assertEqual(report["snapshot"]["orders_count"], 0)
 
     def test_settlement_snapshot_uses_dedicated_longer_timeout(self) -> None:
         client = RelayClient(
