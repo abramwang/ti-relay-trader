@@ -19,8 +19,8 @@ func TestCoverageIdentityAndClockBoundaries(t *testing.T) {
 		{"relay-summary:order3", "order3", next}, {"unknown", "order4", time.Time{}},
 		{"another-day", "order4", at.Add(24 * time.Hour)}, {"", "order5", next},
 	}
-	fills := &capturedRows{at: next, fills: map[coverageKey]time.Time{
-		{"order1", "one"}: at, {"order2", "one"}: next, {"order3", "two"}: next,
+	fills := &capturedRows{at: next, fills: map[coverageKey]capturedFill{
+		{"order1", "one"}: {at: at}, {"order2", "one"}: {at: next}, {"order3", "two"}: {at: next},
 		{"order4", "unknown"}: {}, {"order4", "another-day"}: {},
 	}}
 	fees := &capturedRows{at: next, fees: map[string]time.Time{"order1": at, "order2": at}}
@@ -31,6 +31,10 @@ func TestCoverageIdentityAndClockBoundaries(t *testing.T) {
 	}
 	if c.FillReply.LaterFills != 0 || c.FillReply.LedgerOnly != 1 || c.FillReply.ReplyOnly != 1 {
 		t.Fatal(c.FillReply)
+	}
+	if c.FillReply.ReplyOnlyOrders != 1 || !reflect.DeepEqual(c.FillReply.ReplyOnlySamples,
+		[]ReplyOnlyOrder{{CheckCode: OrderCheckCode("order3"), Rows: 1}}) {
+		t.Fatal("identity gaps must remain separate from missing clocks and fee gaps", c.FillReply)
 	}
 	if c.Fees.LaterFills != 0 || c.Fees.OrdersWithoutCompleteFee != 1 {
 		t.Fatal(c.Fees)
@@ -77,6 +81,26 @@ func TestCoverageOrderSamplesAreBoundedAndStable(t *testing.T) {
 	}
 }
 
+func TestCoverageReplyOnlySamplesAreBoundedAndStable(t *testing.T) {
+	fills := &capturedRows{fills: make(map[coverageKey]capturedFill)}
+	for i := 0; i < 12; i++ {
+		fills.fills[coverageKey{fmt.Sprintf("private-%02d", i), "shared"}] = capturedFill{}
+	}
+	fills.fills[coverageKey{"private-11", "another"}] = capturedFill{missingSymbol: true}
+	first := summarizeCoverage("2026-12-16", "run", time.Time{}, fills, nil, nil)
+	gap := first.FillReply
+	if gap.ReplyOnly != 13 || gap.ReplyOnlyOrders != 12 || len(gap.ReplyOnlySamples) != 10 ||
+		gap.ReplyOnlySamples[0] != (ReplyOnlyOrder{CheckCode: OrderCheckCode("private-11"), Rows: 2, MissingSymbol: 1}) ||
+		gap.ReplyOnlySamples[1].CheckCode != OrderCheckCode("private-00") || first.TimingOrFeeOrders != 0 {
+		t.Fatalf("wrong counts or sort: %+v", gap)
+	}
+	second := summarizeCoverage("2026-12-16", "run", time.Time{}, fills, nil, nil)
+	raw, err := json.Marshal(first)
+	if err != nil || !reflect.DeepEqual(first, second) || strings.Contains(string(raw), "private-") || strings.Contains(string(raw), "shared") {
+		t.Fatal("unstable or unredacted sample", err)
+	}
+}
+
 func TestCoverageRepliesAreBoundToOneCompleteQuery(t *testing.T) {
 	const day = "2026-12-16"
 	at, _ := time.Parse(time.RFC3339, day+"T15:01:01+08:00")
@@ -111,6 +135,36 @@ func TestCoverageRepliesAreBoundToOneCompleteQuery(t *testing.T) {
 	if got := decode(first, last); got == nil || len(got.fills) != 2 {
 		t.Fatal("same fill ID on separate orders must survive")
 	}
+	t.Run("ETF query facts exclude matched identities even without a valid clock", func(t *testing.T) {
+		body := page("r1", "private", true, func(p map[string]any) {
+			p["payload"].(map[string]any)["items"] = []any{
+				map[string]any{"gateway_order_id": "a", "fill_id": "one", "business_type": "E", "trade_side": "P", "symbol": ""},
+				map[string]any{"gateway_order_id": "a", "fill_id": "two", "business_type": "E", "trade_side": "P", "symbol": " "},
+				map[string]any{"gateway_order_id": "b", "fill_id": "one", "business_type": "E", "trade_side": "R", "symbol": "code"},
+				map[string]any{"gateway_order_id": "c", "fill_id": "two", "business_type": "S", "trade_side": "P", "symbol": "code"},
+			}
+		})
+		fills := decode(body)
+		if fills == nil {
+			t.Fatal("query details unavailable")
+		}
+		rows := []coverageFill{{"one", "a", time.Time{}}}
+		c := summarizeCoverage(day, "run", at, fills, nil, rows)
+		want := []ReplyOnlyOrder{
+			{CheckCode: OrderCheckCode("a"), Rows: 1, ETFPurchases: 1, MissingSymbol: 1},
+			{CheckCode: OrderCheckCode("b"), Rows: 1, ETFRedemptions: 1},
+			{CheckCode: OrderCheckCode("c"), Rows: 1},
+		}
+		if c.UnverifiedRows != 1 || c.FillReply.ReplyOnly != 3 || c.FillReply.LedgerOnly != 0 ||
+			!reflect.DeepEqual(c.FillReply.ReplyOnlySamples, want) {
+			t.Fatal(c.FillReply)
+		}
+		rows = append(rows, coverageFill{"two", "a", at}, coverageFill{"one", "b", at}, coverageFill{"two", "c", at})
+		c = summarizeCoverage(day, "run", at, fills, nil, rows)
+		if c.FillReply.ReplyOnly != 0 || c.FillReply.ReplyOnlyOrders != 0 || c.FillReply.ReplyOnlySamples != nil {
+			t.Fatal("later matches should remove only the identity gap")
+		}
+	})
 	for name, pages := range map[string][][]byte{
 		"missing end": {first}, "early end": {last, last},
 		"duplicate message": {first, page("r1", "two", true, nil)},

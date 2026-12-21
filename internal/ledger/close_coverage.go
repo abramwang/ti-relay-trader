@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"sort"
 	"strings"
 	"time"
 
 	"ti-relay-trader/internal/timeutil"
+	"ti-relay-trader/internal/trading"
 )
 
 // CloseCoverage compares a day's recorded executions with one published
@@ -45,8 +47,20 @@ const closeOrderSampleLimit = 10
 
 type FillReplyReview struct {
 	CloseCutoff
-	LedgerOnly int `json:"ledger_only"`
-	ReplyOnly  int `json:"reply_only"`
+	LedgerOnly       int              `json:"ledger_only"`
+	ReplyOnly        int              `json:"reply_only"`
+	ReplyOnlyOrders  int              `json:"reply_only_orders,omitempty"`
+	ReplyOnlySamples []ReplyOnlyOrder `json:"reply_only_samples,omitempty"`
+}
+
+// These counts describe query rows, not economic executions. A missing
+// symbol can overlap an ETF purchase or redemption on the same row.
+type ReplyOnlyOrder struct {
+	CheckCode      string `json:"check_code"`
+	Rows           int    `json:"rows"`
+	MissingSymbol  int    `json:"missing_symbol,omitempty"`
+	ETFPurchases   int    `json:"etf_purchases,omitempty"`
+	ETFRedemptions int    `json:"etf_redemptions,omitempty"`
 }
 
 type FeeReview struct {
@@ -62,9 +76,15 @@ type CloseCutoff struct {
 
 type coverageKey struct{ order, id string }
 
+type capturedFill struct {
+	at            time.Time
+	missingSymbol bool
+	etfSide       trading.TradeSide
+}
+
 type capturedRows struct {
 	at    time.Time
-	fills map[coverageKey]time.Time
+	fills map[coverageKey]capturedFill
 	fees  map[string]time.Time // order ID -> last complete fee observation
 }
 
@@ -86,6 +106,9 @@ type coveragePage struct {
 			Day        string `json:"trade_date"`
 			Order      string `json:"gateway_order_id"`
 			Fill       string `json:"fill_id"`
+			Symbol     string `json:"symbol"`
+			Business   string `json:"business_type"`
+			Side       string `json:"trade_side"`
 			MatchedAt  string `json:"matched_at"`
 			FeeID      string `json:"fee_record_id"`
 			Scope      string `json:"record_scope"`
@@ -113,7 +136,7 @@ func (c publishedCapture) decodeCoveragePages(route BrokerCloseRoute, day, actio
 	matches := func(id, d string) bool {
 		return (id == "" || id == route.AccountID || id == c.NativeAccountID) && sameDay(d)
 	}
-	out := &capturedRows{fills: map[coverageKey]time.Time{}, fees: map[string]time.Time{}}
+	out := &capturedRows{fills: map[coverageKey]capturedFill{}, fees: map[string]time.Time{}}
 	seen := map[string]bool{}
 	seenFees := map[string]bool{}
 	rowCount := 0
@@ -155,7 +178,12 @@ func (c publishedCapture) decodeCoveragePages(route BrokerCloseRoute, day, actio
 				if _, duplicate := out.fills[key]; row.Fill == "" || row.Order == "" || duplicate {
 					return nil
 				}
-				out.fills[key], _ = time.Parse(time.RFC3339Nano, row.MatchedAt)
+				at, _ := time.Parse(time.RFC3339Nano, row.MatchedAt)
+				fill := capturedFill{at: at, missingSymbol: strings.TrimSpace(row.Symbol) == ""}
+				if strings.TrimSpace(row.Business) == string(trading.BusinessTypeETF) {
+					fill.etfSide = trading.TradeSide(strings.TrimSpace(row.Side))
+				}
+				out.fills[key] = fill
 				continue
 			}
 			at, err := time.Parse(time.RFC3339Nano, row.FeeAt)
@@ -184,10 +212,48 @@ type coverageFill struct {
 	at        time.Time
 }
 
+func (r *FillReplyReview) summarizeReplyOnly(unmatched map[coverageKey]capturedFill) {
+	r.ReplyOnly = len(unmatched)
+	orders := make(map[string]ReplyOnlyOrder)
+	var ids []string
+	for key, fill := range unmatched {
+		order, seen := orders[key.order]
+		if !seen {
+			ids = append(ids, key.order)
+		}
+		order.Rows++
+		if fill.missingSymbol {
+			order.MissingSymbol++
+		}
+		switch fill.etfSide {
+		case trading.TradeSidePurchase:
+			order.ETFPurchases++
+		case trading.TradeSideRedemption:
+			order.ETFRedemptions++
+		}
+		orders[key.order] = order
+	}
+	r.ReplyOnlyOrders = len(ids)
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := orders[ids[i]].Rows, orders[ids[j]].Rows
+		if a != b {
+			return a > b
+		}
+		return ids[i] < ids[j]
+	})
+	for _, id := range ids[:min(len(ids), closeOrderSampleLimit)] {
+		order := orders[id]
+		order.CheckCode = OrderCheckCode(id)
+		r.ReplyOnlySamples = append(r.ReplyOnlySamples, order)
+	}
+}
+
 func summarizeCoverage(day, runID string, cashAt time.Time, fills, fees *capturedRows, rows []coverageFill) *CloseCoverage {
 	out := &CloseCoverage{CaptureRunID: runID, Cash: CloseCutoff{ObservedAt: baselineTime(cashAt)}}
+	var unmatched map[coverageKey]capturedFill
 	if fills != nil {
-		out.FillReply = &FillReplyReview{CloseCutoff: CloseCutoff{ObservedAt: baselineTime(fills.at)}, ReplyOnly: len(fills.fills)}
+		unmatched = maps.Clone(fills.fills)
+		out.FillReply = &FillReplyReview{CloseCutoff: CloseCutoff{ObservedAt: baselineTime(fills.at)}}
 	}
 	if fees != nil {
 		out.Fees = &FeeReview{CloseCutoff: CloseCutoff{ObservedAt: baselineTime(fees.at)}}
@@ -207,10 +273,11 @@ func summarizeCoverage(day, runID string, cashAt time.Time, fills, fees *capture
 		}
 		// Matching identities need not have a usable execution clock.
 		if fills != nil {
-			if _, matched := fills.fills[coverageKey{f.order, f.id}]; !matched {
+			key := coverageKey{f.order, f.id}
+			if _, matched := fills.fills[key]; !matched {
 				out.FillReply.LedgerOnly++
 			} else {
-				out.FillReply.ReplyOnly--
+				delete(unmatched, key)
 			}
 		}
 		if f.at.IsZero() || f.at.In(timeutil.Location()).Format("2006-01-02") != day {
@@ -238,6 +305,9 @@ func summarizeCoverage(day, runID string, cashAt time.Time, fills, fees *capture
 			order.gap.AfterFees++
 		}
 		orders[f.order] = order
+	}
+	if len(unmatched) > 0 {
+		out.FillReply.summarizeReplyOnly(unmatched)
 	}
 	out.FilledOrderCount = len(orders)
 	out.LastMatchedAt = baselineTime(latest)
@@ -339,7 +409,7 @@ func (repo *Repository) ReviewCloseCoverage(ctx context.Context, route BrokerClo
 		if !hasTimestamp {
 			source, _ := time.Parse(time.RFC3339Nano, eventTime.String)
 			if source.IsZero() && fills != nil {
-				source = fills.fills[coverageKey{f.order, f.id}]
+				source = fills.fills[coverageKey{f.order, f.id}].at
 			}
 			hasTimestamp = !source.IsZero() && source.Truncate(time.Microsecond).Equal(matched.Time)
 		}

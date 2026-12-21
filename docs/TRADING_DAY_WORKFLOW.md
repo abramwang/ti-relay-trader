@@ -262,6 +262,14 @@ A 股普通二级市场委托为当日有效。尾盘集合竞价期间无法主
 
 隔离验证：`RELAY_TEST_BASELINE_PATTERN='TestDayOrdersPostgres|TestCoverage' bash scripts/test-position-baseline-postgres.sh`、`go test ./internal/api -run TestDailyReview`、`node --test tests/unit/job_status.test.cjs`。上线后按 [Chronos 对照样本](CHRONOS_READONLY_RESPONSE_20261216.md#回购与费用)只读核验同日两户的资金、成交和费用时点以及不同的成交/委托笔数。
 
+### 成交查询独有行
+
+12 月 21 日开发，待部署。仅对已核验的原成交查询按完整委托号和成交号排除匹配行，匹配不要求成交时刻可用。`fill_reply.reply_only` 是剩余行数，非零时附 `reply_only_orders`（去重委托数）和 `reply_only_samples`（按行数降序、完整委托号升序，最多 10 笔）。每笔只显示 `check_code` 和 `rows`，正数时另列 `etf_purchases`（E/P）、`etf_redemptions`（E/R）、`missing_symbol`（证券代码为空或缺失）。字段可以重叠，不相加；不推断成交金额、交收或柜台错误原因。旧版本无明细时仍看原计数。
+
+**12 月 21 日只读对照**：富盈当日两条流的异常分别指向 13:31 的成交事件、15:01 的成交回包。两个采集账户各五项查询终态均成功，检查点零积压不代表每行都能入账。富盈完整回包 2592 行，2590 行普通买卖与账本按双编号、量和价匹配。另 2 行为不同委托的 E/P，证券代码空，事件与其中一行的双编号、量价及原时刻一致，不作为第 3 行。债享 1201 行的双向身份差异均为 0。
+
+部署后按原批次只读核对富盈的 2 个核对码；若账本新增匹配，按新事实解释差异。请 OC 核对这类申购原生代码、方向和回报归类；未核实前不补代码、不按普通股票成交入账、不清除异常，也不据此解释全部历史成本缺口。
+
 ### 盘后委托自动完结
 
 委托查询、交易终端和新撤单校验复用 `day_end_expired` 口径，增加逐笔证据核对。首版只读现行华鑫实盘普通账户的 `post_close_capture`，不接管分组任务。仅覆盖收盘前创建的普通股票当日排队单，代码范围见 `internal/orderflow/day_orders.go` 的 `ordinaryDayStock`。不用于仿真、期货、回购、基金、跨日或无法确认适用范围的委托。

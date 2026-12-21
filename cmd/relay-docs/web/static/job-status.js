@@ -659,6 +659,24 @@
     return `<div class="review-orders"><strong>委托核对码 · ${escapeHTML(shown)}</strong>${rows}</div>`;
   }
 
+  function reviewReplyOnly(reply) {
+    const samples = reply?.reply_only_samples;
+    if (!(reply?.reply_only > 0) || !Array.isArray(samples) || !samples.length) return "";
+    const shown = reply.reply_only_orders > samples.length
+      ? `前 ${samples.length} / ${reply.reply_only_orders} 笔委托` : `${samples.length} 笔委托`;
+    const rows = samples.map(order => {
+      const facts = [];
+      if (order.etf_purchases > 0) facts.push(`ETF 申购 ${order.etf_purchases} 行`);
+      if (order.etf_redemptions > 0) facts.push(`ETF 赎回 ${order.etf_redemptions} 行`);
+      if (order.missing_symbol > 0) facts.push(`缺证券代码 ${order.missing_symbol} 行`);
+      return `<div class="review-order">
+        <code>${escapeHTML(order.check_code)}</code><span>${escapeHTML(order.rows)} 行</span>
+        ${facts.length ? `<div>${escapeHTML(facts.join(" · "))}</div>` : ""}
+      </div>`;
+    }).join("");
+    return `<div class="review-orders"><strong>仅成交查询有记录 · ${escapeHTML(shown)}</strong>${rows}</div>`;
+  }
+
   function reviewIssues(account, day, expanded) {
     const issues = Array.isArray(account.issues) ? account.issues : [];
     const messages = issues.map((item) => item.message || item.code).filter(Boolean);
@@ -685,6 +703,7 @@
     return `<td class="review-gaps"><details data-review-key="${escapeHTML(key)}"${expanded.has(key) ? " open" : ""}>
       <summary>${escapeHTML(brief)} · ${messages.length} 项</summary>
       ${clocks ? `<div class="review-clocks">${clocks}</div>` : ""}
+      ${reviewReplyOnly(coverage?.fill_reply)}
       ${reviewOrderSamples(coverage)}
       <ul>${messages.map((message) => `<li>${escapeHTML(message)}</li>`).join("")}</ul>
     </details></td>`;

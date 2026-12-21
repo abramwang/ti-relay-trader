@@ -238,6 +238,19 @@ func TestDayOrdersPostgres(t *testing.T) {
 	if c := review(); c == nil || c.Cash.LaterFills != 14 || c.UnverifiedRows != 0 {
 		t.Fatalf("missing event time: %+v", c)
 	}
+	// A completed page can include ETF purchase rows that are not ordinary fills.
+	_, err = db.ExecContext(ctx, `UPDATE raw_stream_messages SET
+		body=jsonb_set(body,'{payload,items}',body#>'{payload,items}' || $1::jsonb),
+		body_text=jsonb_set(body,'{payload,items}',body#>'{payload,items}' || $1::jsonb)::text
+		WHERE direction='out' AND action='fill.list.query'`,
+		`[{"gateway_order_id":"etf","fill_id":"fill1","business_type":"E","trade_side":"P","symbol":""}]`)
+	must(err)
+	want := ledger.ReplyOnlyOrder{CheckCode: ledger.OrderCheckCode("etf"), Rows: 1, MissingSymbol: 1, ETFPurchases: 1}
+	if c := review(); c == nil || c.FillReply == nil || c.FillReply.ReplyOnly != 1 || c.FillReply.ReplyOnlyOrders != 1 ||
+		c.FillReply.LedgerOnly != 15 || len(c.FillReply.ReplyOnlySamples) != 1 || c.FillReply.ReplyOnlySamples[0] != want ||
+		c.FillCount != 16 || c.Cash.LaterFills != 14 {
+		t.Fatalf("query-only ETF row must not change ledger totals: %+v", c)
+	}
 	// A filtered fill request cannot prove the absence of other fills.
 	_, err = db.ExecContext(ctx, `UPDATE raw_stream_messages SET body=jsonb_set(body,'{payload,symbol}','"600000"') WHERE direction='in' AND action='fill.list.query'`)
 	must(err)

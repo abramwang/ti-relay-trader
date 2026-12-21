@@ -88,6 +88,28 @@ test("capture gaps keep all review reasons and distinguish unknown observation t
   assert.doesNotMatch(nodes.reviewAccountsBody.innerHTML,/details|资金观测后/);
 });
 
+test("reply-only rows show ETF facts apart from late executions, not assumed trades", () => {
+  const reply = {reply_only:13, reply_only_orders:12, reply_only_samples:[
+    {check_code:"ff0000111122", rows:2, etf_purchases:2, missing_symbol:2},
+    {check_code:"<unsafe>", rows:1, etf_redemptions:1},
+  ]};
+  const account = {account_id:"demo", status:"attention", issues:[
+    {source:"close_coverage", message:"仅查询 13 笔"}
+  ],close_coverage:{capture_run_id:"r", fill_reply:reply}};
+  const body = nodes.reviewAccountsBody;
+  jobs.renderReview({accounts:[account]});
+  assert.match(body.innerHTML, /仅成交查询有记录 · 前 2 \/ 12 笔委托/);
+  assert.match(body.innerHTML, /ff0000111122.*2 行/);
+  assert.match(body.innerHTML, /ETF 申购 2 行 · 缺证券代码 2 行/);
+  assert.match(body.innerHTML, /ETF 赎回 1 行/);
+  assert.doesNotMatch(body.innerHTML, /<unsafe>|末笔成交|晚于|缺证券代码 0/);
+  for (const value of [null, {reply_only:13}, {...reply, reply_only:0}]) {
+    account.close_coverage.fill_reply = value;
+    jobs.renderReview({accounts:[account]});
+    assert.doesNotMatch(body.innerHTML, /仅成交查询有记录|ff0000111122/);
+  }
+});
+
 test("close order samples separate cutoff counts from fee gaps and retain only the same capture expansion", () => {
   const account = { account_id:"demo", status:"blocked", issues:[
     {source:"reconciliation", severity:"critical", message:"优先阻断"},
