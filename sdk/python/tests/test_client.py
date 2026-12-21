@@ -625,7 +625,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                                 "order_state_changed": False,
                                 "reconciliation_required": True,
                                 "occurred_at": f"2026-09-16T13:1{suffix}:00+08:00",
-                                "stream_key": "relay:test:v1:huaxin:00030484:reply",
+                                "stream_key": "relay:test:v1:huaxin:00000001:reply",
                                 "stream_id": f"1{suffix}-0",
                             }
                         ],

@@ -2,11 +2,11 @@
 
 ## 下载与校验
 
-从当前服务下载 /sdk/relay-sdk-0.1.43.tar.gz 以及同名的 .sha256 文件。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
+从当前服务下载 /sdk/relay-sdk-0.1.44.tar.gz 以及同名的 .sha256 文件。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
 
 ```bash
-sha256sum -c relay-sdk-0.1.43.tar.gz.sha256
-python -m pip install ./relay-sdk-0.1.43.tar.gz
+sha256sum -c relay-sdk-0.1.44.tar.gz.sha256
+python -m pip install ./relay-sdk-0.1.44.tar.gz
 ```
 
 ## 只读连接
@@ -21,4 +21,4 @@ client = RelayClient(base_url=os.environ["RELAY_BASE_URL"], timeout=10)
 print(client.status().get("environment"))
 ```
 
-核对环境后再读取授权账户。接口定义见 /v1/schema。
+按户接入时，使用 `client.list_accounts(environment="test", asset_class="securities", require_profiled=True)` 发现已接入的仿真账户，再按指定账户调用 `get_account_status(account_id, expected_environment="test")`。实盘保留默认目录。服务状态不等于账户权限，账户读取不代表已允许策略执行。

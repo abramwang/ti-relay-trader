@@ -4,7 +4,8 @@
 
 - GET /v1/schema：当前服务提供的接口定义、字段和枚举。接入时以目标服务实际返回为准。
 - GET /v1/status：服务环境和依赖状态，不作为下单授权。
-- GET /v1/accounts：当前可见账户。后续查询应显式指定账户。
+- GET /v1/accounts：默认实盘。显式带 environment=test 和 asset_class=securities 发现已接入的仿真账户，核验 scope.profiled=true。后续查询显式指定账户，不携带环境覆盖参数。
+- GET /v1/accounts/{account_id}/status 和 readiness：分别核对本户服务能力和柜台状态。仿真读取不开放策略交易或柜台刷新。
 
 ## 请求与回报
 

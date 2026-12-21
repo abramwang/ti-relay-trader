@@ -13,10 +13,10 @@ python -m pip install -e sdk/python
 Internal package install:
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.43.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.44.tar.gz"
 ```
 
-## Account-scoped reads (development version)
+## Account-scoped reads (0.1.44)
 
 Use the same client for all securities accounts. Do not change the base URL
 or infer a route from the account name. The following methods require a
@@ -45,7 +45,7 @@ authorization. Missing dates and unobserved orders are not trading evidence.
 ```python
 from relay_sdk import RelayClient
 
-client = RelayClient(account_id="307000051387")
+client = RelayClient(account_id="example-account")
 page = client.get_fee_rules(effective_on="2026-10-12")
 print(page.count, page.is_complete, page.request_id, page.time)
 for rule in page.rules:
@@ -90,7 +90,7 @@ from relay_sdk import RelayClient
 
 client = RelayClient(
     base_url="http://relay-trader.quantstage.com",
-    account_id="00030484",
+    account_id="example-account",
 )
 
 client.require_capabilities(
@@ -371,17 +371,16 @@ The planned current-account contract is documented in
 it is not yet an advertised capability or a replacement for the accepted
 historical close baseline.
 
-### Futures TEST Demos (Local SDK 0.1.44)
+### Futures TEST Demos (SDK 0.1.44)
 
-本地安装最新版源码：`python3 -m pip install ./sdk/python`。公网下载仍为0.1.43，
-本轮不发布包、不切环境、不下单。期货示例见 [demo 使用说明](../../demo/README.md)，
+本地安装源码：`python3 -m pip install ./sdk/python`。期货示例见 [demo 使用说明](../../demo/README.md)，
 默认仅预检，显式 `--execute` 才发布 TEST 报撤。
 
 ```python
 from relay_sdk import RelayClient
 
 test = RelayClient("http://relay-trader.quantstage.com/futures-test")
-account = test.get_futures_account("600102001")
+account = test.get_futures_account("example-futures-account")
 print(account["heartbeat"])
 print(account["local_orders"], account["local_fills"])
 ```
@@ -391,15 +390,14 @@ print(account["local_orders"], account["local_fills"])
 `local_orders/local_fills`是已收回报投影，不是全柜台完整查询。不要仅看顶层`submit_enabled`判断DCE，
 应读取`execution.markets`。旧心跳和published回执均不是成交或撤成证明。
 
-### Current Account Baseline Readers (Unreleased)
+### Current Account Baseline Readers (server capability pending)
 
-The working tree now includes two draft strict readers. **They are not in the
-published 0.1.43 wheel, and the server does not yet advertise
+Version 0.1.44 includes two draft strict readers. **The server does not yet advertise
 `accounts.current_baseline.v1`.** Missing capability stops at `GET /v1/schema`;
 the SDK does not probe unpublished account paths or fall back to independent
 reads. Do not use these source tests to enable freezing or trading in Chronos.
 
-Once the service contract and wheel are released, the intended calls are:
+Once the service contract is released, the intended calls are:
 
 ```python
 # Contract example, not an available production API today.
@@ -604,7 +602,7 @@ client.record_job_run(
 
 client.record_settlement_snapshot(
     trade_date="20260625",
-    account_ids=["501000114077"],
+    account_ids=["example-account"],
     run_id="post_close_settlement-20260625",
     snapshot_type="close",
     input_snapshot_type="broker_close",

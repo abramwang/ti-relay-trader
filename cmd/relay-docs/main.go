@@ -216,7 +216,7 @@ var (
 			Slug:        "chronos-position-baseline-20261013",
 			Title:       "Chronos 完整持仓基线",
 			Path:        "docs/CHRONOS_POSITION_BASELINE_RESPONSE_20261013.md",
-			Description: "历史 close 数量基线、完成证明、代际分页、SDK 0.1.43 和只读验收。",
+			Description: "历史 close 数量基线、完成证明、代际分页、SDK 0.1.44 和只读验收。",
 		},
 		{
 			Slug:        "chronos-fill-time-semantics-20260915",

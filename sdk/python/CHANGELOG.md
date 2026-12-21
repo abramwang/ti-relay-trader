@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.44
 
 - Add account-scoped service status and capability checks, optional profiled
   discovery, and readiness verification against the account's environment,

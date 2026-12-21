@@ -65,7 +65,7 @@ def check(version, bodies):
     transport.bodies = {directory: legacy}
     old, = client.list_accounts()
     assert old.account_id == live.account_id and old.raw["alias"] == live.raw["alias"]
-    if version != "source":
+    if version == "0.1.43":
         return
 
     transport.bodies = bodies
