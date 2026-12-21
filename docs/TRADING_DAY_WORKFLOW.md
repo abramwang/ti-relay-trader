@@ -81,10 +81,10 @@ relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$A
 
 ### 执行前来源核对
 
-**普通仿真专用的本机运维检查，源码待部署。** 使用原收件目录、配置与位点。默认的 `test-receipts-review` 仍只查账本；显式加以下参数才连接只读 Redis、校验运行中的收件器。不能混用人工预览参数，不接受 `-execute`，不发柜台查询、报撤或 ACK，不改位点、基线或调度。
+**[12 月 22 日已部署到普通仿真收件目录](RUNTIME_PROCESSES.md#12月22日普通仿真来源核对工具)，并非通用工具。** 使用原收件目录、配置与位点。默认的 `test-receipts-review` 仍只查账本；显式加以下参数才只读访问 Redis、校验运行中的收件器。不能混用人工预览参数，不接受 `-execute`，不发柜台查询、报撤或 ACK，不改位点、基线或调度。
 
 ```bash
-relayctl test-receipts-review -config "$CATALOG" -profile "$PROFILE" -account 00030484 -baseline-sources
+"$release/relayctl" test-receipts-review -config "$release/routes.yaml" -profile hx-paper-receipts -account 00030484 -baseline-sources
 ```
 
 - 只接受已启用按户快照、网关同号的华鑫日盘仿真收件配置，不接受生产、7×24 或期货。需要已绑定的真实 reply 位点。来源、权限或基础证据无法确认时非零退出，不把失败解释为空账本。
