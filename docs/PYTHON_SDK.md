@@ -1,6 +1,6 @@
 # relay Python SDK 当前实现
 
-账户接入：`2026-12-21`。公开安装包仍为 `0.1.43`；下文分组接口为开发版，见[调用方兼容性与切换条件](SDK_ACCOUNT_MIGRATION_20261215.md)。[Chronos 统一接入](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md)沿用实盘证券客户端与方法，不新增仿真 SDK。文中示例账号不代表当前主站已接管该户。
+账户接入：`2026-12-21`。公开安装包为 `0.1.44`，已启用普通仿真单户读取，见[调用方兼容性与切换条件](SDK_ACCOUNT_MIGRATION_20261215.md)。[Chronos 统一接入](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md)沿用实盘证券客户端与方法，不新增仿真 SDK。文中示例账号不代表当前主站已接管该户。
 
 ## 目标
 
@@ -18,7 +18,7 @@ SDK 的定位：
 
 源码包位于 `sdk/python/relay_sdk`，版本号 `0.1.44`。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
 
-开发版 `client.list_accounts()` 返回的 `Account` 包含 `environment`、`asset_class` 和可选 `performance_enabled`。旧服务未提供时分别为空字符串、空字符串和 None。账户目录不是下单授权，筛选不会更改后续请求的账户。
+0.1.44 `client.list_accounts()` 返回的 `Account` 包含 `environment`、`asset_class` 和可选 `performance_enabled`。旧服务未提供时分别为空字符串、空字符串和 None。账户目录不是下单授权，筛选不会更改后续请求的账户。
 
 ```python
 accounts = client.list_accounts()  # 分组服务默认实盘；旧单环境服务仍返回自身环境
@@ -28,7 +28,7 @@ catalog = client.list_accounts(environment="all")  # 显式列出所有证券账
 
 显式筛选需要支持[目录范围回显](TRADING_API_SCHEMA.md#证券分组入口)的服务。旧服务忽略参数、回传范围不符或存在重复账户时抛出 `RelayError(code="ACCOUNT_SCOPE_MISMATCH")`，不会改用无筛选重试。期货账户仍使用独立入口。
 
-开发版可传 `list_accounts(environment="test", asset_class="securities", require_profiled=True)`，要求服务器明确回显分组；旧服务、未开启的目录或混合范围均不能充当已验仿真目录。单户服务检查示例见[Chronos 接入示例](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#python-只读示例)：
+0.1.44 可传 `list_accounts(environment="test", asset_class="securities", require_profiled=True)`，要求服务器明确回显分组；旧服务、未开启的目录或混合范围均不能充当已验仿真目录。单户服务检查示例见[Chronos 接入示例](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#python-只读示例)：
 
 - `get_account_status(account_id, expected_environment=..., required_capabilities=...)` 返回 `AccountStatus`，包含 `account`、`status`、`dependencies`、`schema`。身份错配、版本不符或缺必需能力抛错；服务降级返回 `degraded` 供调用方显式处理，不回退到全站状态。
 - `get_account_readiness(account_id, force=True, expected_account=status.account)` 检查同户、环境、券商和网关。缺失交易日保留空串，未知撤单能力为 None。此调用与服务检查均不发布指令；OC 接收标记不能代替授权。
@@ -50,7 +50,7 @@ catalog = client.list_accounts(environment="all")  # 显式列出所有证券账
 13. `scripts/build-python-sdk.py` 打包脚本。
 14. SDK 发布检查脚本：`scripts/check-python-sdk-release.py`。
 15. `record_settlement_snapshot()`，用于收盘任务固化 close 资产/持仓快照和 reconciliation run。
-16. 9092 `/sdk/relay-sdk-0.1.43.tar.gz` 和 `.sha256` 下载入口。
+16. 9092 `/sdk/relay-sdk-0.1.44.tar.gz` 和 `.sha256` 下载入口。
 17. `AccountReadiness` 暴露 OC 托管凭据的非敏感状态、版本、Key ID、来源和账户身份；SDK 不提供凭据写入能力。
 17. `record_job_run()` 支持显式 `target_trade_date`、`timezone`、`duration_ms` 参数，并兼容 `status="completed"` 到 `succeeded`。
 18. `get_performance_daily()`、`get_performance_series()`、`get_performance_series_csv()`、`get_performance_contributions()`、`get_trade_quality()`、`preview_cost_ledger()`、`rebuild_cost_ledger()`、`preview_economic_nav()`、`rebuild_economic_nav()`、`preview_economic_nav_reconciliation()`、`rebuild_economic_nav_reconciliation()`、`confirm_nav_reconciliation()`、`block_nav_reconciliation()`、`list_economic_nav()`、`list_nav_reconciliations()`、`list_reconciliation_breaks()` 和 `get_meridian_bars()`，覆盖 P8 新增 HTTP 能力；绩效序列支持 `benchmark_security_id` 基准对照，贡献接口按证券和策略返回只读归因结果，交易质量接口按日或区间返回成交率、撤单率、拒单率、拒单原因覆盖和真正的账本异常。`trade_quality.v5` 不把有完整原因的业务拒单或 ETF 申赎独立执行记录计为普通成交异常。
@@ -113,15 +113,15 @@ python -m pip install "http://meridian-data.quantstage.com/sdk/meridian-data-sdk
 relay SDK 当前命令：
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.43.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.44.tar.gz"
 ```
 
 校验文件：
 
 ```bash
-curl -O http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.43.tar.gz
-curl -O http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.43.tar.gz.sha256
-sha256sum -c relay-sdk-0.1.43.tar.gz.sha256
+curl -O http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.44.tar.gz
+curl -O http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.44.tar.gz.sha256
+sha256sum -c relay-sdk-0.1.44.tar.gz.sha256
 ```
 
 本机工作区 editable 安装：
@@ -303,7 +303,7 @@ client.refresh_fills()
 
 刷新类方法只负责发布查询命令，返回 `CommandReceipt`。真正的账本更新发生在 OC 将 `reply` 写回 Redis 后，由 relay 同步层合并入库。可将回执的 `message_id` 传给 `get_command_status()`，确认命令只有一个 `completed` final reply；`failed`、缺 final 或矛盾终态均不能视为成功。`refresh_fees()` 发布 `fee.list.query`，`list_order_fees()` 读取订单级费用；OC 当前只支持柜台当前交易日。盘前和盘后任务会同时检查资产/持仓账本时间戳与查询终态，任一条件不满足都会阻断对应账户快照。
 
-开发版分组查询使用显式 `account_id` 或客户端默认账户，拒绝错命令、跨户回复和跨户撤单记录，不降级重查。尚无回包的空 `pending` 不证明执行或归属。日任务与开发版 SDK 必须配套更新，不能只替换任务文件。
+0.1.44 分组查询使用显式 `account_id` 或客户端默认账户，拒绝错命令、跨户回复和跨户撤单记录，不降级重查。尚无回包的空 `pending` 不证明执行或归属。日任务与0.1.44 SDK 必须配套更新，不能只替换任务文件。
 
 ### 任务报告和结算快照落库
 
@@ -377,8 +377,8 @@ client = RelayClient(
 | `iter_fills(..., page_size=500, max_pages=1000)` | 同上，多页 | 全量遍历成交，带重复游标、查询漂移和页数保护 |
 | `iter_fill_pages(..., page_size=500, max_pages=1000)` | 同上，多页 | 全量遍历类型化页，并保留每页审计 envelope |
 | `list_order_fees(...)` | `GET /v1/accounts/{account_id}/fees` | 仅读第一页，服务端单页上限 500；调大 limit 不等于全量 |
-| `list_order_fees_page(..., limit=500, cursor=...)` | 同上，开发版 | `OrderFeePage` 提供 `fees/items`、请求号、时间、查询条件、条数、后继游标和原响应 |
-| `iter_order_fee_pages(..., page_size=500, max_pages=1000)` | 同上，多页，开发版 | 每页核对账户、日期及筛选范围；空游标才结束，满 500 行可能追加空页。中断后不可使用部分结果冒充完整费用或未发生费用 |
+| `list_order_fees_page(..., limit=500, cursor=...)` | 同上，0.1.44 | `OrderFeePage` 提供 `fees/items`、请求号、时间、查询条件、条数、后继游标和原响应 |
+| `iter_order_fee_pages(..., page_size=500, max_pages=1000)` | 同上，多页，0.1.44 | 每页核对账户、日期及筛选范围；空游标才结束，满 500 行可能追加空页。中断后不可使用部分结果冒充完整费用或未发生费用 |
 | `list_fills(history=True, ...)` | `GET /v1/history/fills` | 查询历史成交 |
 | `list_transfers(...)` | `GET /v1/transfers` | 默认查询当日 ETF 成分股划转 |
 | `list_transfers(history=True, ...)` | `GET /v1/history/transfers` | 查询历史 ETF 成分股划转 |
@@ -386,7 +386,7 @@ client = RelayClient(
 | `refresh_positions(account_id=None)` | `POST /v1/accounts/{account_id}/positions/refresh` | 触发持仓前置查询 |
 | `refresh_orders(account_id=None)` | `POST /v1/accounts/{account_id}/orders/refresh` | 触发订单前置查询 |
 | `refresh_fills(account_id=None)` | `POST /v1/accounts/{account_id}/fills/refresh` | 触发成交前置查询 |
-| `get_command_status(origin_message_id, *, account_id=None)` | `GET /v1/command-status/{origin_message_id}` | 开发版按账户核对归档状态，公开 0.1.43 不支持该关键字 |
+| `get_command_status(origin_message_id, *, account_id=None)` | `GET /v1/command-status/{origin_message_id}` | 0.1.44 按账户核对归档状态，公开 0.1.43 不支持该关键字 |
 | `get_schema()` | `GET /v1/schema` | 返回 `SchemaCatalog` 版本、能力、路由和 Redis action |
 | `require_capabilities(...)` | `GET /v1/schema` | 对 schema 版本和必需能力做失败关闭校验 |
 | `get_account_readiness(account_id=None, force=False)` | `GET /v1/accounts/{account_id}/readiness` | 返回类型化 OC 心跳、柜台会话和订单准入状态 |
