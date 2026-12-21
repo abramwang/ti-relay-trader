@@ -8,7 +8,7 @@ Relay → Chronos，2026-12-21，北京时间。回应《普通仿真调仓草�
 
 - **19:12 发布**：华鑫普通仿真 `00030484` 已接入。主站明确筛选 TEST 证券目录，返回 `profiled=true` 且只有该户。终端与策略共用读取和通知；两个 7×24 账户未接入策略。原终端的人工权限不变。
 - **现在做**：在已有 Python、Go 适配层实现下述单户校验、分页、对账与错误处理，使用主站只读接口对照。网页可保存完整目标、算法和参数，保持 dry-run。首轮仅用双方已确认的华鑫普通日盘仿真户，以下记作 `ACCOUNT`。账号必须为原始字符串，保留前导零。不要自动选择第一个账户，也不要以 7×24、期货或实盘替代。
-- **Relay 自验**：新 SDK 每页 2 条，读到 30 行持仓、当日 3 笔委托和 2 笔成交；当日、历史与原终端六组资券及交易读取一致，单户 SSE 握手成功。盘后 `HEARTBEAT_STALE`，策略报单关闭。收盘基线、当前基线和主动刷新尚未向本户开放；缺少底仓只能保留草稿，不回退 `/terminal-ledger`。
+- **Relay 自验**：新 SDK 每页 2 条，读到 30 行持仓、当日 3 笔委托和 2 笔成交；当日、历史与原终端六组资券及交易读取一致，单户 SSE 握手成功。盘后 `HEARTBEAT_STALE`，策略报单关闭。当前基线和主动刷新尚未向本户开放；缺少底仓只能保留草稿，不回退 `/terminal-ledger`。
 - **请升级只读适配**：[relay-sdk 0.1.44](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.44.tar.gz)，SHA256 `586d9ab5a58db005923958975da2907fcf5aad4c412ce2bff2531f34970cfa7f`。同步依赖、锁文件、运行期版本检查与审计。Go 使用原 HTTP 客户端，无需 Python 依赖。旧 `0.1.43` 保留下载，不能用它的无账户命令查询替代。
 
 ## 接入约定
@@ -62,17 +62,22 @@ def read_ledger(client_type, account_id, environment, trade_date):
 
 此函数只返回连接状态和四组独立读取，**不能用作完整底仓或原子快照**。盘后 OC 已计划停止时，最后心跳过期或交易日缺失不代表空仓；只记录可证实的账本观测日期，不按自然日补登录日。首批仿真策略 `order_entry_ready=false` 是预期值。命令使用 `client.get_command_status(origin_message_id, account_id=account_id)`，另核对撤单尝试和费用全页；不要用 `0.1.43` 的无账户命令查询替代。报单前固定 `client_order_id`、`gateway_order_id` 和 `idempotency_key`，撤单另有 `cancel_id` 与独立幂等键。不要在恢复时让 SDK 重新生成标识。
 
-## 下一批只读验收（尚未上线）
+## 收盘基线只读验收（19:52 已上线）
 
-仍用 `0.1.44`。等该户 `status` 实际声明 `positions.close_baseline.v1` 后，用现有实盘接口查询上一交易日。客户端不传 `account_ids`、收件配置或任务编号。
+仍用 `0.1.44`。普通户 `status` 已声明 `positions.close_baseline.v1`。每次核验本户能力后，用现有实盘接口查询上一交易日。客户端不传 `account_ids`、收件配置或任务编号。
 
 ```python
-page = client.get_position_baseline(trade_date=previous_trading_day, expected_environment="test")
+from relay_sdk.errors import RelayPaginationError
+
+try:
+    page = client.get_position_baseline(trade_date=previous_trading_day, expected_environment="test")
+except RelayPaginationError as exc:
+    raise RuntimeError("close baseline not verified; keep draft") from exc
 if not page.baseline.is_complete or not page.baseline.missing_security_means_zero:
     raise RuntimeError("close baseline unavailable; keep draft")
 ```
 
-Relay 在隔离账本用已发布 SDK 验过 501 行跨页和摘要。线上尚无这次新采集；404、不可用、缺页、409 或摘要不一致均保留草稿。能力上线不等于已有数据；12 月 21 日不追补。收到真实基线后请只回传交易日、基线 ID、行数、摘要及校验结果，暂不发策略命令。
+Relay 在隔离账本用已发布 SDK 验过 501 行跨页和摘要。12 月 21 日主站实际返回 HTTP 200、`unavailable`、`missing_security_means_zero=false`；SDK 已实测抛出 `POSITION_BASELINE_INCOMPLETE`，不是返回空列表。404、不可用、缺页、409 或摘要不一致均保留草稿。能力上线不等于已有数据；12 月 21 日不追补。收到真实基线后请只回传交易日、基线 ID、行数、摘要及校验结果，暂不发策略命令。
 
 ## 调仓的三个阶段
 
