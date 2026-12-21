@@ -82,7 +82,7 @@ accounts:
 		}}}, testQueryScopes: map[string]string{id: terminalquery.Scope(cfg, id)},
 			readLedger: &api.SecuritiesProfile{Config: reader, Dependencies: api.Dependencies{Orders: orders, Settlements: repo,
 				DatabasePing: db.PingContext, AccountEvents: func(string) *events.Hub { return nil }, EventBridgePing: db.PingContext}}}
-		handler, e := s.securitiesAPI(api.Dependencies{}, id)
+		handler, e := s.securitiesAPI(api.Dependencies{}, id, "")
 		must(e)
 		return profileRequest(t, handler)
 	}

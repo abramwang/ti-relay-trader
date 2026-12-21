@@ -435,7 +435,12 @@ func runDocsPortal(absRoot string, cfg relayconfig.Config, flagAddr string, addr
 	}
 	mux.HandleFunc("/", server.handleHome)
 	mux.HandleFunc("/healthz", server.handleHealthz)
-	apiHandler, err := server.securitiesAPI(apiDeps, os.Getenv("RELAY_SECURITIES_READ_ACCOUNTS"))
+	readAccounts, refreshAccounts := os.Getenv("RELAY_SECURITIES_READ_ACCOUNTS"), os.Getenv("RELAY_SECURITIES_REFRESH_ACCOUNTS")
+	apiHandler, err := server.securitiesAPI(apiDeps, readAccounts, refreshAccounts)
+	if err != nil && refreshAccounts != "" {
+		logger.Error("securities_refresh_accounts_disabled", "error", err)
+		apiHandler, err = server.securitiesAPI(apiDeps, readAccounts, "")
+	}
 	if err != nil {
 		logger.Error("securities_read_accounts_disabled", "error", err)
 		apiHandler = api.NewWithDependencies(cfg, logger, apiDeps)

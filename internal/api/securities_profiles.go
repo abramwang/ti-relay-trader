@@ -23,6 +23,7 @@ import (
 type SecuritiesProfile struct {
 	Config       config.Config
 	Dependencies Dependencies
+	Refresh      *SecuritiesRefresh
 }
 
 func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (http.Handler, error) {
@@ -99,7 +100,7 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	bind(publishPerformancePath, func(s *Server, w http.ResponseWriter, r *http.Request) {
 		s.handleProfilePerformance(w, r, r.PathValue("account"), "publish")
 	})
-	for _, path := range []string{"asset", "positions", "orders", "fills", "fees"} {
+	for _, path := range securitiesRefreshKinds {
 		bind("POST /v1/accounts/{account}/"+path+"/refresh", (*Server).handleAccountPath)
 	}
 	bind("POST /v1/orders", (*Server).handleOrders)
@@ -173,6 +174,9 @@ func (s *Server) handleProfileAccountStatus(w http.ResponseWriter, r *http.Reque
 	if !s.readOnlyProfile {
 		capabilities = append(capabilities, trading.CapabilityBatchChildOutcomes, trading.CapabilityExplicitCommandIDs,
 			trading.CapabilityAssetReadinessErrors, trading.CapabilityManagedCredentialState)
+	}
+	if s.refresh != nil || (!s.readOnlyProfile && s.orders != nil) {
+		capabilities = append(capabilities, trading.CapabilityAccountQueryRefresh)
 	}
 	if s.cfg.Service.Environment == config.EnvironmentProduction || s.dayBaselineEnabled(account.AccountID) {
 		capabilities = append(capabilities, trading.CapabilityPositionCloseBaseline)

@@ -53,6 +53,7 @@ type hxRecord struct {
 type hxTerminal struct {
 	market                   *market.MeridianClient
 	mu                       sync.Mutex
+	queries                  sync.Mutex // serialize query pairs without blocking the pause button
 	account, day, senderFile string
 	receiver                 config.Config
 	db                       *sql.DB
@@ -368,6 +369,10 @@ func (t *hxTerminal) act(ctx context.Context, a hxAction) (hxResponse, error) {
 		}
 		return hxResponse{}, errors.New("速率自检未触发阻断")
 	case "balances", "activity":
+		if !t.queries.TryLock() {
+			return hxResponse{}, errors.New("本账户正在查询，未发送新指令")
+		}
+		defer t.queries.Unlock()
 		var before map[string]bool
 		if a.Action == "activity" {
 			before = t.workingIDs(ctx, a)

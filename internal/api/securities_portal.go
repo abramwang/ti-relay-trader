@@ -14,8 +14,8 @@ import (
 )
 
 // NewWithSecuritiesReads composes the existing production service with
-// account-bound readers. No write, job or credential route is installed for
-// a reader. A missing account never selects another account's ledger.
+// account-bound readers. Only a separate explicit binding can publish a query;
+// it never grants trading, jobs, or access to credentials.
 func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Dependencies, readers []SecuritiesProfile) (http.Handler, error) {
 	if cfg.Service.Environment != config.EnvironmentProduction || cfg.Service.Mode != config.ModeDocs || len(readers) == 0 {
 		return nil, errors.New("production portal and explicit securities readers required")
@@ -45,6 +45,13 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 		c.Accounts = []config.AccountRouteConfig{a}
 		s := newServer(c, live.logger, d)
 		s.readOnlyProfile = true
+		if p.Refresh != nil {
+			if _, ok := c.ProfileJobAccount(a.AccountID, false); !ok || p.Refresh.Account != a.AccountID ||
+				p.Refresh.Allow == nil || p.Refresh.Query == nil {
+				return nil, errors.New("invalid securities refresh binding")
+			}
+			s.refresh = p.Refresh
+		}
 		accounts[a.AccountID] = s
 		servers = append(servers, s)
 	}
@@ -100,7 +107,11 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 	// handlers for accounts owned by that service.
 	mux.HandleFunc("/v1/accounts/{account}/{rest...}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("account")
-		if accounts[id] != live {
+		if s := accounts[id]; s != live {
+			if s != nil && s.refresh != nil && r.Method == http.MethodPost {
+				s.refresh.serve(w, r)
+				return
+			}
 			httpx.WriteNotFound(w, r)
 			return
 		}

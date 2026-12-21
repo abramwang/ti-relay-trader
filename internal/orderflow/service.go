@@ -152,6 +152,7 @@ type BatchSubmitOrderResult struct {
 }
 
 type RefreshQueryResult struct {
+	Replayed       bool                             `json:"replayed,omitempty"`
 	AccountID      string                           `json:"account_id"`
 	Action         string                           `json:"action"`
 	MessageID      string                           `json:"message_id"`
@@ -743,23 +744,23 @@ func (service *Service) ListComponentTransfers(ctx context.Context, query tradin
 }
 
 func (service *Service) RefreshAsset(ctx context.Context, accountID string, opts RefreshOptions) (RefreshQueryResult, error) {
-	return service.publishAccountQuery(ctx, accountID, redisstream.ActionAccountAsset, "asset", opts)
+	return service.publishAccountQuery(ctx, accountID, "asset", opts)
 }
 
 func (service *Service) RefreshPositions(ctx context.Context, accountID string, opts RefreshOptions) (RefreshQueryResult, error) {
-	return service.publishAccountQuery(ctx, accountID, redisstream.ActionAccountPositions, "positions", opts)
+	return service.publishAccountQuery(ctx, accountID, "positions", opts)
 }
 
 func (service *Service) RefreshOrders(ctx context.Context, accountID string, opts RefreshOptions) (RefreshQueryResult, error) {
-	return service.publishAccountQuery(ctx, accountID, redisstream.ActionOrderList, "orders", opts)
+	return service.publishAccountQuery(ctx, accountID, "orders", opts)
 }
 
 func (service *Service) RefreshFills(ctx context.Context, accountID string, opts RefreshOptions) (RefreshQueryResult, error) {
-	return service.publishAccountQuery(ctx, accountID, redisstream.ActionFillList, "fills", opts)
+	return service.publishAccountQuery(ctx, accountID, "fills", opts)
 }
 
 func (service *Service) RefreshFees(ctx context.Context, accountID string, opts RefreshOptions) (RefreshQueryResult, error) {
-	return service.publishAccountQuery(ctx, accountID, redisstream.ActionFeeList, "fees", opts)
+	return service.publishAccountQuery(ctx, accountID, "fees", opts)
 }
 
 func (service *Service) ListOrderFees(ctx context.Context, query ledger.OrderFeeRecordQuery) (ListOrderFeesResult, error) {
@@ -928,7 +929,7 @@ func (service *Service) ListPositions(ctx context.Context, query trading.Positio
 	}, nil
 }
 
-func (service *Service) publishAccountQuery(ctx context.Context, accountID string, action string, kind string, opts RefreshOptions) (RefreshQueryResult, error) {
+func (service *Service) publishAccountQuery(ctx context.Context, accountID, kind string, opts RefreshOptions) (RefreshQueryResult, error) {
 	accountID = strings.TrimSpace(accountID)
 	route, err := service.routeForEnabledAccount(accountID)
 	if err != nil {
@@ -947,7 +948,7 @@ func (service *Service) publishAccountQuery(ctx context.Context, accountID strin
 	if requestID == "" {
 		requestID = service.ids.NewID("req-" + kind + "-query")
 	}
-	idempotencyKey := kind + ":query:" + accountID + ":" + requestID
+	envelope := redisstream.NewAccountQuery(kind, accountID, messageID, requestID, strings.TrimSpace(opts.TradeDate), now)
 
 	account := trading.Account{
 		AccountID:      route.AccountID,
@@ -967,38 +968,29 @@ func (service *Service) publishAccountQuery(ctx context.Context, accountID strin
 		return RefreshQueryResult{}, err
 	}
 
-	payload := map[string]string{"account_id": accountID}
-	if tradeDate := strings.TrimSpace(opts.TradeDate); tradeDate != "" {
-		payload["trade_date"] = tradeDate
-	}
-	streamKey, err := redisstream.CommandStreamForAction(redisstream.NewStreams(route.StreamPrefix), action)
+	streamKey, err := redisstream.CommandStreamForAction(redisstream.NewStreams(route.StreamPrefix), envelope.Action)
 	if err != nil {
 		return RefreshQueryResult{}, err
 	}
-	envelope := redisstream.NewCommandEnvelope(
-		action,
-		messageID,
-		requestID,
-		requestID,
-		idempotencyKey,
-		payload,
-		now,
-	)
 	published, err := service.publishAndArchive(ctx, streamKey, envelope, redisstream.SuffixCmdQuery, accountID, "")
 	if err != nil {
 		return RefreshQueryResult{}, err
 	}
 
+	return NewRefreshQueryResult(accountID, envelope, published), nil
+}
+
+func NewRefreshQueryResult(accountID string, envelope redisstream.CommandEnvelope, published redisstream.CommandPublishResult) RefreshQueryResult {
 	return RefreshQueryResult{
 		AccountID:      accountID,
-		Action:         action,
-		MessageID:      messageID,
+		Action:         envelope.Action,
+		MessageID:      envelope.MessageID,
 		StreamKey:      published.StreamKey,
 		StreamID:       published.StreamID,
-		IdempotencyKey: idempotencyKey,
-		RequestID:      requestID,
+		IdempotencyKey: envelope.IdempotencyKey,
+		RequestID:      envelope.RequestID,
 		Published:      published,
-	}, nil
+	}
 }
 
 func (service *Service) routeForConfiguredAccount(accountID string) (config.AccountRouteConfig, error) {

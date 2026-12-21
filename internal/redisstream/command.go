@@ -117,6 +117,32 @@ func openRedisCommandPublisher(cfg config.RedisConfig, singleAttempt bool) (*Red
 	return NewRedisCommandPublisher(redis.NewClient(options)), nil
 }
 
+// NewAccountQuery keeps the action, payload and request identity identical
+// across the general publisher and the single-account receipt worker.
+func NewAccountQuery(kind, account, messageID, request, tradeDate string, at time.Time) CommandEnvelope {
+	var action string
+	switch kind {
+	case "asset":
+		action = ActionAccountAsset
+	case "positions":
+		action = ActionAccountPositions
+	case "orders":
+		action = ActionOrderList
+	case "fills":
+		action = ActionFillList
+	case "fees":
+		action = ActionFeeList
+	default:
+		return CommandEnvelope{}
+	}
+	payload := map[string]string{"account_id": account}
+	if tradeDate != "" {
+		payload["trade_date"] = tradeDate
+	}
+	key := kind + ":query:" + account + ":" + request
+	return NewCommandEnvelope(action, messageID, request, request, key, payload, at)
+}
+
 func NewCommandEnvelope(action, messageID, requestID, correlationID, idempotencyKey string, payload any, sentAt time.Time) CommandEnvelope {
 	if sentAt.IsZero() {
 		sentAt = timeutil.Now()

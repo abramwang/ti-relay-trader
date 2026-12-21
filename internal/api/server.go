@@ -226,6 +226,7 @@ func (err *performanceScopeConflict) Unwrap() error { return errPerformanceScope
 
 type Server struct {
 	readOnlyProfile bool
+	refresh         *SecuritiesRefresh
 	futuresTerminal FuturesTerminalReader
 	futuresOrders   FuturesOrderService
 	cfg             config.Config

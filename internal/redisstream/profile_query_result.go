@@ -3,6 +3,7 @@ package redisstream
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -14,9 +15,13 @@ import (
 
 // Return false only if the command really is absent. Once archived, even
 // -execute is inspection only, independent of current OC availability.
-func inspectTestQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg config.Config, streams Streams, batch, kind string, r *TestQueryReport, observe func(time.Time, EntryEnvelope) bool) bool {
-	cmd := testQueryCommand(cfg.Accounts[0].AccountID, batch, kind, time.Now())
+func lookupReceipt(ctx context.Context, q *ledger.TestReceiptQuery, streams Streams, account, batch, kind string, guard querySessionGuard, r *TestQueryReport) bool {
+	cmd := guard.command(account, batch, kind, time.Now())
 	id, body, err := q.Find(ctx, cmd.RequestID, cmd.IdempotencyKey)
+	if errors.Is(err, ledger.ErrLedgerCaptureConflict) {
+		r.block("command_identity_conflict")
+		return true
+	}
 	if err != nil {
 		r.block("command_lookup_failed")
 		return true
@@ -30,13 +35,26 @@ func inspectTestQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg confi
 		r.block("command_archive_invalid")
 		return true
 	}
-	cmd = testQueryCommand(cfg.Accounts[0].AccountID, batch, kind, parseTime(original.SentAt))
+	cmd = guard.command(account, batch, kind, parseTime(original.SentAt))
 	expected, _ := json.Marshal(cmd)
 	if string(expected) != body {
 		r.block("command_identity_conflict")
 		return true
 	}
 	r.MessageID = cmd.MessageID
+	r.Receipt = &AccountQueryReceipt{cmd, CommandPublishResult{StreamKey: streams.CmdQuery, StreamID: id, BodyBytes: len(body)}}
+	r.State = "archived"
+	return true
+}
+
+func inspectTestQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg config.Config, streams Streams, batch, kind string, r *TestQueryReport, observe func(time.Time, EntryEnvelope) bool) bool {
+	if !lookupReceipt(ctx, q, streams, cfg.Accounts[0].AccountID, batch, kind, querySessionGuard{}, r) {
+		return false
+	}
+	if r.Receipt == nil {
+		return true
+	}
+	cmd := r.Receipt.Command
 	status, err := q.Status(ctx, cmd.MessageID)
 	if err != nil {
 		r.block("reply_lookup_failed")

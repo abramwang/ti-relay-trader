@@ -12,6 +12,7 @@ const (
 	CapabilityManagedCredentialState = "accounts.managed_credential_state.v1"
 	CapabilityCancelAttemptLedger    = "cancel_attempts.cursor_pagination.v1"
 	CapabilityPositionCloseBaseline  = "positions.close_baseline.v1"
+	CapabilityAccountQueryRefresh    = "accounts.query_refresh.v1"
 	CapabilityFuturesPricePreview    = "futures.price_preview.v1"
 	CapabilityFuturesOrderPreview    = "futures.order_preview.v1"
 	CapabilityFuturesCommandHistory  = "futures.command_history.v1"

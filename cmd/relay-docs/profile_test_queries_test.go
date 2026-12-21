@@ -222,6 +222,9 @@ accounts:
 			t.Fatal("did not stop before second leg", r, r.Positions)
 		}
 	})
+	t.Run("standard_account_refresh", func(t *testing.T) {
+		checkSecuritiesRefresh(t, terminal(start("00000003", false)), anytime)
+	})
 }
 
 func checkHuaxinActiveOrderQuery(t *testing.T, db *sql.DB, client *redis.Client, terminal *hxTerminal) {

@@ -8,14 +8,27 @@ import (
 
 	"ti-relay-trader/internal/api"
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/orderflow"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/terminalquery"
 )
 
 // Share the verified read-only database and per-account notification hubs.
 // A terminal grant alone never opts an account into strategy access.
-func (s *portalServer) securitiesAPI(deps api.Dependencies, selected string) (http.Handler, error) {
+func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh string) (http.Handler, error) {
+	requested := make(map[string]bool)
+	if refresh != "" {
+		for _, id := range strings.Split(refresh, ",") {
+			if id == "" || strings.TrimSpace(id) != id || requested[id] {
+				return nil, errors.New("invalid securities refresh selection")
+			}
+			requested[id] = true
+		}
+	}
 	if selected == "" {
+		if len(requested) != 0 {
+			return nil, errors.New("securities refresh requires a reader")
+		}
 		return api.NewWithDependencies(s.cfg, s.logger, deps), nil
 	}
 	enabled := make(map[string]bool)
@@ -27,6 +40,7 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected string) (ht
 		}
 		h := c.paper
 		p := *s.readLedger
+		p.Refresh = nil
 		a, ok := p.Config.AccountRoute(id)
 		if !ok || h.account != id || !h.receiver.TestReceiveOnly() || h.cache == nil || h.verify == nil ||
 			s.testQueryScopes[id] == "" || s.testQueryScopes[id] != terminalquery.Scope(h.receiver, id) {
@@ -43,6 +57,14 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected string) (ht
 			a.ProfileDailySnapshotSource = route.ProfileDailySnapshotSource
 		}
 		p.Config.Accounts = []config.AccountRouteConfig{a}
+		if requested[id] {
+			if _, ok := h.receiver.ProfileJobAccount(id, false); !ok || c.grant.Account != id ||
+				c.grant.Scope != "test" || len(c.grant.Origins) == 0 || c.grant.Profile != h.receiver.AccountProfile() {
+				return nil, errors.New("refresh requires an authorized ordinary simulation receiver")
+			}
+			p.Refresh = &api.SecuritiesRefresh{Account: id, Allow: c.allowsRefresh, Query: h.refreshAccount}
+			delete(requested, id)
+		}
 		p.Dependencies.Market = deps.Market
 		p.Dependencies.RedisPing = func(ctx context.Context) error { return h.cache.Ping(ctx).Err() }
 		p.Dependencies.WorkerPing = func(ctx context.Context) error {
@@ -58,9 +80,34 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected string) (ht
 		readers = append(readers, p)
 		enabled[id] = true
 	}
+	if len(requested) != 0 {
+		return nil, errors.New("refresh selection outside securities readers")
+	}
 	handler, err := api.NewWithSecuritiesReads(s.cfg, s.logger, deps, readers)
 	if err == nil {
 		s.standardReads = enabled
 	}
 	return handler, err
+}
+
+// SDK requests have no browser origin. Never accept a cross-site form post
+// or trust a public forwarded address behind the internal reverse proxy.
+func (c *accountControls) allowsRefresh(r *http.Request) bool {
+	if !c.allows(r) {
+		return false
+	}
+	sites, origins := r.Header.Values("Sec-Fetch-Site"), r.Header.Values("Origin")
+	if len(sites) == 0 && len(origins) == 0 {
+		return true
+	}
+	return (len(sites) == 0 || len(sites) == 1 && sites[0] == "same-origin") &&
+		len(origins) == 1 && origins[0] == controlOrigin(r)
+}
+
+func (h *hxTerminal) refreshAccount(ctx context.Context, kind string, opts orderflow.RefreshOptions) redisstream.TestQueryReport {
+	if !h.queries.TryLock() {
+		return redisstream.TestQueryReport{State: "blocked", Problem: "account_busy"}
+	}
+	defer h.queries.Unlock()
+	return redisstream.RefreshSecuritiesAccount(ctx, h.receiver, h.account, kind, opts.RequestID, opts.TradeDate, h.verify)
 }

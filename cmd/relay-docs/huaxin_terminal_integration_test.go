@@ -411,11 +411,11 @@ accounts:
 	}
 	defer stop()
 	for _, bad := range []string{"other", "live", "demo,demo", "demo,", "demo,other"} {
-		if _, err := s.securitiesAPI(api.Dependencies{}, bad); err == nil || len(s.standardReads) != 0 {
+		if _, err := s.securitiesAPI(api.Dependencies{}, bad, ""); err == nil || len(s.standardReads) != 0 {
 			t.Fatal("invalid reader set accepted", bad)
 		}
 	}
-	handler, err := s.securitiesAPI(api.Dependencies{}, "demo")
+	handler, err := s.securitiesAPI(api.Dependencies{}, "demo", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -153,6 +153,31 @@ def check_close(pages):
     assert len(transport.requests) == 2
 
 
+def check_refresh(bodies):
+    from relay_sdk import RelayClient
+
+    class Refresh(Directory):
+        def open(self, request, *, timeout):
+            path = urlsplit(request.full_url)
+            if path.path.endswith("/refresh"):
+                assert request.get_method() == "POST" and not path.query and not request.data
+                self.requests.append(path.path)
+                return io.BytesIO(json.dumps(self.bodies[path.path]).encode())
+            return super().open(request, timeout=timeout)
+
+    transport = Refresh(bodies)
+    client = RelayClient("http://relay.invalid", opener=transport, account_id="00000003")
+    status = client.get_account_status(expected_environment="test", required_capabilities=["accounts.query_refresh.v1"])
+    assert not status.account.trading_enabled
+    for name in ("asset", "fills", "orders", "positions", "fees"):
+        receipt = getattr(client, "refresh_" + name)()
+        assert receipt.request_id and receipt.message_id and receipt.account_id == client.account_id
+        assert receipt.stream_id == receipt.published["stream_id"] and not receipt.replayed
+        result = client.get_command_status(receipt.message_id)
+        assert result.action == receipt.action and result.success and result.terminal and not result.contradictory
+    assert len(transport.requests) == len(set(transport.requests)) == 11
+
+
 if __name__ == "__main__":
     sdk = sys.argv[1]
     with tempfile.TemporaryDirectory() as tmp:
@@ -160,5 +185,7 @@ if __name__ == "__main__":
         sys.path.insert(0, str(source))
         if sys.argv[2:] == ["close"]:
             check_close(json.load(sys.stdin))
+        elif sys.argv[2:] == ["refresh"]:
+            check_refresh(json.load(sys.stdin))
         else:
             check(sdk, json.load(sys.stdin))

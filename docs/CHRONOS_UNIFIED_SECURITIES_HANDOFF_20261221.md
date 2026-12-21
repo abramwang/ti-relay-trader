@@ -79,6 +79,14 @@ if not page.baseline.is_complete or not page.baseline.missing_security_means_zer
 
 Relay 在隔离账本用已发布 SDK 验过 501 行跨页和摘要。12 月 21 日主站实际返回 HTTP 200、`unavailable`、`missing_security_means_zero=false`；SDK 已实测抛出 `POSITION_BASELINE_INCOMPLETE`，不是返回空列表。404、不可用、缺页、409 或摘要不一致均保留草稿。能力上线不等于已有数据；12 月 21 日不追补。收到真实基线后请只回传交易日、基线 ID、行数、摘要及校验结果，暂不发策略命令。
 
+## 显式查询接线
+
+**待发布，当前联测仍只读。** [五类主动查询](TRADING_API_SCHEMA.md#普通仿真显式查询)使用已有 SDK 0.1.44，无需升级。Relay 已在隔离 PostgreSQL、Redis 和收件器上验证五个动作，并用已发布包解析实际测试响应；不是线上柜台验收。以下流程只在 Relay 明确通知开放、已授权本次查询时使用：
+
+1. 复核所选普通仿真户、`expected_environment="test"`、单户 `accounts.query_refresh.v1` 和当日新鲜会话。无能力时只读，不探测 POST，不切账户。
+2. 复用 `refresh_asset`、`refresh_positions`、`refresh_orders`、`refresh_fills` 或 `refresh_fees`，一次调用一项。保存原账户、动作、请求号、消息号及流记录号。调用超时或返回不明不重试，不能换一个 SDK 调用来查上次结果。
+3. 只读轮询 `client.get_command_status(receipt.message_id, account_id=account_id)`，限制等待时间。核对本户、本动作、`terminal=true`、`success=true`、`terminal_count=1`、无矛盾后再读账本。失败或未决停止后续查询。即使全部成功，也不能把五组独立回包拼成可执行基线。
+
 ## 调仓的三个阶段
 
 1. **生成计划**：用上一交易日 `positions.close_baseline.v1`，即 `GET /v1/accounts/{account_id}/positions/baseline?trade_date=YYYY-MM-DD&snapshot_type=close`。首读后固定 `baseline_id`，复读全部页并核对身份、日期、行数、摘要和完成证明。只有 `completeness=complete` 且 `missing_security_means_zero=true` 才按缺项为零处理。完整空仓也要有完成证明。批次和其他账户由 Relay 内部处理。不能用旧持仓加成交、当前分页或全额买入替代缺失的底仓。
@@ -90,6 +98,7 @@ Relay 在隔离账本用已发布 SDK 验过 501 行跨页和摘要。12 月 21 
 | 阶段 | Relay 提供 | Chronos 回传 |
 | --- | --- | --- |
 | 先做只读 | 统一目录、单户状态与健康检查、对应 SDK 版本及摘要、仿真账户只读窗口 | Python 与 Go 对同户的身份、分页计数、SSE 续读及错户阻断结果；零写请求 |
+| 单户显式刷新 | 部署后单独通知许可、窗口和账户 | 只回传已授权动作的请求号、消息号、终态、页数及账本对照，不做策略报撤 |
 | 再验计划和冻结 | 可复读的正式收盘基线、当前基线和有效性样例，分别声明可用能力 | 非空、完整空、501 行以上、失效/缺页的结果；明确哪些只可展示、哪些可冻结 |
 | 最后验交易 | 另行确认账户、品种、限额、时段和执行许可，明确唯一发送入口 | 单笔买卖、撤余、拒单/拒撤、断线恢复和重复输入的命令、委托、成交及剩余责任对照 |
 

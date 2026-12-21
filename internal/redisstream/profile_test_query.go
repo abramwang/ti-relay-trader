@@ -15,53 +15,82 @@ import (
 
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/timeutil"
 )
 
 // This one-shot tool does not expose a general CommandPublisher. The running
 // TEST worker continues to own all receipt processing and projections.
 type TestQueryReport struct {
-	Account     string `json:"account_id"`
-	Profile     string `json:"profile"`
-	Action      string `json:"action"`
-	RequestID   string `json:"request_id"`
-	MessageID   string `json:"message_id,omitempty"`
-	State       string `json:"state"`
-	Problem     string `json:"problem,omitempty"`
-	CommandID   string `json:"command_entry_id,omitempty"`
-	ReplyID     string `json:"last_reply_entry_id,omitempty"`
-	HeartbeatID string `json:"heartbeat_entry_id,omitempty"`
-	Pages       int    `json:"reply_pages"`
-	Rows        *int   `json:"completed_rows,omitempty"`
-	Nonterminal *int   `json:"nonterminal_order_rows,omitempty"`
-	Transfers   *int   `json:"component_transfer_rows,omitempty"`
-	Published   bool   `json:"published_this_call"`
-	session     string // verified live intake, never reconstructed from an archived command
+	Account     string               `json:"account_id"`
+	Profile     string               `json:"profile"`
+	Action      string               `json:"action"`
+	RequestID   string               `json:"request_id"`
+	MessageID   string               `json:"message_id,omitempty"`
+	State       string               `json:"state"`
+	Problem     string               `json:"problem,omitempty"`
+	CommandID   string               `json:"command_entry_id,omitempty"`
+	ReplyID     string               `json:"last_reply_entry_id,omitempty"`
+	HeartbeatID string               `json:"heartbeat_entry_id,omitempty"`
+	Pages       int                  `json:"reply_pages"`
+	Rows        *int                 `json:"completed_rows,omitempty"`
+	Nonterminal *int                 `json:"nonterminal_order_rows,omitempty"`
+	Transfers   *int                 `json:"component_transfer_rows,omitempty"`
+	Published   bool                 `json:"published_this_call"`
+	Receipt     *AccountQueryReceipt `json:"-"`
+	session     string               // verified live intake, never reconstructed from an archived command
 	counterDay  string
 	openOrders  []testOrderKey
 }
 
+type AccountQueryReceipt struct {
+	Command   CommandEnvelope
+	Published CommandPublishResult
+}
+
 var testBatch = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+var refreshID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 
 func testQueryCommand(account, batch, kind string, at time.Time) CommandEnvelope {
-	var action string
-	switch kind {
-	case "asset":
-		action = ActionAccountAsset
-	case "positions":
-		action = ActionAccountPositions
-	case "orders":
-		action = ActionOrderList
-	case "fills":
-		action = ActionFillList
-	default:
+	return querySessionGuard{}.command(account, batch, kind, at)
+}
+
+func (g querySessionGuard) command(account, batch, kind string, at time.Time) CommandEnvelope {
+	request := g.requestID
+	if request == "" {
+		if kind == "fees" {
+			return CommandEnvelope{}
+		}
+		request = "hx-" + batch + "-" + kind
+	}
+	cmd := NewAccountQuery(kind, account, "", request, g.tradeDate, at)
+	if cmd.Action == "" {
 		return CommandEnvelope{}
 	}
-	request := "hx-" + batch + "-" + kind
-	key := kind + ":query:" + account + ":" + request
 	// Position cleanup uses the query's original dispatch timestamp, including
 	// on an empty final page. Never derive that timestamp from caller input.
-	id := "msg-" + kind + "-query-" + strconv.FormatInt(at.UnixNano(), 10) + "-" + profileDigest(key)[:16]
-	return NewCommandEnvelope(action, id, request, request, key, map[string]string{"account_id": account}, at)
+	cmd.MessageID = "msg-" + kind + "-query-" + strconv.FormatInt(at.UnixNano(), 10) + "-" + profileDigest(cmd.IdempotencyKey)[:16]
+	return cmd
+}
+
+// RefreshSecuritiesAccount publishes one explicit query, never a snapshot or
+// an implicit second command. Paired probes reserve the hx- request namespace.
+func RefreshSecuritiesAccount(ctx context.Context, cfg config.Config, account, kind, request, date string, verify func(context.Context, string) error) TestQueryReport {
+	r := TestQueryReport{Account: account, RequestID: request}
+	if _, ok := cfg.ProfileJobAccount(account, false); !ok || !cfg.TestReceiveOnly() {
+		return r.block("invalid_test_query_scope")
+	}
+	if !refreshID.MatchString(request) || strings.HasPrefix(request, "hx-") {
+		return r.block("invalid_refresh_request_id")
+	}
+	if date != "" {
+		if d, err := time.Parse("20060102", date); err != nil || d.Year() == 0 {
+			return r.block("invalid_refresh_trade_date")
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	guard := querySessionGuard{requestID: request, tradeDate: date, snapshotDay: timeutil.Now().Format(time.DateOnly)}
+	return probeTestQuery(ctx, cfg, account, "", kind, true, verify, guard)
 }
 
 func (r *TestQueryReport) block(reason string) TestQueryReport {
@@ -121,6 +150,8 @@ type querySessionGuard struct {
 	session         string
 	ordersHeartbeat string
 	snapshotDay     string
+	requestID       string // nonempty only for an independent standard refresh
+	tradeDate       string
 }
 
 type queryBoundary struct {
@@ -136,7 +167,7 @@ func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind
 	// A newer heartbeat can arrive between the PG snapshot and WATCH.
 	// Reopen the snapshot once, only before ReserveArchive or EXEC. Never
 	// retry a transaction conflict or an unconfirmed publication.
-	if execute && guard.session != "" && r.State == "blocked" && r.Problem == "hb_not_caught_up" &&
+	if execute && (guard.session != "" || guard.requestID != "") && r.State == "blocked" && r.Problem == "hb_not_caught_up" &&
 		boundary.source != "" && r.MessageID == "" && !r.Published && waitRefresh(ctx) {
 		return probeTestQueryOnce(ctx, cfg, account, batch, kind, execute, verify, guard, &boundary)
 	}
@@ -146,11 +177,12 @@ func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind
 func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error, guard querySessionGuard, priorBoundary *queryBoundary) TestQueryReport {
 	r := TestQueryReport{Account: account, Profile: cfg.AccountProfile()}
 	a, ok := testReceiptAccount(cfg, account)
-	if !ok || verify == nil || !testBatch.MatchString(batch) {
+	independent := guard.requestID != ""
+	if !ok || verify == nil || (!independent && !testBatch.MatchString(batch)) {
 		return r.block("invalid_test_query_scope")
 	}
-	cmd := testQueryCommand(account, batch, kind, time.Now())
-	if cmd.Action == "" || (execute && kind == "fills" && guard.session == "") || (guard.ordersHeartbeat != "" && kind != "fills") {
+	cmd := guard.command(account, batch, kind, time.Now())
+	if cmd.Action == "" || (!independent && execute && kind == "fills" && guard.session == "") || (guard.ordersHeartbeat != "" && kind != "fills") {
 		return r.block("invalid_test_query_scope")
 	}
 	r.Action, r.RequestID = cmd.Action, cmd.RequestID
@@ -172,11 +204,21 @@ func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, 
 	}
 	defer q.Close()
 	streams := NewStreams(a.StreamPrefix)
-	if inspectTestQuery(ctx, q, cfg, streams, batch, kind, &r, nil) {
-		return r
-	}
 	var prior TestQueryReport
-	priorKind := map[string]string{"positions": "asset", "fills": "orders"}[kind]
+	var priorKind string
+	if independent {
+		if lookupReceipt(ctx, q, streams, account, batch, kind, guard, &r) {
+			return r
+		}
+		if guard.tradeDate != "" && guard.tradeDate != strings.ReplaceAll(guard.snapshotDay, "-", "") {
+			return r.block("invalid_refresh_trade_date")
+		}
+	} else {
+		if inspectTestQuery(ctx, q, cfg, streams, batch, kind, &r, nil) {
+			return r
+		}
+		priorKind = map[string]string{"positions": "asset", "fills": "orders"}[kind]
+	}
 	if priorKind != "" {
 		if !inspectTestQuery(ctx, q, cfg, streams, batch, priorKind, &prior, nil) || prior.State != "completed" {
 			return r.block("batch_" + priorKind + "_not_completed")
@@ -259,7 +301,11 @@ func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, 
 		r.State = "ready"
 		return r
 	}
-	return r.publish(ctx, q, conn, streams, testQueryCommand(account, batch, kind, time.Now()))
+	now := timeutil.Now()
+	if independent && now.Format(time.DateOnly) != guard.snapshotDay {
+		return r.block("refresh_day_changed")
+	}
+	return r.publish(ctx, q, conn, streams, guard.command(account, batch, kind, now))
 }
 
 // An explicit fills-only continuation must name the last heartbeat before
@@ -390,5 +436,6 @@ func (r TestQueryReport) publish(ctx context.Context, q *ledger.TestReceiptQuery
 		return r
 	}
 	r.State = "published"
+	r.Receipt = &AccountQueryReceipt{cmd, CommandPublishResult{StreamKey: streams.CmdQuery, StreamID: r.CommandID, BodyBytes: len(body)}}
 	return r
 }

@@ -145,7 +145,7 @@ func (q *TestReceiptQuery) Find(ctx context.Context, request, key string) (id, b
 // A lost response leaves Redis ahead of the archive and stops the next probe.
 func (q *TestReceiptQuery) Record(ctx context.Context, id, action string, ref SourceRef, body string) error {
 	switch action {
-	case "account.asset.query", "account.positions.query", "order.list.query", "fill.list.query":
+	case "account.asset.query", "account.positions.query", "order.list.query", "fill.list.query", "fee.list.query":
 	default:
 		return ErrInvalidLedgerInput
 	}

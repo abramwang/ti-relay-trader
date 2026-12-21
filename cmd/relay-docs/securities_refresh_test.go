@@ -1,0 +1,254 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"ti-relay-trader/internal/api"
+	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/events"
+	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/orderflow"
+	"ti-relay-trader/internal/redisstream"
+	"ti-relay-trader/internal/terminalquery"
+	"ti-relay-trader/internal/timeutil"
+)
+
+func TestSecuritiesRefreshOrigin(t *testing.T) {
+	const host = "http://localhost:9092"
+	c := accountControls{grant: controlGrant{Origins: []string{host}}}
+	r := httptest.NewRequest(http.MethodPost, host+"/", nil)
+	r.RemoteAddr = "127.0.0.1:8111"
+	if !c.allowsRefresh(r) {
+		t.Fatal("server client denied")
+	}
+	r.Header.Set("Origin", host)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	if !c.allowsRefresh(r) {
+		t.Fatal("same-origin client denied")
+	}
+	for _, test := range [][2]string{{"Origin", "null"}, {"Sec-Fetch-Site", "cross-site"}, {"X-Forwarded-For", "8.8.8.8"}} {
+		bad := r.Clone(t.Context())
+		bad.Header.Set(test[0], test[1])
+		if c.allowsRefresh(bad) {
+			t.Fatal("accepted", test)
+		}
+	}
+}
+
+// Exercise the portal against the actual isolated receiver, not a fake
+// publisher. The two accounts share a database but never a stream.
+func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
+	ctx, db, cache, id := t.Context(), h.db, h.cache, h.account
+	streams := redisstream.NewStreams(h.receiver.Accounts[0].StreamPrefix)
+	live := config.Default()
+	live.Service.Environment, live.Service.Mode, live.Database.ExpectedName = config.EnvironmentProduction, config.ModeDocs, "live"
+	cfg, err := terminalLedgerConfig(live, h.receiver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Accounts = append(cfg.Accounts, other.receiver.Accounts[0])
+	repo := ledger.NewRepository(db)
+	orders, err := orderflow.New(orderflow.Options{Config: cfg, Ledger: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const origin = "http://127.0.0.1:9092"
+	s := portalServer{cfg: live, controls: map[string]*accountControls{}, testQueryScopes: map[string]string{},
+		readLedger: &api.SecuritiesProfile{Config: cfg, Dependencies: api.Dependencies{Orders: orders, Settlements: repo,
+			DatabasePing: db.PingContext, AccountEvents: func(string) *events.Hub { return nil }, EventBridgePing: db.PingContext}}}
+	for _, a := range []*hxTerminal{h, other} {
+		s.controls["test/"+a.account] = &accountControls{paper: a, grant: controlGrant{
+			Scope: "test", Account: a.account, Profile: a.receiver.AccountProfile(), Origins: []string{origin},
+		}}
+		s.testQueryScopes[a.account] = terminalquery.Scope(a.receiver, a.account)
+	}
+	readers := id + "," + other.account
+	for _, bad := range []string{id + ",", id + "," + id, " " + id, "unknown", other.account, readers} {
+		if _, e := s.securitiesAPI(api.Dependencies{}, readers, bad); e == nil {
+			t.Fatal("enabled invalid selection", bad)
+		}
+	}
+	handler, err := s.securitiesAPI(api.Dependencies{}, readers, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path, key, body string, code int) string {
+		t.Helper()
+		r := httptest.NewRequest(method, origin+path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:7070"
+		if key != "" {
+			r.Header.Set("X-Request-ID", key)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != code {
+			t.Fatalf("%s %s: %d want %d %s", method, path, w.Code, code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	base := "/v1/accounts/" + id + "/"
+	otherBase := "/v1/accounts/" + other.account + "/"
+	bodies := map[string]json.RawMessage{
+		base + "status": json.RawMessage(call("GET", base+"status", "", "", 200)),
+	}
+	if !strings.Contains(string(bodies[base+"status"]), "accounts.query_refresh.v1") ||
+		strings.Contains(call("GET", otherBase+"status", "", "", 200), "accounts.query_refresh.v1") {
+		t.Fatal("capability leaked or missing")
+	}
+	call("POST", otherBase+"asset/refresh", "", "", 404)
+	call("POST", "/v1/orders", "", fmt.Sprintf(`{"account_id":%q}`, id), 403)
+	for _, v := range []string{"?env=production", "?account_id=" + id, "?unexpected=1", "?trade_date=20260101&trade_date=20260101"} {
+		call("POST", base+"asset/refresh"+v, "", "", 400)
+	}
+	call("POST", base+"asset/refresh", "hx-other-asset", "", 400)
+	call("POST", base+"asset/refresh", "", `{"account_id":"foreign"}`, 400)
+	h.queries.Lock()
+	busy := call("POST", base+"asset/refresh", "busy", "", 503)
+	h.queries.Unlock()
+	if !strings.Contains(busy, "account_busy") {
+		t.Fatal(busy)
+	}
+	today := timeutil.Now().Format("20060102")
+	pulse := func(day string) {
+		m := cache.XRevRangeN(ctx, streams.HB, "+", "-", 1).Val()[0]
+		var wire map[string]any
+		if err := json.Unmarshal([]byte(m.Values["body"].(string)), &wire); err != nil {
+			t.Fatal(err)
+		}
+		wire["produced_at"], wire["trade_date"], wire["message_id"] = time.Now().Format(time.RFC3339Nano), day, "pulse-"+day
+		wire["payload"].(map[string]any)["trade_date"] = day
+		body, _ := json.Marshal(wire)
+		entry, e := cache.XAdd(ctx, &redis.XAddArgs{Stream: streams.HB, Values: map[string]any{"body": string(body)}}).Result()
+		if e != nil {
+			t.Fatal(e)
+		}
+		waitProfile(t, "verified day", func() bool {
+			cp, e := repo.GetStreamCheckpoint(ctx, streams.HB)
+			return e == nil && cp.LastStreamID == entry
+		})
+	}
+	yesterday := timeutil.Now().AddDate(0, 0, -1).Format("20060102")
+	pulse(yesterday)
+	if body := call("POST", base+"asset/refresh", "hold", "", 503); !strings.Contains(body, "snapshot_day_or_account_unverified") {
+		t.Fatal(body)
+	}
+	pulse(today)
+	call("POST", base+"asset/refresh?trade_date="+yesterday, "old", "", 400)
+	results := []struct{ kind, action, page, payload string }{
+		{"asset", "account.asset.query", "asset_page", fmt.Sprintf(`{"account":{"account_id":%q,"cash_total":800,"cash_available":701,"net_asset":889}}`, id)},
+		{"fills", "fill.list.query", "fill_page", `{"items":[]}`},
+		{"orders", "order.list.query", "order_page", `{"items":[]}`},
+		{"positions", "account.positions.query", "position_page", `{"items":[]}`},
+		{"fees", "fee.list.query", "fee_page", `{"items":[]}`},
+	}
+	for i, item := range results {
+		path, key := base+item.kind+"/refresh", "sdk-"+item.kind
+		if i == 0 {
+			key = "" // ordinary SDK client, no header
+		}
+		var out struct{ Data orderflow.RefreshQueryResult }
+		raw := call("POST", path, key, "", 202)
+		bodies[path] = json.RawMessage(raw)
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			t.Fatal(err)
+		}
+		p := out.Data
+		if p.RequestID == "" || key != "" && p.RequestID != key || p.AccountID != id || p.Action != item.action ||
+			p.Replayed || p.MessageID == "" || p.StreamKey != streams.CmdQuery || p.StreamID == "" {
+			t.Fatal(raw)
+		}
+		reads, e := cache.XReadGroup(ctx, &redis.XReadGroupArgs{Group: "oc", Consumer: "owner", Streams: []string{streams.CmdQuery, ">"}, Count: 1, Block: -1}).Result()
+		if e != nil || len(reads) != 1 || len(reads[0].Messages) != 1 {
+			t.Fatal("query missing", e)
+		}
+		msg := reads[0].Messages[0]
+		body := msg.Values["body"].(string)
+		var cmd redisstream.CommandEnvelope
+		if json.Unmarshal([]byte(body), &cmd) != nil || cmd.MessageID != p.MessageID || cmd.Action != p.Action || msg.ID != p.StreamID ||
+			cmd.RequestID != p.RequestID || cmd.IdempotencyKey != p.IdempotencyKey || p.Published.BodyBytes != len(body) ||
+			cmd.Payload.(map[string]any)["account_id"] != id || len(cmd.Payload.(map[string]any)) != 1 {
+			t.Fatal("command differs from receipt", body, p)
+		}
+		status := "/v1/command-status/" + p.MessageID + "?account_id=" + id
+		if !strings.Contains(call("GET", status, "", "", 200), `"terminal":false`) {
+			t.Fatal("missing pending status")
+		}
+		if i == 1 {
+			call("POST", base+"orders/refresh", key, "", 409)
+			call("POST", base+"fills/refresh?trade_date="+today, key, "", 409)
+			call("POST", base+"orders/refresh", "next", "", 503)
+		}
+		replay := call("POST", path, p.RequestID, "{}", 202)
+		if !strings.Contains(replay, `"replayed":true`) || !strings.Contains(replay, p.MessageID) {
+			t.Fatal("unverified replay", replay)
+		}
+		reply := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"reply","message_id":%q,
+			"origin_message_id":%q,"request_id":%q,"action":%q,"result_type":%q,"produced_at":%q,
+			"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},
+			"status":"completed","chunk":{"is_last":true},"payload":%s}`, "r-"+p.MessageID, p.MessageID, p.RequestID, p.Action, item.page, time.Now().Format(time.RFC3339Nano), id, id, item.payload)
+		entry, e := cache.XAdd(ctx, &redis.XAddArgs{Stream: streams.Reply, Values: map[string]any{"body": reply}}).Result()
+		if e != nil || cache.XAck(ctx, streams.CmdQuery, "oc", msg.ID).Val() != 1 {
+			t.Fatal("reply/ACK", e)
+		}
+		waitProfile(t, "archived "+item.kind, func() bool {
+			cp, e := repo.GetStreamCheckpoint(ctx, streams.Reply)
+			return e == nil && cp.LastStreamID == entry
+		})
+		result := call("GET", status, "", "", 200)
+		bodies[status] = json.RawMessage(result)
+		if !strings.Contains(result, `"success":true`) || !strings.Contains(result, `"terminal":true`) {
+			t.Fatal("completed reply missing", result)
+		}
+		call("GET", "/v1/command-status/"+p.MessageID+"?account_id="+other.account, "", "", 404)
+	}
+	if cache.XLen(ctx, streams.CmdQuery).Val() != int64(len(results)) || cache.XLen(ctx, streams.CmdTrade).Val() != 0 {
+		t.Fatal("unexpected command publication")
+	}
+	wire, err := json.Marshal(bodies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", "0.1.44", "refresh")
+	cmd.Stdin = strings.NewReader(string(wire))
+	if out, e := cmd.CombinedOutput(); e != nil {
+		t.Fatalf("published SDK: %v: %s", e, out)
+	}
+
+	// Simulate the gap after EXEC and before archive commit. Even an OC
+	// acknowledgment cannot turn that gap into permission to issue a query.
+	if _, err := db.ExecContext(ctx, `ALTER TABLE raw_stream_messages ADD CONSTRAINT reject_refresh
+		CHECK (request_id IS DISTINCT FROM 'lost-receipt')`); err != nil {
+		t.Fatal(err)
+	}
+	path := base + "asset/refresh?trade_date=" + today
+	unknown := call("POST", path, "lost-receipt", "", 503)
+	reads, err := cache.XReadGroup(ctx, &redis.XReadGroupArgs{Group: "oc", Consumer: "owner", Streams: []string{streams.CmdQuery, ">"}, Count: 1, Block: -1}).Result()
+	if err != nil || len(reads) != 1 || len(reads[0].Messages) != 1 {
+		t.Fatal("missing unarchived command", err, unknown)
+	}
+	lost := reads[0].Messages[0]
+	var original redisstream.CommandEnvelope
+	if json.Unmarshal([]byte(lost.Values["body"].(string)), &original) != nil || original.RequestID != "lost-receipt" ||
+		original.Payload.(map[string]any)["trade_date"] != today || !strings.Contains(unknown, `"state":"unknown"`) ||
+		!strings.Contains(unknown, original.MessageID) || !strings.Contains(unknown, lost.ID) ||
+		cache.XAck(ctx, streams.CmdQuery, "oc", lost.ID).Val() != 1 {
+		t.Fatal("lost publication ambiguity", unknown)
+	}
+	for _, key := range []string{"lost-receipt", "different"} {
+		if b := call("POST", path, key, "", 503); !strings.Contains(b, "history_archive_mismatch") {
+			t.Fatal(b)
+		}
+	}
+	if cache.XLen(ctx, streams.CmdQuery).Val() != int64(len(results)+1) || cache.XLen(ctx, streams.CmdTrade).Val() != 0 {
+		t.Fatal("published again after archive failure")
+	}
+}
