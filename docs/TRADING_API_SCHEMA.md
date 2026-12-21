@@ -711,7 +711,7 @@ ETF 二级市场买卖按普通证券二级市场订单提交，使用 `business
 
 - `day_end.reason=day_end_expired`：`status=cancelled`、`is_terminal=true`、`terminal_at` 为当日上海时间 15:00，`cancelled_qty` 为已核实的未成交余量，`leaves_qty=0`。这是收盘失效，不代表 OC 收到撤单请求或柜台发来撤成回报。
 - `day_end.reason=pending_review`：证据不足或矛盾，状态与数量不变，不能推断成交、撤成或解除冻结。收到迟到回报后按最新账本和同批证据重新判定；柜台真实终态优先，非候选订单不返回该对象。
-- 华鑫普通仿真（源码待部署）：`/terminal-ledger` 下的当日和历史委托复用上述有效状态，`day_end.basis=simulation_day_rule`，可选 `order_event_id` 关联原始工作态事件，不填实盘采集批次。应同时读取 `reason`，不能把该事件 ID 当作撤成回报。两个 7×24 账户不套用日盘规则。
+- 华鑫普通仿真（[12 月 21 日已上线](RUNTIME_PROCESSES.md#12月21日华鑫仿真盘后收尾发布)）：`/terminal-ledger` 下的当日和历史委托复用上述有效状态，`day_end.basis=simulation_day_rule`，可选 `order_event_id` 关联原始工作态事件，不填实盘采集批次。应同时读取 `reason`，不能把该事件 ID 当作撤成回报。两个 7×24 账户不套用日盘规则。
 
 `POST /v1/orders/batch` 会为每笔子订单写入本地草稿，再向 Redis `cmd.trade` 写入一条 `order.batch.submit` command。批量请求的 `202 Accepted` 不表示交易所接单或成交，最终仍以回流事件为准。
 

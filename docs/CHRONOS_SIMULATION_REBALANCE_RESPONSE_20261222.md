@@ -38,7 +38,7 @@ def inspect_paper(ACCOUNT: str):
 ## 委托和未决
 
 - 本次只读检查时间点的原始未完结委托共 36 笔：9 月 32 笔有旧处置记录；11 月 19 日的 3 笔 created 均能匹配被拒批单，无对应订单事件，不能列作 12 月 21 日新挂单，也不能凭批单拒绝伪造逐笔终态。9 月另外 3 条撤单缺原命令，两笔目标已撤、一笔缺目标。登记未发布为零但归档命令仍报未决，不能据此重报或宣称无责任。
-- 剩余一笔为 12 月 21 日 ETF 工作态。**候选 `f3ff1c5`，尚未部署**：用同一 TEST 账本只读预演，当日 working 筛选 0、cancelled 筛选 1，历史同日已撤 1。两笔成交不变。有效状态见 [盘后收尾](TRADING_DAY_WORKFLOW.md#盘后委托自动完结)：`day_end.reason=day_end_expired`、`basis=simulation_day_rule`、`raw_status=working`，撤余 100。是日单失效，不是主动撤单或 OC 撤成事件。原始责任审查、资金可用和基线完整性不随展示状态改变。部署前仍以线上原状态为准。
+- 剩余一笔为 12 月 21 日 ETF 工作态。**[18:10 已上线](RUNTIME_PROCESSES.md#12月21日华鑫仿真盘后收尾发布)**：门户 `2a7cfd5` 包含 `f3ff1c5`，站点只读实测当日和历史同日均为 working 0、cancelled 1，两笔成交共 200 股不变。有效状态见 [盘后收尾](TRADING_DAY_WORKFLOW.md#盘后委托自动完结)：`day_end.reason=day_end_expired`、`basis=simulation_day_rule`、`raw_status=working`，撤余 100。是日单失效，不是主动撤单或 OC 撤成事件。原始责任审查、资金可用和基线完整性不随展示状态改变。
 
 ## 监控和启动条件
 
