@@ -53,7 +53,11 @@ func Sender(path string, receiver config.Config) (config.Config, error) {
 		return config.Config{}, ErrSender
 	}
 	a.TradingEnabled = false
-	if !reflect.DeepEqual(a, receiver.Accounts[0]) {
+	// Snapshot provenance belongs only to the receiver. Keep the full
+	// transport, identity and schedule comparison for the manual sender.
+	received := receiver.Accounts[0]
+	received.ProfileDailySnapshotSource = ""
+	if !reflect.DeepEqual(a, received) {
 		return config.Config{}, ErrSender
 	}
 	return cfg, nil

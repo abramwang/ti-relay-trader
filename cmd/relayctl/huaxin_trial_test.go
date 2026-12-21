@@ -114,6 +114,15 @@ func TestHuaxinTrialSender(t *testing.T) {
 	if err != nil || !cfg.Accounts[0].TradingEnabled || receiver.Accounts[0].TradingEnabled {
 		t.Fatal("sender not explicitly isolated", err)
 	}
+	receiver.Accounts[0].ProfileDailySnapshotSource = "paper/0"
+	cfg, err = huaxin.Sender(path, receiver)
+	if err != nil || cfg.Accounts[0].ProfileDailySnapshotSource != "" || receiver.Accounts[0].ProfileDailySnapshotSource != "paper/0" {
+		t.Fatal("snapshot binding must remain exclusive to the receiver", err)
+	}
+	crossed := testfixture.PrivateFile(t, strings.Replace(raw, "gateway_id: demo", "gateway_id: demo, counter_trade_date: true", 1))
+	if _, err := huaxin.Sender(crossed, receiver); err == nil {
+		t.Fatal("accepted different trading day rules")
+	}
 	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +140,7 @@ func TestHuaxinTrialSender(t *testing.T) {
 func TestHuaxinTrialAccess(t *testing.T) {
 	receiver, raw := testfixture.Profile(t, "postgres://localhost/hx_trial_test?sslmode=disable")
 	receipts := strings.NewReplacer("test_receive_only: false", "test_receive_only: true", "trading_enabled: true", "trading_enabled: false").Replace(raw)
+	receipts = strings.Replace(receipts, "account_id: demo", "account_id: demo, daily_snapshots_enabled: true", 1)
 	source := testfixture.PrivateFile(t, receipts)
 	dir := filepath.Join(t.TempDir(), "access")
 	if err := os.Mkdir(dir, 0700); err != nil {

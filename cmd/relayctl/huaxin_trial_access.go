@@ -75,6 +75,7 @@ func runHuaxinTrialAccess(args []string, out io.Writer) error {
 
 func createTrialSender(path string, receiver config.Config, account config.AccountBinding, profile config.RouteProfile) error {
 	account.TradingEnabled = true
+	account.DailySnapshotsEnabled = false
 	profile.TestReceiveOnly = false
 	profile.AllowFirstAssetQuery = false
 	raw, err := yaml.Marshal(map[string]any{
