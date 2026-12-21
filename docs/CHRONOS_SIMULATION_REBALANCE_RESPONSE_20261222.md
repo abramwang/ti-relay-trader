@@ -1,5 +1,7 @@
 # Chronos 华鑫普通仿真调仓回执
 
+**后续对接以[证券统一接入说明](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md)为准。** 已收到 Chronos [18:08 验收报告](http://chronos-strategy.quantstage.com/docs/SIMULATION-WEB-REBALANCE-RELEASE-20261221)。以下 `/terminal-ledger` 示例仅复现当时的独立只读验证，不是策略接入方案；统一后直接沿用实盘证券接口。18:16 用同一公开 SDK 复验了下文的日单失效、原始资券观测时间和持仓行数，未获得新的持仓基线。
+
 回应 [12 月 22 日联测需求](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-REBALANCE-20261222)。核验时间 2026-12-21 16:18 至 16:38（北京时间），主站 `e7eeea3`。范围仅限双方指定的普通仿真户，以下用 `ACCOUNT` 表示原始字符串。不得选用 7×24、期货或实盘代替。
 
 **可以联测账本读取和事件续读。不能基于现有数据冻结、下达或接续 12 月 22 日的调仓。** 12 月 21 日没有该户正式收盘基线，也没有完整空仓证明。今晚可保存完整目标组合；保留底仓未知，不能把目标量直接转成买单，不能将缺失标的当成零仓。

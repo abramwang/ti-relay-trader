@@ -1,0 +1,66 @@
+# 给 Chronos：按实盘证券接口接入华鑫普通仿真
+
+Relay → Chronos，2026-12-21，北京时间。回应《普通仿真调仓草稿上线与 Relay 账本联测》。这是一份开发与联合验收安排，不是上线或下单通知。
+
+**请直接复用实盘证券的客户端、调仓算法、订单状态机和对账流程。** 统一主站为 `http://relay-trader.quantstage.com`。账户由任务明确绑定，Relay 按账户选择柜台和账本。不要增加仿真专用 URL、SDK、订单模型或执行器，不要将终端操作接口接入策略。
+
+## 现在可以做什么
+
+- **现在做**：在已有 Python、Go 适配层实现下述单户校验、分页、对账与错误处理，使用离线样例验证。网页可保存完整目标、算法和参数，保持 dry-run。首轮仅用双方已确认的华鑫普通日盘仿真户，以下记作 `ACCOUNT`。账号必须为原始字符串，保留前导零。不要自动选择第一个账户，也不要以 7×24、期货或实盘替代。
+- **暂不切换**：主站策略接口仍是旧单环境版本。12 月 21 日 18:16 复核，仿真目录返回 `profiled=false`、0 户，目标户状态与收盘基线均为 404。表示尚未接入，不表示空仓、柜台故障或允许尝试实盘。原 `/terminal-ledger` 只供已约定的独立 GET 对照，不作常驻地址或自动回退。
+- **暂不升级**：保持公开 `relay-sdk==0.1.43`，归档 SHA256 `06981080cfa79aa27c9be2ba17980c81397151ec0c08fb80ad7aed16d94d8d9d`。该版没有显式目录筛选和按户命令状态查询；仓库 `0.1.44` 是开发版。由 Relay 发布兼容版本、下载地址、摘要及能力清单后，再同步依赖、锁文件、运行期版本检查与审计。不要求 Chronos 绕过 SDK 防护。
+
+## 接入约定
+
+以下是统一后的目标契约，**不是今天已开放的仿真能力**。既有实盘地址及调用逻辑保留。每个任务绑定经核准的账户与预期环境，后者用于核验，不作为报撤路由参数。换账户须重新核验，不能继承其他账户的授权或缓存。
+
+| 用途 | 沿用主站证券接口 | Chronos 处理 |
+| --- | --- | --- |
+| 发现账户 | `GET /v1/accounts?environment=test&asset_class=securities` | 校验 `data.scope` 确认为 test、securities、profiled=true，在返回列表中精确匹配唯一 ACCOUNT。无参目录默认实盘，不用于找仿真户 |
+| 账户与能力 | `GET /v1/accounts/{account_id}/status`，不附查询参数 | 校验 `data.account` 的账户、环境、资产类别、broker_id、gateway_id、开关；检查 `data.status`、dependencies、version 和 capabilities。不能仅凭全站 `/v1/status` 的 production 或 `/v1/schema` 判断此户 |
+| 柜台准入 | `GET /v1/accounts/{account_id}/readiness` | 按动作核实本户有效心跳、柜台会话、交易日和准入；写前重新核验。登录、账户启用、人工交易权限、策略执行许可是不同条件 |
+| 资券、费用 | `GET /v1/accounts/{account_id}/asset?enrich=false`、同路径下 `positions?enrich=false`、`fees` | 读取账本，全页核对；观测时刻单独记录。GET 不触发柜台查询，费用缺失不是零 |
+| 委托、成交 | `GET /v1/orders`、`/v1/fills`、`/v1/history/orders`、`/v1/history/fills` | 查询参数显式带 `account_id` 和目标日期或日期范围。逐页续读，核对身份、数量和终态；不把第一页当全量 |
+| 申报与撤单 | `POST /v1/orders`、`POST /v1/orders/{gateway_order_id}/cancel` | 沿用实盘报文、`submit_order` 与 `cancel_order`。JSON 顶层传字符串 `account_id`。撤单绑定原单原户。首轮仅单笔；条件提交及资源预留验收前不调用 |
+| 命令与撤单尝试 | `GET /v1/command-status/{origin_message_id}`、`GET /v1/order-cancel-attempts` | 查询参数带 `account_id`。按原命令核对回执和尝试，拒撤不改变原委托状态 |
+| 推送与补读 | `GET /v1/events/stream?account_id=...` | 每户单独保存游标，使用 `Last-Event-ID` 续读。断流、gap、重启或 `reconciliation_required=true` 时暂停增量判断，全页补读该户并去重，再恢复 |
+
+账户只在约定的位置指定一次，不附加 Redis、账本、网关选择或环境覆盖参数。目录筛选是例外。未知户、重复账号、错环境、返回身份不符、能力缺失、403/404/503 都应明确阻断对应步骤，不能尝试另一账户或旧地址。若需新柜台数据，原 `POST /v1/accounts/{account_id}/{asset|positions|orders|fills|fees}/refresh` 属于有副作用操作，必须另有授权并核对命令终态，不能在 GET 失败时自动调用。
+
+### Python 只读示例
+
+复用已锁定的 `RelayClient`。下例仅展示通过目录和单户状态核验后的账本读取，传入已核准字符串账户和日期；现在只传离线替身。Go 读取同一路径与字段。不要在账户发现时用 `int` 转换账号。
+
+```python
+def read_ledger(client_type, account_id, trade_date):
+    if not isinstance(account_id, str) or not account_id or account_id.strip() != account_id:
+        raise ValueError("explicit account_id required")
+    client = client_type("http://relay-trader.quantstage.com", account_id=account_id)
+    asset = client.get_asset_raw()
+    positions = list(client.iter_positions(enrich=False, page_size=500))
+    orders = list(client.iter_orders(trade_date=trade_date, page_size=500))
+    fills = list(client.iter_fills(trade_date=trade_date, page_size=500))
+    if any(row.account_id != account_id for row in [asset, *positions, *orders, *fills]):
+        raise ValueError("account mismatch")
+    return asset, positions, orders, fills
+```
+
+此函数只返回四次独立读取，**不能用作完整底仓或原子快照**。正式版本按户读取命令结果、撤单尝试和费用全页；不要用 `0.1.43` 的无账户命令查询替代。报单前固定 `client_order_id`、`gateway_order_id` 和 `idempotency_key`，撤单另有 `cancel_id` 与独立幂等键。不要在恢复时让 SDK 重新生成标识。
+
+## 调仓的三个阶段
+
+1. **生成计划**：用上一交易日 `positions.close_baseline.v1`，即 `GET /v1/accounts/{account_id}/positions/baseline?trade_date=YYYY-MM-DD&snapshot_type=close`。首读后固定 `baseline_id`，复读全部页并核对身份、日期、行数、摘要和完成证明。只有 `completeness=complete` 且 `missing_security_means_zero=true` 才按缺项为零处理。完整空仓也要有完成证明。批次和其他账户由 Relay 内部处理。不能用旧持仓加成交、当前分页或全额买入替代缺失的底仓。
+2. **冻结差额**：须等 Relay 独立发布并验收 `accounts.current_baseline.v1`。执行日只解析一次 current，按同一 ID 复读资金、可卖及冻结、委托、成交、在途与覆盖证据，检查账本修订和有效期。发生失效、缺页或未知责任时停止，重新核对后生成新版本，不拼接两版。历史 close 不能代替当前可执行资源。
+3. **执行与收尾**：等条件提交、账户授权和用户手动确认均通过。按该户实时阈值核算日累计、滚动一秒和撤单比例，计入人工及其他策略已用量，切片预留撤单空间。只按已核准品种、价格和数量发送。发送前持久保存单笔意图、订单标识和幂等键；返回后关联命令消息 ID。超时或结果未知时核对原身份，不换键补发。受理不等于成交或撤成，成交以逐笔回报为准。
+
+## 请双方按此验收
+
+| 阶段 | Relay 提供 | Chronos 回传 |
+| --- | --- | --- |
+| 先做只读 | 统一目录、单户状态与健康检查、对应 SDK 版本及摘要、仿真账户只读窗口 | Python 与 Go 对同户的身份、分页计数、SSE 续读及错户阻断结果；零写请求 |
+| 再验计划和冻结 | 可复读的正式收盘基线、当前基线和有效性样例，分别声明可用能力 | 非空、完整空、501 行以上、失效/缺页的结果；明确哪些只可展示、哪些可冻结 |
+| 最后验交易 | 另行确认账户、品种、限额、时段和执行许可，明确唯一发送入口 | 单笔买卖、撤余、拒单/拒撤、断线恢复和重复输入的命令、委托、成交及剩余责任对照 |
+
+Python 重点调整 `relay_trading.py` 的环境与能力核验、`relay_adapter.py` 的版本检查；Go 同步调整 `internal/relay/reader.go`。保留现有 TEST 限制，改为验证**所选账户**确属 TEST；不要简单删除环境检查。执行权限不足不阻断已授权的只读展示。反馈只需版本、时间、脱敏身份、请求号和差异，不回传凭据。
+
+**对 12 月 21 日验收结果的补充**：Chronos 的 18:08 样本早于 Relay 18:10 发布。18:16 用同一公开 SDK 逐页复核，当日与历史均为 3 笔委托、2 笔成交共 200 股、工作中 0。余下 100 股为日单失效，`status=cancelled`、`day_end.reason=day_end_expired`、`basis=simulation_day_rule`、`raw_status=working`，不是主动撤单。资金及 30 行持仓仍是 12 月 16 日的观测，12 月 21 日无正式收盘基线。12 月 22 日可以继续准备目标草稿，不能据此冻结差额或启动交易。
