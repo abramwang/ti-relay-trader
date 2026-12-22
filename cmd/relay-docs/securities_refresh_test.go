@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -185,6 +186,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 			"gateway_status":"filled","trade_date":%q,"created_at":%q}]}`, today, observedAt)},
 		{"fills", "fill.list.query", "fill_page", fmt.Sprintf(`{"items":[{"fill_id":"sample-match","gateway_order_id":"sample-filled",
 			"symbol":"600002","exchange":"SH","trade_side":"B","price":9.54,"qty":100,"matched_at":%q}]}`, observedAt)},
+		{"asset", "account.asset.query", "asset_page", fmt.Sprintf(`{"account":{"account_id":%q,"cash_total":800,"cash_available":701,"net_asset":889}}`, id)},
 		{"positions", "account.positions.query", "position_page", `{"items":[]}`},
 		{"fees", "fee.list.query", "fee_page", fmt.Sprintf(`{"account_id":%q,"trade_date":%q,"item_count":1,"account_total_fee":0.15,
 			"items":[{"gateway_order_id":"sample-filled","fee_record_id":"fee-sample","trade_side":"B","business_type":"S",
@@ -195,6 +197,18 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	for i, item := range results {
 		path, key := base+item.kind+"/refresh", "sdk-"+item.kind
 		if item.kind == "fees" {
+			// The preceding four commands share the sdk- prefix. Select
+			// their real message IDs, not the earlier standalone queries.
+			pulse(today)
+			group, err := redisstream.ReviewLatestSimulationDay(ctx, h.receiver, id, h.verify)
+			if err != nil || group.DayFacts == nil || group.Sample == nil || group.Sample.Window == nil || len(group.Sample.Queries) != 4 {
+				t.Fatal("latest four-command group unavailable", err, group.Problems)
+			}
+			for _, q := range group.Sample.Queries {
+				if q.Problem != "" || q.MessageID != queries[q.Resource] {
+					t.Fatal("wrong query selected", q.Resource, q.Problem)
+				}
+			}
 			beforeFees = revision()
 		}
 		legacy := item.kind == "fills" && queries["legacy-fills"] == ""
@@ -286,6 +300,10 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	}
 	if cache.XLen(ctx, streams.CmdQuery).Val() != int64(len(results)) || cache.XLen(ctx, streams.CmdTrade).Val() != 0 {
 		t.Fatal("unexpected command publication")
+	}
+	if _, err := redisstream.ReviewLatestSimulationDay(ctx, h.receiver, id, h.verify); !errors.Is(err, ledger.ErrDayQueryGroupMissing) ||
+		!errors.Is(err, ledger.ErrCurrentBaselineUnavailable) {
+		t.Fatal("fee query must invalidate the latest four-command group", err)
 	}
 	positionsPath := base + "positions?enrich=false&limit=500"
 	bodies[positionsPath] = json.RawMessage(call("GET", positionsPath, "", "", 200))

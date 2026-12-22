@@ -12,6 +12,27 @@ import (
 // The policy describes the evidence and resource semantics, never trading authority.
 const dayPolicy = "huaxin_cash_equity_day.v1"
 
+// DayWindowBlock is a public diagnostic, not a retry instruction. Never
+// forward arbitrary DayReview blockers (they can contain physical keys).
+type DayWindowBlock string
+
+func (b DayWindowBlock) Error() string { return string(b) }
+func (b DayWindowBlock) Unwrap() error { return ledger.ErrCurrentBaselineUnavailable }
+
+func reviewBlock(v DayReview) DayWindowBlock {
+	for _, reason := range v.Blockers {
+		switch reason {
+		case "day_trade_archive_unverified", "day_or_ambiguous_obligations", "day_receiver_errors",
+			"ledger_revision_changed_during_review", "activity_during_sample", "activity_after_sample",
+			"sample_window_changed_or_too_long", "day_orders_differ", "day_fills_differ",
+			"day_order_fill_totals_differ", "day_ledger_positions_differ", "day_position_delta_unverified",
+			"day_cash_snapshot_unverified", "four_queries_required":
+			return DayWindowBlock(reason)
+		}
+	}
+	return "day_evidence_unverified"
+}
+
 type DayManifest struct {
 	ledger.CurrentBaselineManifest
 	Consistency struct {
@@ -40,7 +61,7 @@ func (w *DayWindow) Matches(other *DayWindow) bool {
 // select a production account by changing an environment in a request.
 func BuildSimulationWindow(r redisstream.TestBaselineSources, account, openingID string, now time.Time) (*DayWindow, error) {
 	if r.TradeArchiveDay.Batch.Rows != 0 {
-		return nil, ledger.ErrCurrentBaselineUnavailable
+		return nil, DayWindowBlock("batch_orders_not_supported")
 	}
 	evidence, checks := simulationEvidence(r)
 	return buildDayWindow(evidence, checks, account, openingID, now)
@@ -54,8 +75,17 @@ func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, 
 		return nil, ledger.ErrCurrentBaselineUnavailable
 	}
 	v, projected, cash := reviewDay(r, checks, now)
-	if !v.SampleMatched || !v.Fresh || !ordinarySellable(r.DayFacts.Opening, projected) {
-		return nil, ledger.ErrCurrentBaselineUnavailable
+	if !v.SampleMatched {
+		return nil, reviewBlock(v)
+	}
+	if !v.Fresh {
+		if v.FreshUntil != nil && !now.Before(*v.FreshUntil) {
+			return nil, DayWindowBlock("collection_expired")
+		}
+		return nil, DayWindowBlock("collection_clock_mismatch")
+	}
+	if !ordinarySellable(r.DayFacts.Opening, projected) {
+		return nil, DayWindowBlock("day_sellable_delta_unverified")
 	}
 	w := r.Sample.Window
 	day := strings.ReplaceAll(v.TradeDate, "-", "")
@@ -81,7 +111,7 @@ func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, 
 		q := byResource[kind]
 		if q.SentAt == nil || q.LastReceived == nil || q.SentAt.Before(prior) || q.LastReceived.Before(*q.SentAt) || q.LastReceived.After(w.LastReceivedAt) ||
 			q.Pages != len(q.LogicalPages) || len(q.Received) != q.Pages || q.ReplayedPages != 0 {
-			return nil, ledger.ErrCurrentBaselineUnavailable
+			return nil, DayWindowBlock("query_sequence_unverified")
 		}
 		prior = *q.LastReceived
 		rows := projected[kind]
@@ -108,18 +138,18 @@ func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, 
 			switch kind {
 			case "asset":
 				if !compatibleDeduction(p.Account["available_includes_frozen_deduction"]) {
-					return nil, ledger.ErrCurrentBaselineUnavailable
+					return nil, DayWindowBlock("cash_deduction_unverified")
 				}
 				if fee := p.Account["frozen_fee"]; len(fee) > 0 && string(fee) != "null" {
 					if amount := dayAmount(fee); amount == nil || amount.Sign() != 0 {
-						return nil, ledger.ErrCurrentBaselineUnavailable
+						return nil, DayWindowBlock("cash_deduction_unverified")
 					}
 				}
 				n = 1
 			case "positions":
 				for _, row := range p.Items {
 					if !compatibleDeduction(row["sellable_includes_frozen_deduction"]) {
-						return nil, ledger.ErrCurrentBaselineUnavailable
+						return nil, DayWindowBlock("sellable_deduction_unverified")
 					}
 				}
 			case "fills":
@@ -137,7 +167,7 @@ func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, 
 		if kind == "asset" {
 			c.Cash, err = dayCash(cash, q.Received[0], s)
 			if err != nil {
-				return nil, err
+				return nil, DayWindowBlock("cash_scope_unverified")
 			}
 			continue
 		}
@@ -155,7 +185,7 @@ func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, 
 			switch kind {
 			case "orders":
 				if !closedOrdinaryOrder(fields) {
-					return nil, ledger.ErrCurrentBaselineUnavailable
+					return nil, DayWindowBlock("order_closure_unverified")
 				}
 			case "positions":
 				// No active orders to reserve against. Use only the counter's actual

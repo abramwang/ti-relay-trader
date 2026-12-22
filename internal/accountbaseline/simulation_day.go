@@ -70,9 +70,13 @@ func (v *DayReview) checkSimulationSources(r redisstream.TestBaselineSources) {
 	day := d.Date
 	start, err := time.ParseInLocation(time.DateOnly, day, timeutil.InBusinessLocation(r.Obligations.AsOf).Location())
 	if err != nil || day != r.TradeDate || r.CounterSessionID == "" || r.ConnectionGeneration <= 0 || r.HeartbeatID == "" ||
-		r.SourceSHA256 == "" || r.RevisionBefore != r.RevisionAfter || r.Commands == nil || !r.Obligations.LedgerEnabled ||
+		r.SourceSHA256 == "" || r.Commands == nil || !r.Obligations.LedgerEnabled ||
 		r.Obligations.LedgerTradingEnabled || r.Obligations.PublisherBound || r.Obligations.PublisherBusy {
 		v.Blockers = append(v.Blockers, "simulation_source_unverified")
+		return
+	}
+	if r.RevisionBefore != r.RevisionAfter {
+		v.Blockers = append(v.Blockers, "ledger_revision_changed_during_review")
 		return
 	}
 	for _, c := range []ledger.TestTradeArchiveCounts{d.Submit, d.Batch, d.Cancel} {

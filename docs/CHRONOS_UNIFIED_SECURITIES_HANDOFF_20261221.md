@@ -5,8 +5,8 @@
 **策略接入只使用官方 SDK 公开方法。** 仿真与实盘共用证券客户端；没有配套 SDK 的功能不要求 Chronos 先拼 HTTP、改请求头、调用私有方法或另写联测脚本。普通持仓随时读、按需刷，无有效期，不依赖四项组合核对，不需要人工预约。
 
 - 主站 `http://relay-trader.quantstage.com`，证券协议 `relay.trading.v1alpha1`。固定 `test / securities / huaxin / 00030484`，账户与网关都是字符串 `00030484`。不要选列表首户、改默认环境、转投 7×24 或生产账户。
-- **[Chronos 21:15 回执](http://chronos-strategy.quantstage.com/docs/SIMULATION-WEB-REBALANCE-20261222)**：常驻 `0640c6b` / SDK 0.1.49 已有账户绑定、C4/C5 和费用待核销续片预算，仍为 dry-run。未启用网页实际发送，未验完整调仓。
-- **Chronos 接下来**：确认策略版本、单户风控参数与启动权限，接准备执行器、启动读取器、网页手动启动到 Python 执行进程，验证权威涨跌停和报撤时段。若采用历史信号，先核对 `3e055f4` 及 v56 上线状态。按[清单](#12月23日调仓清单)先验当日计划、C4、Direct 单笔，再验 TWAP；另接[撤单发布恢复](#撤单发布凭证恢复)。
+- **[Chronos 22:01 回执](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222)**：常驻 `509b655` / v56 / SDK 0.1.49，跨日采用已上线，仍为 dry-run，主动查询和交易关闭。候选 `a6c47af` 已接 SDK 0.1.50 [撤单发布恢复](#撤单发布凭证恢复)，未作真实撤单恢复验收。
+- **Chronos 接下来**：确认策略版本、后台单户风控参数与启动权限，接准备执行器、启动读取器、网页手动启动到 Python 执行进程，验证权威涨跌停和报撤时段。按[清单](#12月23日调仓清单)先验当日计划、C4、Direct 单笔，再验 TWAP。
 - **范围**：本次不开放实盘条件单，不以生产合成回执代替真实接收、并发、预留及逐户授权验收。不得降级为无条件委托。
 
 | 事项 | 发布状态与读取方式 | 此轮验证 |
@@ -91,6 +91,33 @@ publication = client.get_cancel_intent(
 - 再核对当前任务、子单及撤单尝试仍未变，传 `publication.raw` 给原 `cancel_receipt(..., "published", ...)`，沿用宿主落盘和去重。若已有发布消息号，直接核对原尝试；不因通知重复再创建撤单。不要在持有任务锁时等网络。
 - 返回的是**撤单发布**，不是撤成。订单对象只标明原目标；撤单的 `message_id` 用于拒撤关联，`command_id` 是撤单命令号，不可当作下一片的父命令。查不到、超时、身份不符或发布未确认都保留未决，不新发、不换键。
 - 重新读取原报单、委托、成交、资源预留和新四项，按真实终态决定能否续片。隔离测试已覆盖部分成交、撤余发布、原键复读、成交迟到才释放；不是在线柜台或 Chronos 进程恢复验收。
+
+## 执行核对失败诊断
+
+**Relay API 待部署；不需要升级 SDK 或 OC。** 仅细分普通仿真日内执行核对失败的原因，不改变持仓读取、计划生成、权限或原键恢复。部署前或无法分类时可能没有具体原因。SDK 0.1.50 已能保留原回执；在现有异常处理里记录请求号与原因，不记录原报文：
+
+```python
+from relay_sdk import AccountBaselineReadError
+
+try:
+    current = client.get_current_account_baseline(trade_date=day, expected_environment="test")
+except AccountBaselineReadError as exc:
+    body = exc.raw_response or {}
+    detail = (body.get("error") or {}).get("detail") or {}
+    reasons = detail.get("reasons") or (body.get("data") or {}).get("reasons") or []
+    logger.warning("账户核对未通过 request_id=%s code=%s reasons=%s", exc.request_id, exc.code, reasons)
+    raise
+```
+
+| 代表性原因 | 排查顺序 |
+| --- | --- |
+| `gateway_not_query_ready`、`hb_not_caught_up`、`reply_not_caught_up` | 先看登录、柜台日与收件是否追平，仅复读；不能凭此重发委托或刷新。 |
+| `four_queries_required`、`collection_expired`、`query_context_unverified`、`positions_query_unverified` 等 | 查原查询结果及是否有其他查询插入，核实完整末页、命令组、同一登录和代次。需要新证据时由唯一执行任务发起完整四项。三分钟仅约束执行组合，从首项发送算，不是持仓有效期。 |
+| `opening_baseline_unverified`、`opening_read_failed` | 核对当日盘前发布和读取；不得拿当前持仓、昨日收盘或空表替代。 |
+| `day_or_ambiguous_obligations`、`day_fills_differ`、`day_position_delta_unverified`、`day_cash_snapshot_unverified` 等 | 先核对原单、成交及资券差异。已验完整空末页允许首笔前没有委托和成交，缺页则不允许。 |
+| `ledger_revision_changed_during_review`、`activity_after_sample`、`baseline_changed`、`fixed_baseline_unavailable` | 重新核实原键、预留和当前账本，不延用旧版本。 |
+
+读取 current 仍为 409 `ACCOUNT_BASELINE_UNAVAILABLE`，固定版本有效性沿用 `status/reasons`。条件报单在核对固定版本时被拒仍为 409 `ORDER_CONDITION_FAILED`，同样可读 `error.detail.reasons`。这些原因不是自动重试指令；缺失、未知或其他错误均保留失败，不改走无条件报单。
 
 ## 12月23日调仓清单
 

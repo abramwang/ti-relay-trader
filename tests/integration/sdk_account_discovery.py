@@ -180,8 +180,22 @@ def check_day(samples):
         assert pinned.resources == current.resources and pinned.manifest == current.manifest
         coverage = pinned.manifest["consistency"]["fill_coverage"]
         assert coverage["policy"] == "huaxin_cash_equity_day.v1"
-        assert coverage["matched_fills"] == len(pinned.resources["fills"]) == 1
+        assert coverage["matched_fills"] == len(pinned.resources["fills"]) == len(data["fills"]["items"])
         assert coverage["fee_reconciliation_verified"] is False
+
+
+def check_day_failure(url, day):
+    from relay_sdk import AccountBaselineReadError, RelayClient
+
+    client = RelayClient(url, account_id="a")
+    try:
+        client.get_current_account_baseline(trade_date=day, expected_environment="test")
+    except AccountBaselineReadError as exc:
+        assert exc.status_code == 409 and exc.code == "ACCOUNT_BASELINE_UNAVAILABLE"
+        assert exc.raw_response["error"]["detail"]["reasons"] == ["four_queries_required"]
+        assert exc.request_id
+    else:
+        raise AssertionError("unverified collection was accepted")
 
 
 def check_refresh(bodies, sdk):
@@ -285,6 +299,8 @@ if __name__ == "__main__":
             check_baseline(json.load(sys.stdin), sys.argv[2])
         elif sys.argv[2:] == ["day"]:
             check_day(json.load(sys.stdin))
+        elif sys.argv[2:3] == ["day-error"]:
+            check_day_failure(*sys.argv[3:])
         elif sys.argv[2:] == ["refresh"]:
             check_refresh(json.load(sys.stdin), sdk)
         elif sys.argv[2:] == ["budget"]:

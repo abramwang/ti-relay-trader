@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -23,28 +24,89 @@ type simulationReader struct {
 	fixed *accountbaseline.DayWindow
 }
 
+func baselineReason(err error) string {
+	var block accountbaseline.DayWindowBlock
+	switch {
+	case errors.As(err, &block):
+		return string(block)
+	case errors.Is(err, ledger.ErrDayQueryGroupMissing):
+		return "four_queries_required"
+	case errors.Is(err, ledger.ErrCurrentBaselineLimit):
+		return "collection_limit_exceeded"
+	case errors.Is(err, ledger.ErrLedgerCaptureBinding):
+		return "source_binding_unverified"
+	default:
+		return "live_sources_unverified"
+	}
+}
+
+// A failed intake leaves the login day blank. Do not diagnose that as
+// yesterday's holdings or as missing broker pages.
+func intakeBlock(src redisstream.TestBaselineSources) accountbaseline.DayWindowBlock {
+	for _, problem := range src.Problems {
+		switch problem {
+		case "gateway_not_query_ready", "snapshot_day_or_account_unverified", "heartbeat_context_unverified",
+			"hb_not_caught_up", "hb_head_unverified", "hb_checkpoint_unverified",
+			"reply_not_caught_up", "reply_head_unverified", "reply_checkpoint_unverified":
+			return accountbaseline.DayWindowBlock(problem)
+		}
+	}
+	return "snapshot_day_or_account_unverified"
+}
+
+func queryBlock(src redisstream.TestBaselineSources) accountbaseline.DayWindowBlock {
+	if src.Sample == nil || len(src.Sample.Queries) != 4 {
+		return "four_queries_required"
+	}
+	for _, q := range src.Sample.Queries {
+		if q.Problem == "" {
+			continue
+		}
+		switch q.Problem {
+		case "sample_request_day_mismatch", "sample_reply_context_conflict", "sample_reply_context_unverified":
+			return "query_context_unverified"
+		}
+		switch q.Resource {
+		case "orders", "fills", "asset", "positions":
+			return accountbaseline.DayWindowBlock(q.Resource + "_query_unverified")
+		default:
+			return "query_sequence_unverified"
+		}
+	}
+	if src.Sample.Window == nil {
+		return "query_sequence_unverified"
+	}
+	if src.DayFacts == nil {
+		return "day_evidence_unverified"
+	}
+	return ""
+}
+
 func (s *Server) simulationWindow(ctx context.Context, id string) (*accountbaseline.DayWindow, error) {
 	src, err := s.simulationBaseline.read(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if src.TradeDate != timeutil.InBusinessLocation(time.Now()).Format(time.DateOnly) {
-		return nil, ledger.ErrCurrentBaselineScope
+		return nil, intakeBlock(src)
+	}
+	if reason := queryBlock(src); reason != "" {
+		return nil, reason
 	}
 	_, group := s.snapshotGroup(id, id)
 	if group == nil {
-		return nil, ledger.ErrCurrentBaselineScope
+		return nil, accountbaseline.DayWindowBlock("opening_scope_unverified")
 	}
 	page, err := s.settles.(positionBaselineStore).GetPositionBaseline(ctx, ledger.PositionBaselineQuery{
 		Group: group, Environment: "test", AccountID: id, BrokerID: "huaxin", GatewayID: id, TradeDate: src.TradeDate, SnapshotType: "open", Limit: 1,
 	})
 	if err != nil {
-		return nil, err
+		return nil, accountbaseline.DayWindowBlock("opening_read_failed")
 	}
 	b := page.Baseline
 	if b.Completeness != "complete" || !b.MissingSecurityMeansZero || b.Environment != "test" || b.AccountID != id ||
-		b.SnapshotType != "open" || b.TradeDate != src.TradeDate || b.GatewayID != id || b.BrokerID != "huaxin" || src.DayFacts == nil || b.TotalRows != len(src.DayFacts.Opening) {
-		return nil, ledger.ErrCurrentBaselineUnavailable
+		b.SnapshotType != "open" || b.TradeDate != src.TradeDate || b.GatewayID != id || b.BrokerID != "huaxin" || b.BaselineID == "" || b.TotalRows != len(src.DayFacts.Opening) {
+		return nil, accountbaseline.DayWindowBlock("opening_baseline_unverified")
 	}
 	return accountbaseline.BuildSimulationWindow(src, id, b.BaselineID, time.Now())
 }
@@ -91,7 +153,8 @@ func (s *Server) handleSimulationBaseline(w http.ResponseWriter, r *http.Request
 	if key == "current" {
 		latest, err := s.simulationWindow(r.Context(), account)
 		if err != nil {
-			httpx.WriteError(w, r, http.StatusConflict, "ACCOUNT_BASELINE_UNAVAILABLE", "no fresh reconciled simulation query group", nil)
+			httpx.WriteError(w, r, http.StatusConflict, "ACCOUNT_BASELINE_UNAVAILABLE", "no fresh reconciled account query group",
+				map[string]any{"reasons": []string{baselineReason(err)}})
 			return
 		}
 		if !reader.fixed.Matches(latest) {
@@ -111,7 +174,7 @@ func (s *Server) handleSimulationBaseline(w http.ResponseWriter, r *http.Request
 		if time.Now().Before(*m.ValidUntil) {
 			latest, err := s.simulationWindow(r.Context(), account)
 			if err != nil {
-				v.Reasons = append(v.Reasons, "live_sources_unverified")
+				v.Reasons = append(v.Reasons, baselineReason(err))
 			} else {
 				v.CurrentLedgerRevision = latest.Manifest.LedgerRevision
 				v.RevisionEvidence = latest.Manifest.RevisionEvidence

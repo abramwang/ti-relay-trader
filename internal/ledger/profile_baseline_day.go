@@ -3,11 +3,14 @@ package ledger
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
 	"ti-relay-trader/internal/timeutil"
 )
+
+var ErrDayQueryGroupMissing = fmt.Errorf("%w: latest four commands are not a single group", ErrCurrentBaselineUnavailable)
 
 // Never search backwards for four successful results. An interleaved, failed,
 // or unfinished refresh must break the collection.
@@ -28,7 +31,7 @@ func (q *TestReceiptQuery) LatestDayCommands(ctx context.Context) (map[string]st
 			if err := rows.Err(); err != nil {
 				return nil, err
 			}
-			return nil, ErrCurrentBaselineUnavailable
+			return nil, ErrDayQueryGroupMissing
 		}
 		var message, request, action string
 		if err := rows.Scan(&message, &request, &action); err != nil {
@@ -36,7 +39,7 @@ func (q *TestReceiptQuery) LatestDayCommands(ctx context.Context) (map[string]st
 		}
 		g, ok := strings.CutSuffix(request, "-"+k)
 		if !ok || g == "" || i > 0 && g != group || action != CurrentBaselineQueryActions[k] || message == "" {
-			return nil, ErrCurrentBaselineUnavailable
+			return nil, ErrDayQueryGroupMissing
 		}
 		group = g
 		ids[k] = message

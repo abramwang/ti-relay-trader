@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -44,13 +45,18 @@ func simulationHandler(t *testing.T, cfg config.Config, db SettlementStore, sour
 	return h
 }
 
-func TestSimulationReaderScope(t *testing.T) {
+func simulationReaderConfig() config.Config {
 	cfg := config.Default()
 	cfg.Service.Environment = config.EnvironmentTest
 	cfg.Redis.Env = "test"
 	cfg.Redis.ProfileSourceID = "test-source"
 	cfg.Database.ExpectedName = "ledger_test"
 	cfg.Accounts = []config.AccountRouteConfig{{AccountID: "a", GatewayID: "a", BrokerID: "huaxin", Enabled: true, StreamPrefix: "relay:test:v1:huaxin:a", ProfileDailySnapshotSource: "example"}}
+	return cfg
+}
+
+func TestSimulationReaderScope(t *testing.T) {
+	cfg := simulationReaderConfig()
 	reads := 0
 	h := simulationHandler(t, cfg, &fakeBaselineProvider{fakeSettlementStore: &fakeSettlementStore{}}, func(context.Context) (redisstream.TestBaselineSources, error) {
 		reads++
@@ -76,6 +82,51 @@ func TestSimulationReaderScope(t *testing.T) {
 	}
 	if reads != 1 {
 		t.Fatal("unexpected source reads", reads)
+	}
+}
+
+func TestSimulationReaderReasons(t *testing.T) {
+	day := timeutil.Now()
+	db := &fakeBaselineProvider{fakeSettlementStore: &fakeSettlementStore{}}
+	queries := func(resource, problem string) redisstream.TestBaselineSources {
+		sample := &redisstream.TestBaselineSample{Window: &redisstream.TestSampleWindow{}, Queries: make([]redisstream.TestSampleQuery, 4)}
+		sample.Queries[0] = redisstream.TestSampleQuery{Resource: resource, Problem: problem}
+		return redisstream.TestBaselineSources{TradeDate: day.Format(time.DateOnly), Sample: sample, DayFacts: &ledger.TestDayFacts{}}
+	}
+	for _, tc := range []struct {
+		reason string
+		src    redisstream.TestBaselineSources
+		err    error
+	}{
+		{"live_sources_unverified", redisstream.TestBaselineSources{}, errors.New("private data")},
+		{"source_binding_unverified", redisstream.TestBaselineSources{}, ledger.ErrLedgerCaptureBinding},
+		{"hb_not_caught_up", redisstream.TestBaselineSources{Problems: []string{"private", "hb_not_caught_up"}}, nil},
+		{"gateway_not_query_ready", redisstream.TestBaselineSources{Problems: []string{"gateway_not_query_ready"}}, nil},
+		{"four_queries_required", redisstream.TestBaselineSources{TradeDate: day.Format(time.DateOnly)}, nil},
+		{"positions_query_unverified", queries("positions", "sample_page_indices_unverified"), nil},
+		{"asset_query_unverified", queries("asset", "private"), nil},
+		{"query_context_unverified", queries("orders", "sample_reply_context_conflict"), nil},
+		{"query_sequence_unverified", queries("private", "private"), nil},
+		{"opening_baseline_unverified", queries("orders", ""), nil},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			h := simulationHandler(t, simulationReaderConfig(), db, func(context.Context) (redisstream.TestBaselineSources, error) { return tc.src, tc.err })
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/accounts/a/baselines/current?trade_date="+day.Format("20060102"), nil))
+			body := rec.Body.String()
+			if rec.Code != 409 || !strings.Contains(body, `"reasons":["`+tc.reason+`"]`) || strings.Contains(body, "private") {
+				t.Fatalf("unexpected response: %d %s", rec.Code, body)
+			}
+		})
+	}
+	h := simulationHandler(t, simulationReaderConfig(), db, func(context.Context) (redisstream.TestBaselineSources, error) {
+		return redisstream.TestBaselineSources{}, ledger.ErrDayQueryGroupMissing
+	})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	cmd := exec.CommandContext(t.Context(), "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", "0.1.50", "day-error", srv.URL, day.Format(time.DateOnly))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("published SDK errors: %v: %s", err, out)
 	}
 }
 
@@ -111,6 +162,9 @@ func TestSimulationReaderValidity(t *testing.T) {
 		s.handleSimulationBaseline(rec, r)
 		if rec.Code != tc.code || tc.state != "" && !strings.Contains(rec.Body.String(), `"status":"`+tc.state+`"`) {
 			t.Fatalf("%s: %d %s", r.URL.Path, rec.Code, rec.Body.String())
+		}
+		if tc.state == "unverifiable" && !strings.Contains(rec.Body.String(), `"reasons":["live_sources_unverified"]`) {
+			t.Fatal(rec.Body.String())
 		}
 	}
 	if reads != 1 {

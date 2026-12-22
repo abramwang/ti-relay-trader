@@ -162,13 +162,19 @@ func (s *Server) submitConditional(w http.ResponseWriter, r *http.Request, req t
 	fixed := reader.fixed
 	if fixed == nil || fixed.Manifest.BaselineID != c.BaselineID || fixed.Manifest.Scope.TradeDate != day.Format("20060102") {
 		reader.mu.Unlock()
-		s.writeOrderError(w, r, ledger.ErrOrderCondition)
+		httpx.WriteError(w, r, http.StatusConflict, "ORDER_CONDITION_FAILED", ledger.ErrOrderCondition.Error(),
+			map[string]any{"reasons": []string{"fixed_baseline_unavailable"}})
 		return
 	}
 	latest, err := s.simulationWindow(r.Context(), req.AccountID)
 	reader.mu.Unlock()
 	if err != nil || !fixed.Matches(latest) {
-		s.writeOrderError(w, r, ledger.ErrCurrentBaselineStale)
+		reason := "baseline_changed"
+		if err != nil {
+			reason = baselineReason(err)
+		}
+		httpx.WriteError(w, r, http.StatusConflict, "ORDER_CONDITION_FAILED", ledger.ErrCurrentBaselineStale.Error(),
+			map[string]any{"reasons": []string{reason}})
 		return
 	}
 	proof, err := fixed.Reservation(string(s.cfg.Service.Environment), c, req, time.Now())
