@@ -314,6 +314,8 @@ def read_new_positions(client, day, key, save):
 
 单独的 `refresh_*()` 方法只负责发布查询命令，返回 `CommandReceipt`。真正的账本更新发生在 OC 将 `reply` 写回 Redis 后，由 relay 同步层合并入库。可将回执的 `message_id` 传给 `get_command_status()`，确认命令只有一个 `completed` final reply；`failed`、缺 final 或矛盾终态均不能视为成功。`refresh_fees()` 发布 `fee.list.query`，`list_order_fees()` 读取订单级费用；OC 当前只支持柜台当前交易日。盘前和盘后任务会同时检查资产/持仓账本时间戳与查询终态，任一条件不满足都会阻断对应账户快照。
 
+**普通华鑫仿真查费**：`list_order_fees()` 只读第一页。用 `iter_order_fee_pages(trade_date=day, gateway_order_id=order_id)` 读至末页，核对订单范围、`fee_complete`、`association_complete` 和明确的 `total_fee`，每单只计一次。若要求本次主动采集的费用，另核对 `row.raw["origin_message_id"] == receipt.message_id`。空结果、命令已完成或末页都不证明免收。主动查费不在四项内，须在连续四项之前完成；只读查账不改变修订。参见[盘中接续与日终核销](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日实费答复与串行执行)。
+
 0.1.44 分组查询使用显式 `account_id` 或客户端默认账户，拒绝错命令、跨户回复和跨户撤单记录，不降级重查。尚无回包的空 `pending` 不证明执行或归属。日任务与0.1.44 SDK 必须配套更新，不能只替换任务文件。
 
 ### 任务报告和结算快照落库

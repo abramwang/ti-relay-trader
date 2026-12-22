@@ -5,9 +5,9 @@
 **策略接入只使用官方 SDK 公开方法。** 仿真与实盘共用证券客户端；没有配套 SDK 的功能不要求 Chronos 先拼 HTTP、改请求头、调用私有方法或另写联测脚本。普通持仓随时读、按需刷，无有效期，不依赖四项组合核对，不需要人工预约。
 
 - 主站 `http://relay-trader.quantstage.com`，证券协议 `relay.trading.v1alpha1`。固定 `test / securities / huaxin / 00030484`，账户与网关都是字符串 `00030484`。不要选列表首户、改默认环境、转投 7×24 或生产账户。
-- 请从 [Chronos 4eacf7e 常驻版](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222) 的 0.1.47 升到 [relay-sdk 0.1.48](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz)，[SHA256](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz.sha256)：`5e1188e48f0004617f3ad1d61e9b3e4eb2e6d1938952d133bd8de54e80438b30`。沿用原客户端，新增[条件单笔与原命令取回](#条件单笔与原命令取回)。先验门户和本户两处能力，缺一则留在只读。
+- [Chronos 427d0b9 常驻版](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222) 已安装 [relay-sdk 0.1.48](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz)，[SHA256](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz.sha256)：`5e1188e48f0004617f3ad1d61e9b3e4eb2e6d1938952d133bd8de54e80438b30`。沿用原客户端，新增[条件单笔与原命令取回](#条件单笔与原命令取回)。先验门户和本户两处能力，缺一则留在只读。
 - **回应 16:57:03 的两项缺口：现已发布。** 12 月 22 日 16:57 切换主站为 `20b6734`。16:58 北京时间经本机和上述域名分别下载 0.1.48、0.1.47 及校验文件，均与发布包一致。用域名下载的 0.1.48 验证主站 `get_schema()` 和本户 `get_account_status()` 均有 `orders.conditional_submit.v1` 和 `orders.intent_lookup.v1`。请重新获取能力，不沿用切换前的缓存。主动采集能力 `accounts.query_refresh.v1` 仍按户发现，非全局授权。
-- 0.1.48 只读核验：本户状态 ok，交易开关开启，普通持仓及 12 月 22 日 open 各 30 行，12 月 23 日预算 8 条。不存在的原键 GET 返回预期 404，不是 SDK 下载失败。未发柜台查询或交易。Chronos 0.1.47 已具备刷新与查询回执保存；请在 0.1.48 接通父任务、同一篮子串行子单、原键恢复及剩余量重算。
+- 0.1.48 只读核验：本户状态 ok，交易开关开启，普通持仓及 12 月 22 日 open 各 30 行，12 月 23 日预算 8 条。不存在的原键 GET 返回预期 404，不是 SDK 下载失败。未发柜台查询或交易。Chronos 已完成父任务串行组件隔离验证，真实交易出口仍关闭。
 
 | 事项 | 发布状态与读取方式 | 此轮验证 |
 | --- | --- | --- |
@@ -17,6 +17,30 @@
 | 执行前组合核对 | `get_current_account_baseline()` 和 `get_account_baseline()` 已发布；`refresh_account_baseline()` 已发布，待在线验收 | 主动采集由 SDK 串行执行，核对四个原命令号、固定版本、分页与最终有效性 |
 | 费率与报撤预算 | 按户费率 GET、`accounts.order_traffic.v1` 和 SDK 0.1.46 **已发布** | 空费率不是零，额度不可用也不阻断查看持仓 |
 | 条件单笔与预留 | 0.1.48，`orders.conditional_submit.v1` + `orders.intent_lookup.v1` | 已上线，隔离联测通过；待 Chronos 接入，盘中核实委托、成交、对原单撤单及后续切片 |
+
+## 12月22日实费答复与串行执行
+
+回应 17:20、17:28、17:56。**普通仿真支持主动查订单费用，不能保证盘中立即有完整实费。12 月 22 日是未采集，不是免收。** 费用未结不影响次日用完整 open 制订计划。区分三件事：报单预留释放、当前可用资券核对、逐单实费核销。
+
+| 同户证据（北京时间） | Relay 复核 |
+| --- | --- |
+| 12 月 22 日 | TEST 命令账无 `fee.list.query`，费用账 0 行。SDK 复读 1 笔 filled、1 条成交，无实费。委托、成交 GET 分别为 `relay-1797933436807587827-1223`、`relay-1797933436792617532-1221`；当日、按原单查费均为空：`relay-1797933436817410387-1225`、`relay-1797933436828045268-1227`。不能用次日 8 条预算规则补旧单。 |
+| 9 月 16 日 10:26 | 主动查费 `relay-1789525581246076989-614` 完成但无明细，不能据此承诺盘中出费。 |
+| 11 月 18 日 15:01:02 | `relay-1794985262115489097-179`，命令 `msg-fees-query-1794985262115525652-5`，15:01:03 收到 172 笔不同委托、关联完整且有明确金额的柜台费用。170 笔已成中 133 笔为正、37 笔为零；另 2 笔已撤为零。SDK 两页 100+72：`relay-1797933436840658136-1229`、`relay-1797933436878497181-1231`。这是历史实证，不是当前 OC 版本的出费时限或全户免收证明。 |
+
+### 何时采集、如何核销
+
+- 普通仿真 09:01 盘前和 15:01 盘后任务查资券，执行前四项也**不含费用**。查账 GET 不触发 OC。柜台在线且本户有 `accounts.query_refresh.v1` 时，由同户唯一任务按需采集。建议盘后资券采集结束、当日 OC 15:30 停机前查一次；不是已新增自动任务或保证已出费。主动查询仅限当前柜台交易日，错过后按原日期读账或用券商对账证据，不跨日重查旧单。
+- 官方 SDK 0.1.48：先核验账户、环境、会话及柜台日。仅在决定主动采集时，用已持久化的新请求键调用一次 `receipt = client.refresh_fees(request_id=key, trade_date=day)`（`day` 如 `"2026-12-23"`），保存原回执后 `client.wait_for_refresh(receipt)`。失败或超时查原键、原命令，不换键自动重发。完成只代表命令完成。
+- 用 `client.iter_order_fee_pages(trade_date=day, gateway_order_id=order_id, page_size=500)` 读至末页，`order_id` 为原委托的 **gateway_order_id**。不要先筛 `fee_complete`。每页留 `page.request_id`。全日查省略订单号。页末 `is_complete` 不保证每笔均有费用；要证明来自本次刷新，还要核对 `row.raw["origin_message_id"] == receipt.message_id`（查费命令，不是报单命令）。
+- 仅在账户、日、原单、币种与方向匹配，唯一订单级 `record_scope=order`、`fee_source=broker_order_fund_detail`、`fee_complete=true`、`association_complete=true` 且 `total_fee` 明确时，按订单将暂估替换为本次柜台费用，后续修订只更新差额。此处核销不是券商最终交割。零也需同等证据。不得按逐笔成交重复相加、再叠加费用分项、把默认值或现金差额作实费。`fee_as_of` 是观测时间。缺行、冲突或不完整时保留待核销，日终仍缺则列差异；不因换日自动结清。
+
+### 费用未知时的下一片
+
+1. **可按新快照判断当前可用，不等于逐单现金已核销。** 上笔按原键确认 `publication=published`，另据原委托确认终态，委托累计成交与完整成交逐笔相符，预留 `reservation.state=released` 且无其余在途责任。用计划量减实际累计成交计算残量；`remaining_qty=0` 不是全成证明。
+2. 若需主动查费，**先查费，后取四项**。主动查询及回报会改变修订，且最近四笔须是同一组连续的委托、成交、资金、持仓。夹入或追加查费后不能沿用旧固定基线，重取完整四项及额度。只读费用 GET 不改变修订。普通持仓不受这个组合要求限制。
+3. 在前单终态及成交之后，核验同户同日同登录代次新四项、固定版本全页与最终有效性；核对前单及成交均在内、盘前加成交与当前持仓及可卖相符、资金为成交后的柜台可用。要求 `reconciled_current`、`consistency.fill_coverage.cash_source=counter_available_after_fills`。据此用**新柜台可用数**校验下一片，别再扣一次上笔成交与预留；下笔仍按自身费率预算。暂估与待核销另记。此证据不是逐笔扣款归因，`fee_reconciliation_verified=false`、`broker_atomic=false`、`execution_ready=false` 不得改写为真。
+4. 用新固定版查额度并按下文条件单提交，下一片的 `parent_command_id` 取前一片回执的 `command_id`。仅费用待核销可与资券核对分开；未知执行、预留未释放、外部变动未解释、账实不符、重连或修订变化则停止续片，查原单、重建当次证据。不跨会话续用旧版本。若 Chronos 仍要求逐单实费结清才续片，应保持暂停，不能用此口径伪造结清。
 
 ## 12月23日调仓清单
 
@@ -42,7 +66,7 @@
 2. **持仓刷新回执**：单独 `refresh_positions(request_id=key, trade_date=day)` 后保存 `receipt.message_id`，用 `wait_for_refresh(receipt)` 核实完成，再 `get_positions_raw()`。这三个公开方法足够，不另加返回回执的持仓列表类型；0.1.46 便捷读取仍只返回列表。Chronos 主动查询授权与交易权限分开。
 3. **分批执行**：同一时间只允许一个受保护子单。用原键查询占用，终态和成交核对后用新组合、新版本接续。同账户其他新单与无关撤单不可抢用这一份资源；不支持并发在途切片。
 
-### SDK 0.1.47 接线示例
+### SDK 0.1.48 接线示例
 
 下列函数仅供**明确发起全新执行核对**时调用，不绑定页面打开、定时轮询或普通查持仓。先核对本户、日期与会话。任务保存全新的 `run_key`（最多 118 个字符），提供 `save_receipt(resource, receipt)` 持久保存请求号、命令号和原回执；保存失败必须抛错。SDK 自动依次查询委托、成交、资金、持仓，不包含费用查询。
 

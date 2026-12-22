@@ -59,6 +59,7 @@ def main() -> None:
     require(archive.exists(), f"missing archive: {archive.relative_to(REPO_ROOT)}")
     require(checksum.exists(), f"missing checksum: {checksum.relative_to(REPO_ROOT)}")
     verify_checksum(archive, checksum)
+    verify_public_guide(archive, checksum)
     verify_archive_contents(archive, version)
     run_sdk_unit_tests()
     if args.live_smoke:
@@ -149,6 +150,17 @@ def verify_checksum(archive: Path, checksum: Path) -> None:
     expected = checksum.read_text(encoding="utf-8").split()[0]
     actual = hashlib.sha256(archive.read_bytes()).hexdigest()
     require(actual == expected, f"sha256 mismatch for {archive.name}: {actual} != {expected}")
+
+
+def verify_public_guide(archive: Path, checksum: Path) -> None:
+    portal = REPO_ROOT / "cmd" / "relay-docs"
+    manifest = (portal / "public-sdk.sha256").read_text(encoding="utf-8").splitlines()
+    require(checksum.read_text(encoding="utf-8").strip() in manifest,
+            f"{archive.name} not registered in the public portal")
+    guide = (portal / "web" / "help" / "python-sdk.md").read_text(encoding="utf-8")
+    for example in (f"/sdk/{archive.name}", f"/sdk/{checksum.name}",
+                    f"sha256sum -c {checksum.name}", f"pip install ./{archive.name}"):
+        require(example in guide, f"public SDK guide missing current example: {example}")
 
 
 def verify_archive_contents(archive: Path, version: str) -> None:

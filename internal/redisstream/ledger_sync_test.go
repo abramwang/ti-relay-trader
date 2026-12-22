@@ -673,6 +673,41 @@ func TestProcessLedgerEntryPreservesUnavailableFillFeeMetadata(t *testing.T) {
 	}
 }
 
+func TestFeePageDistinguishesExplicitZeroFromMissingAmount(t *testing.T) {
+	for _, tc := range []struct {
+		name, amount string
+		valid        bool
+	}{
+		{"explicit zero", `"total_fee":0,`, true},
+		{"absent", "", false},
+		{"null", `"total_fee":null,`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writer := &fakeLedgerWriter{}
+			body := `{"protocol":"relay.stream.v1","message_type":"reply","message_id":"reply-fees",
+				"origin_message_id":"query-fees","action":"fee.list.query","result_type":"fee_page",
+				"status":"completed","routing":{"env":"test","broker_id":"huaxin","gateway_id":"acct-1","account_id":"acct-1"},
+				"payload":{"trade_date":"2026-12-22","item_count":2,"account_total_fee":1,"items":[
+					{"fee_record_id":"charged","gateway_order_id":"gw-1","total_fee":1,"fee_as_of":"2026-12-22T15:01:00+08:00"},
+					{"fee_record_id":"other","gateway_order_id":"gw-2",` + tc.amount + `
+					 "fee_complete":true,"association_complete":true,"fee_as_of":"2026-12-22T15:01:00+08:00"}]}}`
+			got := ProcessLedgerEntry(context.Background(), writer, "relay:test:v1:huaxin:acct-1:reply", "1-7", map[string]any{"body": body})
+			if len(writer.raw) != 1 {
+				t.Fatal("fee reply not archived")
+			}
+			if !tc.valid {
+				if got.Skipped != 1 || len(writer.fees) != 0 || !strings.Contains(strings.Join(got.SkipReasons, " "), "total_fee") {
+					t.Fatalf("invalid page projected: %+v", got)
+				}
+				return
+			}
+			if len(writer.fees) != 2 || writer.fees[1].TotalFee != 0 || !writer.fees[1].FeeComplete || writer.fees[1].OriginMessageID != "query-fees" {
+				t.Fatalf("explicit zero not preserved: %+v", got)
+			}
+		})
+	}
+}
+
 func TestProcessLedgerEntryRejectsInconsistentFeePageTotal(t *testing.T) {
 	writer := &fakeLedgerWriter{}
 	result := ProcessLedgerEntry(context.Background(), writer, "relay:prod:v1:huaxin:acct-1:reply", "1-7", map[string]any{

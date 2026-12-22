@@ -1453,7 +1453,11 @@ func feeRecordsFromReplyEnvelope(envelope EntryEnvelope) ([]ledger.OrderFeeRecor
 			return nil, firstNonEmpty(payload.AccountID, envelope.Routing.AccountID), fmt.Errorf("fee_page duplicate fee_record_id %q", feeRecordID)
 		}
 		seenFeeRecordIDs[feeRecordID] = struct{}{}
-		itemTotal += item.TotalFee
+		// A missing amount can balance the page total just like an explicit zero.
+		if item.TotalFee == nil {
+			return nil, firstNonEmpty(payload.AccountID, envelope.Routing.AccountID), fmt.Errorf("fee_page item %q missing total_fee", feeRecordID)
+		}
+		itemTotal += *item.TotalFee
 	}
 	if math.Abs(itemTotal-payload.AccountTotalFee) > 0.01 {
 		return nil, firstNonEmpty(payload.AccountID, envelope.Routing.AccountID), fmt.Errorf(
@@ -1502,7 +1506,7 @@ func feeRecordsFromReplyEnvelope(envelope EntryEnvelope) ([]ledger.OrderFeeRecor
 			RegulatoryFee:       item.RegulatoryFee,
 			SettlementFee:       item.SettlementFee,
 			OtherFee:            item.OtherFee,
-			TotalFee:            item.TotalFee,
+			TotalFee:            *item.TotalFee,
 			Currency:            item.Currency,
 			FeeComplete:         item.FeeComplete,
 			FeeSource:           item.FeeSource,
@@ -1920,7 +1924,7 @@ type orderFeePayload struct {
 	RegulatoryFee       float64        `json:"regulatory_fee"`
 	SettlementFee       float64        `json:"settlement_fee"`
 	OtherFee            float64        `json:"other_fee"`
-	TotalFee            float64        `json:"total_fee"`
+	TotalFee            *float64       `json:"total_fee"`
 	Currency            string         `json:"currency"`
 	FeeComplete         bool           `json:"fee_complete"`
 	FeeSource           string         `json:"fee_source"`

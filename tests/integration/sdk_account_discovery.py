@@ -159,12 +159,14 @@ def check_baseline(pages, kind):
 def check_refresh(bodies, sdk):
     from relay_sdk import RelayClient
 
+    explicit_key = sdk in ("0.1.47", "0.1.48")
+
     class Refresh(Directory):
         def open(self, request, *, timeout):
             path = urlsplit(request.full_url)
             if path.path.endswith("/refresh"):
                 assert request.get_method() == "POST" and not path.query and not request.data
-                if sdk == "0.1.47" and len(self.requests) < 11:
+                if explicit_key and len(self.requests) < 11:
                     assert request.get_header("X-request-id") == self.bodies[path.path]["data"]["request_id"]
                 self.requests.append(path.path)
                 return io.BytesIO(json.dumps(self.bodies[path.path]).encode())
@@ -176,10 +178,10 @@ def check_refresh(bodies, sdk):
     assert not status.account.trading_enabled
     for name in ("asset", "fills", "orders", "positions", "fees"):
         key = bodies[f"/v1/accounts/{client.account_id}/{name}/refresh"]["data"]["request_id"]
-        receipt = getattr(client, "refresh_" + name)(**({"request_id": key} if sdk == "0.1.47" else {}))
+        receipt = getattr(client, "refresh_" + name)(**({"request_id": key} if explicit_key else {}))
         assert receipt.request_id and receipt.message_id and receipt.account_id == client.account_id
         assert receipt.stream_id == receipt.published["stream_id"] and not receipt.replayed
-        result = client.wait_for_refresh(receipt) if sdk == "0.1.47" else client.get_command_status(receipt.message_id)
+        result = client.wait_for_refresh(receipt) if explicit_key else client.get_command_status(receipt.message_id)
         assert result.action == receipt.action and result.success and result.terminal and not result.contradictory
     assert len(transport.requests) == len(set(transport.requests)) == 11
     if sdk != "0.1.44":
@@ -189,6 +191,15 @@ def check_refresh(bodies, sdk):
         assert transport.requests[11:] == [
             path + "/refresh", f"/v1/command-status/{msg}?account_id={client.account_id}", path + "?enrich=false&limit=500",
         ]
+    if sdk == "0.1.48":
+        path = next(k for k in bodies if "/fees?" in k)
+        day = dict(parse_qsl(urlsplit(path).query))["trade_date"]
+        page, = client.iter_order_fee_pages(trade_date=day, gateway_order_id="sample-filled")
+        assert page.is_complete and page.request_id and page.count == 1
+        fee, = page.items
+        assert fee.raw["origin_message_id"] == receipt.message_id and receipt.action == "fee.list.query"
+        assert fee.fee_complete and fee.association_complete and fee.record_scope == "order"
+        assert fee.fee_source == "broker_order_fund_detail" and fee.total_fee == 0.15
 
 
 def check_budget(bodies):

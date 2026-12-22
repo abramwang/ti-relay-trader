@@ -62,6 +62,10 @@ func TestSimulationWindowEvidence(t *testing.T) {
 	if w.Manifest.ExecutionReady || w.Manifest.Completeness != "complete" || !w.Manifest.MissingSecurityMeansZero || w.Manifest.Review.NotionalMatched {
 		t.Fatal("unexpected scope or cash reconciliation")
 	}
+	coverage := w.Manifest.Consistency.Coverage
+	if coverage["cash_source"] != "counter_available_after_fills" || coverage["fee_reconciliation_verified"] != false {
+		t.Fatal("current buying power is not proof of fee reconciliation", coverage)
+	}
 	now = now.Add(time.Second)
 	if !w.Matches(build()) {
 		t.Fatal("fixed evidence did not reproduce")

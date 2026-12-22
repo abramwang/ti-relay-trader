@@ -167,6 +167,16 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	pulse(today)
 	call("POST", base+"asset/refresh?trade_date="+yesterday, "old", "", 400)
 	observedAt := timeutil.Now().Format(time.RFC3339Nano)
+	feeDay := timeutil.Now().Format(time.DateOnly)
+	revision := func() int64 {
+		t.Helper()
+		var rev int64
+		if err := db.QueryRowContext(ctx, "SELECT revision FROM account_baseline_revisions WHERE account_id=$1", id).Scan(&rev); err != nil {
+			t.Fatal(err)
+		}
+		return rev
+	}
+	var beforeFees int64
 	results := []struct{ kind, action, page, payload string }{
 		{"asset", "account.asset.query", "asset_page", fmt.Sprintf(`{"account":{"account_id":%q,"cash_total":800,"cash_available":701,"net_asset":889}}`, id)},
 		{"fills", "fill.list.query", "fill_page", `{"items":[]}`},
@@ -176,11 +186,17 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		{"fills", "fill.list.query", "fill_page", fmt.Sprintf(`{"items":[{"fill_id":"sample-match","gateway_order_id":"sample-filled",
 			"symbol":"600002","exchange":"SH","trade_side":"B","price":9.54,"qty":100,"matched_at":%q}]}`, observedAt)},
 		{"positions", "account.positions.query", "position_page", `{"items":[]}`},
-		{"fees", "fee.list.query", "fee_page", `{"items":[]}`},
+		{"fees", "fee.list.query", "fee_page", fmt.Sprintf(`{"account_id":%q,"trade_date":%q,"item_count":1,"account_total_fee":0.15,
+			"items":[{"gateway_order_id":"sample-filled","fee_record_id":"fee-sample","trade_side":"B","business_type":"S",
+			"symbol":"600002","exchange":"SH","fee_complete":true,"association_complete":true,"record_scope":"order",
+			"currency":"CNY","fee_as_of":%q,"total_fee":0.15,"fee_source":"broker_order_fund_detail"}]}`, id, feeDay, observedAt)},
 	}
 	queries := map[string]string{}
 	for i, item := range results {
 		path, key := base+item.kind+"/refresh", "sdk-"+item.kind
+		if item.kind == "fees" {
+			beforeFees = revision()
+		}
 		legacy := item.kind == "fills" && queries["legacy-fills"] == ""
 		if legacy {
 			key = "legacy-fills"
@@ -233,7 +249,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 			"origin_message_id":%q,"request_id":%q,"action":%q,"result_type":%q,"produced_at":%q,
 			"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},
 			"status":"completed","chunk":{"is_last":true},"payload":%s}`, "r-"+p.MessageID, p.MessageID, p.RequestID, p.Action, item.page, time.Now().Format(time.RFC3339Nano), id, id, item.payload)
-		if !legacy {
+		if !legacy && item.kind != "fees" {
 			// Relay correlates by request ID. Huaxin's indexed replies can
 			// instead correlate by the originating command's message ID.
 			correlation := cmd.MessageID
@@ -273,11 +289,17 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	}
 	positionsPath := base + "positions?enrich=false&limit=500"
 	bodies[positionsPath] = json.RawMessage(call("GET", positionsPath, "", "", 200))
+	afterFees := revision()
+	feePath := base + "fees?gateway_order_id=sample-filled&limit=500&trade_date=" + feeDay
+	bodies[feePath] = json.RawMessage(call("GET", feePath, "", "", 200))
+	if beforeFees == 0 || afterFees <= beforeFees || revision() != afterFees {
+		t.Fatal("only the active fee refresh should advance the account revision")
+	}
 	wire, err := json.Marshal(bodies)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sdk := range []string{"0.1.44", "0.1.46", "0.1.47"} {
+	for _, sdk := range []string{"0.1.44", "0.1.46", "0.1.47", "0.1.48"} {
 		cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", sdk, "refresh")
 		cmd.Stdin = strings.NewReader(string(wire))
 		if out, e := cmd.CombinedOutput(); e != nil {

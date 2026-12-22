@@ -2,11 +2,11 @@
 
 ## 下载与校验
 
-从当前服务下载 /sdk/relay-sdk-0.1.47.tar.gz 以及同名的 .sha256 文件。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
+从当前服务下载 [relay-sdk 0.1.48](/sdk/relay-sdk-0.1.48.tar.gz) 和 [SHA256 文件](/sdk/relay-sdk-0.1.48.tar.gz.sha256)。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
 
 ```bash
-sha256sum -c relay-sdk-0.1.47.tar.gz.sha256
-python -m pip install ./relay-sdk-0.1.47.tar.gz
+sha256sum -c relay-sdk-0.1.48.tar.gz.sha256
+python -m pip install ./relay-sdk-0.1.48.tar.gz
 ```
 
 ## 查询持仓
@@ -18,6 +18,12 @@ python -m pip install ./relay-sdk-0.1.47.tar.gz
 需要单笔查询回执时，用 `client.refresh_positions(request_id=key, trade_date=day)`，保存回执后用 `client.wait_for_refresh(receipt)` 核实结果。委托、成交、资金和费用查询使用相同参数。
 
 已获主动查询权限且账户支持当前基线时，用 `client.refresh_account_baseline(trade_date=day, expected_environment=env, request_prefix=run_key, on_receipt=save_receipt)` 显式串行采集委托、成交、资金和持仓。每次使用新的任务键，回调保存每笔原命令号；发生错误只核对原请求，不重发。普通持仓读取无需此步骤，核对成功也不授予报单权限。
+
+## 订单实费
+
+使用 `client.iter_order_fee_pages(trade_date=day, gateway_order_id=order_id)` 逐页读账，其中 `order_id` 是柜台网关委托标识。空结果不是免费，末页也不代表费用完整。按账户、交易日和原委托核对 `record_scope=order`、`fee_complete` 与 `association_complete`，同一委托的 `total_fee` 只计一次，不能按每条成交重复扣费。
+
+主动查费不在四项中。仅在已授权且柜台在线时对当前柜台交易日调用 `client.refresh_fees(request_id=key, trade_date=day)`，保存回执、等待原命令完成，再读账核对 `row.raw["origin_message_id"]` 与查费回执的 `message_id`。主动查费会改变账户修订；需要执行核对时先查费、后刷新连续四项，再读新固定版与额度。
 
 ## 只读连接
 
