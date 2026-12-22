@@ -26,6 +26,22 @@ func (l Limits) Valid() bool {
 	return l.Daily >= 1 && l.Daily <= 1000000 && l.Second >= 1 && l.Second <= 1000 && l.CancelBP >= 1 && l.CancelBP <= 10000
 }
 
+// Remaining describes already published traffic, not an admission or a
+// reservation. Never count future orders in the cancellation denominator.
+type Remaining struct {
+	Daily       int64 `json:"daily"`
+	Second      int64 `json:"second"`
+	CancelRatio int64 `json:"cancel_ratio"`
+	CancelNow   int64 `json:"cancel_now"`
+}
+
+func (l Limits) Remaining(c Counts) Remaining {
+	daily := max(0, l.Daily-c.Orders-c.Cancels)
+	second := max(0, l.Second-c.Second)
+	ratio := max(0, c.Orders*l.CancelBP/10000-c.Cancels)
+	return Remaining{Daily: daily, Second: second, CancelRatio: ratio, CancelNow: min(daily, second, ratio)}
+}
+
 func (l Limits) Check(c Counts, cancel, paused bool, n int64) (string, error) {
 	if !l.Valid() || n < 1 || n > 1000000 || (cancel && n != 1) {
 		return "", errors.New("阈值设置无效，未发送")

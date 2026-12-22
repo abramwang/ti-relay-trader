@@ -13,7 +13,7 @@ python -m pip install -e sdk/python
 Internal package install:
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.45.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.46.tar.gz"
 ```
 
 ## Account-scoped reads (0.1.44)
@@ -39,6 +39,19 @@ def inspect_account(url, account_id, environment):
 Use `list_accounts(environment="test", asset_class="securities", require_profiled=True)`
 to require a verified simulation directory. An OC connection is not an order
 authorization. Missing dates and unobserved orders are not trading evidence.
+
+## Current holdings (0.1.46)
+
+`client.get_positions_raw()` reads all pages of the persisted account ledger.
+No broker connection, age check, joint test window or four-query baseline is
+required. For older clients use `list(client.iter_positions(enrich=False))`.
+Use `client.get_positions_raw(refresh=True)` only when a new broker observation is
+needed. It sends **one** positions refresh, polls its scoped command status for
+up to 60 seconds (plus in-flight HTTP time), then reads the ledger. Unverified
+completion raises instead of silently reading old rows. Never auto-resubmit.
+Both forms work with the same account IDs and paths for live and simulation.
+Date filters select historical snapshots and cannot be combined with refresh.
+Ledger pagination is not a frozen snapshot or a trading permission.
 
 ## Fee Rules
 

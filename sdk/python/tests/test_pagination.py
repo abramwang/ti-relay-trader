@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 from typing import Any, Mapping
+from unittest.mock import patch
 
 from relay_sdk import (
     Asset,
@@ -12,8 +13,10 @@ from relay_sdk import (
     Position,
     RelayClient,
     RelayConnectionError,
+    RelayError,
     RelayEvent,
     RelayPaginationError,
+    RelayTimeoutError,
     StreamReconciliation,
 )
 
@@ -286,6 +289,58 @@ class RelayPaginationTests(unittest.TestCase):
         self.assertTrue(all(isinstance(item, Fill) for item in fills))
         self.assertTrue(all(path == "/v1/history/fills" for _, path, _ in client.calls))
         self.assertEqual({call[2]["date_from"] for call in client.calls}, {"20260901"})
+
+    def test_positions_default_reads_all_ledger_rows_without_refresh_or_age_check(self):
+        rows = [dict(position_row(i), trade_date="20000101") for i in range(622)]
+        client = ScriptedClient(paged_responder("positions", rows))
+        self.assertEqual(len(client.get_positions_raw()), 622)
+        self.assertEqual([q["cursor"] for _, _, q in client.calls], [None, "500"])
+        for method, path, query in client.calls:
+            self.assertEqual((method, path), ("GET", "/v1/accounts/acct-1/positions"))
+            self.assertIs(query["enrich"], False)
+        for data in ({}, {"positions": None}, {"positions": [None]}, {"positions": [{"account_id": "other"}]},
+                     {"positions": [], "query": {"account_id": "other"}}):
+            with self.subTest(data=data), self.assertRaises(RelayPaginationError):
+                ScriptedClient(lambda *_: {"data": data}).get_positions_raw()
+
+    def test_explicit_positions_refresh_waits_for_its_own_command_once_then_reads_all(self):
+        receipt = {"message_id": "p1", "account_id": "acct-1", "action": "account.positions.query"}
+        pending = {"origin_message_id": "p1", "state": "pending", "terminal": False, "success": False,
+                   "replies": [], "reply_count": 0, "terminal_count": 0}
+        status = dict(pending, account_id="acct-1", action=receipt["action"], expected_result_type="position_page")
+        completed = dict(status, state="completed", terminal=True, success=True, terminal_count=1)
+        ledger = paged_responder("positions", [position_row(i) for i in range(501)])
+
+        def respond(method, path, query):
+            if method == "POST":
+                self.assertEqual(path, "/v1/accounts/acct-1/positions/refresh")
+                return {"data": receipt}
+            if path == "/v1/command-status/p1":
+                self.assertEqual(query, {"account_id": "acct-1"})
+                return {"data": next(statuses)}
+            self.assertEqual(path, "/v1/accounts/acct-1/positions")
+            return ledger(method, path, query)
+
+        statuses = iter([pending, dict(status, state="partial"), completed])
+        client = ScriptedClient(respond)
+        with patch("relay_sdk.client.time.sleep"):
+            self.assertEqual(len(client.get_positions_raw(refresh=True)), 501)
+        self.assertEqual([m for m, _, _ in client.calls], ["POST"] + ["GET"] * 5)
+        for changes in ({"state": "failed", "success": False}, {"account_id": "wrong"}, {"action": "order.list.query"},
+                        {"contradictory": True}, {"terminal_count": 2}, {"origin_message_id": "p2"}):
+            statuses = iter([dict(completed, **changes)])
+            client.calls.clear()
+            with self.subTest(changes=changes), self.assertRaises(RelayError):
+                client.get_positions_raw(refresh=True)
+            self.assertEqual(len(client.calls), 2)
+        statuses = iter([pending])
+        with patch("relay_sdk.client.time.monotonic", side_effect=[0, 61]), self.assertRaises(RelayTimeoutError):
+            client.get_positions(refresh=True)
+        client.calls.clear()
+        for kwargs in ({"history": True}, {"trade_date": "20260902"}, {"snapshot_type": "open"}):
+            with self.assertRaises(ValueError):
+                client.get_positions(refresh=True, **kwargs)
+        self.assertEqual(client.calls, [])
 
     def test_iter_positions_uses_history_route_and_fixed_query(self):
         client = ScriptedClient(paged_responder("positions", [position_row(i) for i in range(1001)]))

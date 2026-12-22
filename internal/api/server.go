@@ -135,9 +135,13 @@ type AccountAliasStore interface {
 	UpsertAccountAlias(ctx context.Context, accountID string, brokerID string, alias string) error
 }
 
-type PerformanceService interface {
-	CreateFeeRule(ctx context.Context, rule ledger.FeeRule) (ledger.FeeRule, error)
+type feeRuleReader interface {
 	ListFeeRules(ctx context.Context, query ledger.FeeRuleQuery) ([]ledger.FeeRule, error)
+}
+
+type PerformanceService interface {
+	feeRuleReader
+	CreateFeeRule(ctx context.Context, rule ledger.FeeRule) (ledger.FeeRule, error)
 	CreateCashLedgerEntry(ctx context.Context, entry ledger.CashLedgerEntry) (ledger.CashLedgerEntry, error)
 	ListCashLedgerEntries(ctx context.Context, query ledger.CashLedgerQuery) ([]ledger.CashLedgerEntry, error)
 	ConfirmCashLedgerEntry(ctx context.Context, accountID, entryID, operator string) (ledger.CashLedgerEntry, error)
@@ -3038,8 +3042,19 @@ func (s *Server) handlePerformanceSettings(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func (s *Server) feeReader() feeRuleReader {
+	if s.readOnlyProfile {
+		// Only the selected account's read-only ledger. No performance
+		// writer, fallback to production or synthesized default fee rule.
+		reader, _ := s.settles.(feeRuleReader)
+		return reader
+	}
+	return s.perf
+}
+
 func (s *Server) handlePerformanceFeeRules(w http.ResponseWriter, r *http.Request) {
-	if s.perf == nil {
+	reader := s.feeReader()
+	if reader == nil || r.Method != http.MethodGet && (s.readOnlyProfile || s.perf == nil) {
 		s.writePerformanceError(w, r, errPerformanceServiceUnavailable)
 		return
 	}
@@ -3071,7 +3086,7 @@ func (s *Server) handlePerformanceFeeRules(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
-		rules, err := s.perf.ListFeeRules(r.Context(), ledger.FeeRuleQuery{
+		rules, err := reader.ListFeeRules(r.Context(), ledger.FeeRuleQuery{
 			AccountID:   accountID,
 			Status:      status,
 			EffectiveOn: effectiveOn,
@@ -3082,6 +3097,16 @@ func (s *Server) handlePerformanceFeeRules(w http.ResponseWriter, r *http.Reques
 			s.writePerformanceError(w, r, err)
 			return
 		}
+		var scope any
+		if a, ok := s.cfg.AccountRoute(accountID); accountID != "" && ok {
+			for _, rule := range rules {
+				if rule.AccountID != accountID {
+					httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "fee rule scope mismatch", nil)
+					return
+				}
+			}
+			scope = s.securitiesAccountView(a, "")
+		}
 		isComplete := len(rules) <= limit
 		if !isComplete {
 			rules = rules[:limit]
@@ -3090,7 +3115,7 @@ func (s *Server) handlePerformanceFeeRules(w http.ResponseWriter, r *http.Reques
 			rules = []ledger.FeeRule{}
 		}
 		httpx.WriteOK(w, r, http.StatusOK, map[string]any{
-			"rules": rules, "count": len(rules), "is_complete": isComplete,
+			"scope": scope, "rules": rules, "count": len(rules), "is_complete": isComplete,
 			"query": map[string]any{"account_id": accountID, "status": status, "effective_on": effectiveOn, "limit": limit},
 		})
 	case http.MethodPost:

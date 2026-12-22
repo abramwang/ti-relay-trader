@@ -61,10 +61,11 @@ from .position_baseline import (
     position_baseline_digest,
 )
 from .account_baseline import AccountBaselineSnapshot, MAX_BYTES as BASELINE_MAX_BYTES, read_account_baseline
+from .order_traffic import check_scope, validate_traffic
 
 
 TERMINAL_STATUSES = {"filled", "cancelled", "rejected"}
-SDK_VERSION = "0.1.45"
+SDK_VERSION = "0.1.46"
 TRADING_SCHEMA_VERSION = "relay.trading.v1alpha1"
 JOB_STATUS_ALIASES = {"completed": "succeeded"}
 _DAILY_JOBS = {"pre_open_init", "post_close_capture", "post_close_settlement", "performance_daily", "performance_canonical"}
@@ -197,6 +198,7 @@ class RelayClient:
         status: str | None = "active",
         limit: int = 500,
         require_complete: bool = True,
+        expected_account: Account | None = None,
     ) -> FeeRulePage:
         """Read published rules with audit metadata; never infer rates or write rules."""
 
@@ -204,13 +206,34 @@ class RelayClient:
             raise ValueError("fee rule limit must be an integer between 1 and 500")
         if status not in (None, "", "active", "draft", "retired"):
             raise ValueError("invalid fee rule status")
+        selected = account_id or self.account_id or None
+        if expected_account is not None:
+            if not selected or expected_account.account_id != selected:
+                raise ValueError("expected_account does not match account_id")
+            day = canonical_date(effective_on) if effective_on else ""
         envelope = self._request_envelope(
             "GET", "/v1/performance/fee-rules",
             query={
-                "account_id": account_id or self.account_id or None,
+                "account_id": selected,
                 "effective_on": effective_on, "status": status, "limit": limit,
             },
         )
+        if expected_account is not None:
+            data = envelope.get("data")
+            if envelope.get("ok") is not True or not isinstance(data, Mapping):
+                raise RelayError("invalid fee response", code="FEE_RULE_RESPONSE_INVALID")
+            check_scope(data.get("scope"), expected_account)
+            query = data.get("query")
+            rules = data.get("rules")
+            if (not isinstance(query, Mapping) or query.get("account_id") != selected
+                    or query.get("status") != (status or "") or query.get("effective_on") != day
+                    or type(query.get("limit")) is not int or query["limit"] != limit
+                    or type(data.get("count")) is not int or type(data.get("is_complete")) is not bool
+                    or not isinstance(rules, list) or len(rules) > limit
+                    or any(not isinstance(r, Mapping) or r.get("account_id") != selected
+                           or (status and r.get("status") != status) or (day and not _effective_fee(r, day))
+                           for r in rules)):
+                raise RelayError("unverified fee rule selection", code="FEE_RULE_RESPONSE_INVALID")
         page = FeeRulePage.from_envelope(envelope)
         if page.count != len(page.rules):
             raise RelayPaginationError(
@@ -225,6 +248,19 @@ class RelayClient:
                 raw_response=page.raw,
             )
         return page
+
+    def get_order_traffic(
+        self, account_id: str | None = None, *, expected_account: Account, trade_date: str,
+        expected_baseline: AccountBaselineSnapshot | None = None, require_complete: bool = True,
+    ) -> Mapping[str, Any]:
+        """Read a short-lived publication snapshot. No reservation or automatic retry."""
+        selected = self._resolve_account(account_id)
+        if (not isinstance(selected, str) or selected != selected.strip() or selected in (".", "..")
+                or any(c in selected for c in "/%?#") or expected_account.account_id != selected):
+            raise ValueError("explicit matching account required")
+        day = canonical_date(trade_date)
+        envelope = self._request_envelope("GET", f"/v1/accounts/{parse.quote(selected, safe='')}/order-traffic")
+        return validate_traffic(envelope, expected_account, day, expected_baseline, require_complete)
 
     def get_account_operations(self, account_id: str | None = None) -> Mapping[str, Any]:
         """Read one securities gateway. Reject the legacy all-account snapshot."""
@@ -389,8 +425,16 @@ class RelayClient:
         snapshot_type: str | None = None,
         history: bool | None = None,
         enrich: bool | None = None,
+        refresh: bool = False,
     ) -> list[Position]:
-        page = self.get_positions_page(
+        """Read all ledger pages without an age limit. Optionally refresh current holdings once."""
+        if not isinstance(refresh, bool):
+            raise ValueError("refresh must be a boolean")
+        if refresh:
+            if history or trade_date or date_from or date_to or snapshot_type:
+                raise ValueError("refresh is only supported for current positions")
+            self._refresh_current_positions(self._resolve_account(account_id))
+        return list(self.iter_positions(
             account_id,
             symbol=symbol,
             exchange=exchange,
@@ -400,8 +444,7 @@ class RelayClient:
             snapshot_type=snapshot_type,
             history=history,
             enrich=enrich,
-        )
-        return list(page.items)
+        ))
 
     def get_positions_page(
         self,
@@ -440,7 +483,15 @@ class RelayClient:
                 "cursor": cursor,
             },
         )
-        return PositionPage.from_envelope(envelope)
+        page = PositionPage.from_envelope(envelope)
+        data = envelope.get("data")
+        if (not isinstance(data, Mapping) or not isinstance(data.get("positions"), list)
+                or len(page.items) != len(data["positions"])
+                or page.query.get("account_id", account_id) != account_id
+                or any(item.account_id != account_id for item in page.items)):
+            raise RelayPaginationError("invalid positions or account scope", code="INVALID_POSITION_PAGE",
+                                       request_id=page.request_id or None, raw_response=envelope)
+        return page
 
     def iter_positions(
         self,
@@ -651,10 +702,34 @@ class RelayClient:
             max_pages=max_pages, max_rows=max_rows, max_bytes=max_bytes,
         )
 
-    def get_positions_raw(self, account_id: str | None = None) -> list[Position]:
+    def get_positions_raw(self, account_id: str | None = None, *, refresh: bool = False) -> list[Position]:
         """Return locally stored broker positions without names, quotes, or PnL enrichment."""
 
-        return self.get_positions(account_id, enrich=False)
+        return self.get_positions(account_id, enrich=False, refresh=refresh)
+
+    def _refresh_current_positions(self, account_id: str) -> None:
+        # Only the status read may repeat. This deadline bounds waiting, not the age of ledger rows.
+        action = "account.positions.query"
+        receipt = self.refresh_positions(account_id)
+        if receipt.account_id != account_id or receipt.action != action or not receipt.message_id:
+            raise RelayError("unverified positions refresh receipt", code="INVALID_REFRESH_RECEIPT",
+                             raw_response=receipt.raw)
+        deadline = time.monotonic() + 60
+        while True:
+            result = self.get_command_status(receipt.message_id, account_id=account_id)
+            if (result.state == "completed" and result.terminal and result.success and not result.contradictory
+                    and result.account_id == account_id and result.action == action
+                    and result.expected_result_type == "position_page" and result.terminal_count == 1):
+                return
+            if (result.state not in ("pending", "partial") or result.terminal or result.success
+                    or result.contradictory or result.terminal_count or result.action not in ("", action)):
+                raise RelayError(f"positions refresh not confirmed: {receipt.message_id} ({result.state})",
+                                 code="POSITION_REFRESH_FAILED", raw_response=result.raw)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RelayTimeoutError(f"positions refresh still pending: {receipt.message_id}",
+                                        code="POSITION_REFRESH_PENDING", raw_response=result.raw)
+            time.sleep(min(0.5, remaining))
 
     def refresh_asset(self, account_id: str | None = None) -> CommandReceipt:
         return self._refresh("asset", account_id)
@@ -3317,6 +3392,15 @@ class RelayClient:
     @staticmethod
     def _new_id(prefix: str, account_id: str) -> str:
         return f"sdk-{prefix}-{account_id}-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
+
+
+def _effective_fee(rule: Mapping[str, Any], day: str) -> bool:
+    try:
+        start = canonical_date(rule.get("effective_from"))
+        end = rule.get("effective_to")
+        return start <= day and (end in (None, "") or day <= canonical_date(end))
+    except ValueError:
+        return False
 
 
 def _require_write_receipt_action(receipt: ReceiptT, expected_action: str) -> ReceiptT:

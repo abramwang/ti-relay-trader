@@ -77,7 +77,13 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 			if _, err := huaxin.Sender(h.senderFile, h.receiver); err != nil {
 				return nil, err
 			}
-			p.Trading = &api.SecuritiesTrading{Account: id, Orders: h}
+			p.Trading = &api.SecuritiesTrading{Account: id, Orders: h,
+				Traffic: func(ctx context.Context, account string) (redisstream.HuaxinOrderTraffic, error) {
+					conn := h.cache.Conn()
+					defer conn.Close()
+					return redisstream.ReadHuaxinOrderTraffic(ctx, h.db, conn, h.receiver, account, h.verify)
+				},
+			}
 		}
 		p.Dependencies.Market = deps.Market
 		p.Dependencies.RedisPing = func(ctx context.Context) error { return h.cache.Ping(ctx).Err() }

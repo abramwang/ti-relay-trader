@@ -199,6 +199,12 @@ func (s *Server) handleProfileAccountStatus(w http.ResponseWriter, r *http.Reque
 	if s.simulationBaseline != nil {
 		capabilities = append(capabilities, trading.CapabilityCurrentAccountBaseline)
 	}
+	if (s.cfg.Service.Mode == config.ModeDocs || s.readOnlyProfile) && s.feeReader() != nil {
+		capabilities = append(capabilities, trading.CapabilityAccountFeeRules)
+	}
+	if s.singleTrades != nil && s.singleTrades.Traffic != nil {
+		capabilities = append(capabilities, trading.CapabilityOrderTraffic)
+	}
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
 		"account": s.securitiesAccountView(account, ""), "status": status, "dependencies": deps,
 		"version": trading.SchemaVersion, "capabilities": capabilities,

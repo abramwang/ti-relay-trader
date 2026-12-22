@@ -103,11 +103,53 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal) {
 		return w.Body.String()
 	}
 	const path = "/v1/orders"
+	account := "/v1/accounts/" + id
+	budget := account + "/order-traffic"
+	for _, p := range []string{"/v1/schema", account + "/status"} {
+		body := call(p, "", "", 200)
+		if !strings.Contains(body, "accounts.order_traffic.v1") || !strings.Contains(body, "accounts.fee_rules.v1") {
+			t.Fatal("missing capabilities", body)
+		}
+	}
+	call(budget, "", "", 503) // no anchored reply yet
+	call(budget+"?day=20261222", "", "", 400)
+	call("/v1/accounts/"+other.account+"/order-traffic", "", "", 404)
+	fees := "/v1/performance/fee-rules?account_id="
+	call(fees+id+"&account_id="+other.account, "", "", 400)
+	call(fees+id+"&env=production", "", "", 400)
+	if _, err := h.db.ExecContext(ctx, `INSERT INTO performance_fee_rules
+		(rule_id,account_id,version,status,effective_from,minimum_commission)
+		VALUES ('isolated',$1,1,'active','2026-10-10',5),('other',$2,1,'active','2026-10-10',7)`, id, other.account); err != nil {
+		t.Fatal(err)
+	}
+	if b := call(fees+id+"&status=active&effective_on=20261010", "", "", 200); !strings.Contains(b, `"minimum_commission":5`) ||
+		!strings.Contains(b, `"environment":"test"`) || strings.Contains(b, other.account) {
+		t.Fatal(b)
+	}
+	if b := call(fees+id+"&effective_on=20261009", "", "", 200); !strings.Contains(b, `"rules":[]`) || !strings.Contains(b, `"is_complete":true`) {
+		t.Fatal(b)
+	}
+	readTraffic := func() redisstream.HuaxinOrderTraffic {
+		t.Helper()
+		body := call(budget, "", "", 200)
+		var reply struct {
+			Data redisstream.HuaxinOrderTraffic
+		}
+		if err := json.Unmarshal([]byte(body), &reply); err != nil {
+			t.Fatal(err)
+		}
+		v := reply.Data
+		if v.AccountID != id || v.Session != "s"+id || v.TradeDate != h.day || v.Environment != "test" ||
+			v.Revision.Epoch == "" || v.ValidUntil.Sub(v.SampledAt) != time.Second {
+			t.Fatal(body)
+		}
+		return v
+	}
 	// The offline SDK transport consumes the portal's real response and
 	// returns the exact request it encoded. Reuse that body against the same handler.
 	sdk := func(action, response string) string {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", "0.1.45", action)
+		cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", "0.1.46", action)
 		cmd.Stdin = strings.NewReader(response)
 		body, err := cmd.CombinedOutput()
 		if err != nil {
@@ -142,6 +184,20 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal) {
 		t.Fatal(b)
 	}
 	status := "/v1/operations/status?account_id=" + id
+	if v := readTraffic(); !v.Complete || v.Generation != 1 || v.Counts == nil || *v.Counts != (traffic.Counts{}) ||
+		v.Remaining == nil || v.Remaining.CancelNow != 0 || v.Remaining.Daily != 2 {
+		t.Fatal(v)
+	}
+	feePath := fees + id + "&effective_on=20261010&limit=500&status=active"
+	bodies, err := json.Marshal(map[string]json.RawMessage{
+		budget:              json.RawMessage(call(budget, "", "", 200)),
+		feePath:             json.RawMessage(call(feePath, "", "", 200)),
+		account + "/status": json.RawMessage(call(account+"/status", "", "", 200)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdk("budget", string(bodies))
 	if b := call(status, "", "", 200); !strings.Contains(b, `"order_entry_ready":true`) {
 		t.Fatal(b)
 	}
@@ -161,6 +217,10 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal) {
 		t.Fatal(err)
 	}
 	policy(true)
+	if v := readTraffic(); !v.Complete || !v.Paused || v.Generation != 2 || v.PolicyRevision != 2 ||
+		v.Counts.Orders != 1 || v.ActiveOrders != 1 || v.Remaining.CancelNow != 1 {
+		t.Fatal(v)
+	}
 	if b := call(status, "", "", 200); !strings.Contains(b, "ORDER_ENTRY_PAUSED") {
 		t.Fatal(b)
 	}
@@ -175,6 +235,10 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal) {
 	policy(false)
 	if b := call(path, second, "", 409); !strings.Contains(b, "单日申报超限") {
 		t.Fatal(b)
+	}
+	if v := readTraffic(); !v.Complete || v.Paused || v.Counts.Orders != 1 || v.Counts.Cancels != 1 ||
+		v.Remaining.Daily != 0 || v.Remaining.CancelNow != 0 {
+		t.Fatal(v)
 	}
 	rows, err := h.cache.XRange(ctx, streams.CmdTrade, "-", "+").Result()
 	if err != nil || len(rows) != 2 {
@@ -191,4 +255,36 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal) {
 			t.Fatal("caller identity changed", p)
 		}
 	}
+	unknown := func() {
+		t.Helper()
+		if v := readTraffic(); v.Complete || !v.PublicationUnknown || v.Counts != nil || v.Remaining != nil ||
+			len(v.Reasons) != 1 || v.Reasons[0] != "publication_unknown" {
+			t.Fatal(v)
+		}
+	}
+	// A legacy batch is visible on the stream before its archive. Once it
+	// lands, count both current-day children but not a different day.
+	prev := timeutil.Now().AddDate(0, 0, -1).Format(time.DateOnly)
+	raw := fmt.Sprintf(`{"action":"order.batch.submit","message_id":"other-channel","payload":{"account_id":%q,"orders":[{"trade_date":%q},{"trade_date":%q},{"trade_date":%q}]}}`, id, h.day, h.day, prev)
+	entry, err := h.cache.XAdd(ctx, &redis.XAddArgs{Stream: streams.CmdTrade, Values: map[string]any{"body": raw}}).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown()
+	if err := repo.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{
+		StreamRef: ledger.StreamRef{Key: streams.CmdTrade, ID: entry},
+		Direction: "in", Role: "cmd.trade", MessageType: "command", Action: "order.batch.submit",
+		AccountID: id, BodyText: raw, Body: json.RawMessage(raw),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if v := readTraffic(); !v.Complete || v.Counts.Orders != 3 || v.Counts.Cancels != 1 || v.Remaining.Daily != 0 {
+		t.Fatal(v)
+	}
+	if _, err := h.db.ExecContext(ctx, `INSERT INTO securities_command_intents
+		(environment,account_id,stream_key,action,message_id,idempotency_key,body_text,body_sha256,intent_sha256)
+		VALUES ('test',$1,$2,'order.submit','uncertain','uncertain','{}',repeat('0',64),repeat('0',64))`, id, streams.CmdTrade); err != nil {
+		t.Fatal(err)
+	}
+	unknown()
 }

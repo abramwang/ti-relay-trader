@@ -12,6 +12,7 @@ import (
 
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/httpx"
+	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/trading"
 )
 
@@ -20,6 +21,26 @@ import (
 type SecuritiesTrading struct {
 	Account string
 	Orders  SingleOrderService
+	Traffic func(context.Context, string) (redisstream.HuaxinOrderTraffic, error)
+}
+
+func (s *Server) handleOrderTraffic(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.cfg.AccountRoute(r.PathValue("account"))
+	if !ok || s.singleTrades == nil || s.singleTrades.Traffic == nil || a.AccountID != s.singleTrades.Account {
+		httpx.WriteNotFound(w, r)
+		return
+	}
+	if r.URL.RawQuery != "" {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "order traffic takes no query parameters", nil)
+		return
+	}
+	view, err := s.singleTrades.Traffic(r.Context(), a.AccountID)
+	if err != nil || view.AccountID != a.AccountID || view.BrokerID != a.BrokerID || view.GatewayID != a.GatewayID ||
+		view.Environment != s.cfg.Service.Environment || !time.Now().Before(view.ValidUntil) {
+		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "account traffic source, policy or session unavailable", nil)
+		return
+	}
+	httpx.WriteOK(w, r, http.StatusOK, view)
 }
 
 // NewWithSecuritiesReads keeps ledger readers separate from explicitly
@@ -32,7 +53,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 	legacy := live.routes()
 	servers := []*Server{live}
 	accounts := map[string]*Server{}
-	hasWindows := false
+	hasWindows, hasFeeRules, hasTraffic := false, live.feeReader() != nil, false
 	for _, a := range cfg.Accounts {
 		accounts[a.AccountID] = live
 	}
@@ -54,6 +75,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 		c.Accounts = []config.AccountRouteConfig{a}
 		s := newServer(c, live.logger, d)
 		s.readOnlyProfile = true
+		hasFeeRules = hasFeeRules || s.feeReader() != nil
 		if p.Refresh != nil {
 			if _, ok := c.ProfileJobAccount(a.AccountID, false); !ok || p.Refresh.Account != a.AccountID ||
 				p.Refresh.Allow == nil || p.Refresh.Query == nil {
@@ -66,6 +88,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 				return nil, errors.New("invalid securities trading binding")
 			}
 			s.singleTrades = p.Trading
+			hasTraffic = hasTraffic || p.Trading.Traffic != nil
 			// Expose the actual account permission without changing the
 			// receiver's read-only configuration or the ledger account.
 			s.cfg.Accounts[0].TradingEnabled = true
@@ -128,16 +151,30 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 		})
 	}
 	bindSecuritiesReads(bind)
-	if hasWindows {
+	bind("GET /v1/performance/fee-rules", (*Server).handlePerformanceFeeRules)
+	if hasWindows || hasFeeRules || hasTraffic {
 		mux.HandleFunc("GET /v1/schema", func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet {
 				httpx.WriteMethodNotAllowed(w, r, http.MethodGet)
 				return
 			}
 			catalog := trading.Catalog()
-			catalog.Capabilities = append(catalog.Capabilities, trading.CapabilityCurrentAccountBaseline)
+			if hasWindows {
+				catalog.Capabilities = append(catalog.Capabilities, trading.CapabilityCurrentAccountBaseline)
+			}
+			if hasFeeRules {
+				catalog.Capabilities = append(catalog.Capabilities, trading.CapabilityAccountFeeRules)
+			}
+			if hasTraffic {
+				catalog.Capabilities = append(catalog.Capabilities, trading.CapabilityOrderTraffic)
+			}
 			httpx.WriteOK(w, r, http.StatusOK, catalog)
 		})
+	}
+	if hasTraffic {
+		bind("GET /v1/accounts/{account}/order-traffic", (*Server).handleOrderTraffic)
+	}
+	if hasWindows {
 		bind("GET /v1/accounts/{account}/baselines/{baseline}", (*Server).handleSimulationBaseline)
 		bind("GET /v1/accounts/{account}/baselines/{baseline}/{resource}", (*Server).handleSimulationBaseline)
 	}

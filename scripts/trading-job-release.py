@@ -25,7 +25,7 @@ FILES = {
         "performance_daily", "performance_canonical", "performance_evidence", "relayctl_release",
     )),
     *(f"sdk/python/relay_sdk/{name}.py" for name in (
-        "__init__", "client", "models", "errors", "streaming", "account_baseline", "position_baseline",
+        "__init__", "client", "models", "errors", "streaming", "account_baseline", "position_baseline", "order_traffic",
     )),
 }
 DIRECTORIES = {str(parent) for name in FILES for parent in Path(name).parents}

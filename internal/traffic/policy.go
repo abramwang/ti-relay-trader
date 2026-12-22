@@ -73,6 +73,23 @@ func (s Scope) Snapshot(ctx context.Context, db *sql.DB) (State, error) {
 	return v, nil
 }
 
+// Observe reads the same publication counters as admission, from the caller's
+// repeatable-read snapshot. A missing policy must not expose suggested limits.
+func (s Scope) Observe(ctx context.Context, tx *sql.Tx) (Policy, *Counts, error) {
+	p, err := s.read(ctx, tx)
+	if err != nil || p.Revision <= 0 {
+		return Policy{}, nil, ErrUnavailable
+	}
+	day, c, uncertain, err := s.readCounts(ctx, tx, true)
+	if err != nil || day != s.Day {
+		return Policy{}, nil, ErrUnavailable
+	}
+	if uncertain {
+		return p, nil, nil
+	}
+	return p, &c, nil
+}
+
 func (s Scope) Save(ctx context.Context, db *sql.DB, p Policy) error {
 	if !p.Limits.Valid() || p.Revision < 0 {
 		return errors.New("阈值无效：单日 1–1000000，速率 1–1000，撤单比例 0.01%–100%")
@@ -120,7 +137,7 @@ unknown AS (
 // A simulated day can span midnight or be years away from wall time.
 // New orders carry their verified date; a cancel belongs to its original
 // order. Ambiguous attribution cannot be counted as spare capacity.
-const counterFlow = `WITH t AS (SELECT statement_timestamp() AS now),
+const counterUnits = `
 units AS (
  SELECT r.action,r.received_at AS at,
  CASE WHEN r.action='order.cancel' THEN (
@@ -157,6 +174,14 @@ SELECT (t.now AT TIME ZONE 'Asia/Shanghai')::date::text,
  FROM t CROSS JOIN unknown LEFT JOIN flow ON true GROUP BY t.now,unknown.pending`
 
 func (s Scope) counts(ctx context.Context, db reader) (string, Counts, error) {
+	day, c, uncertain, err := s.readCounts(ctx, db, false)
+	if err != nil || uncertain {
+		return day, Counts{}, ErrUnavailable
+	}
+	return day, c, nil
+}
+
+func (s Scope) readCounts(ctx context.Context, db reader, pinned bool) (string, Counts, bool, error) {
 	var day string
 	var c Counts
 	var uncertain bool
@@ -164,9 +189,14 @@ func (s Scope) counts(ctx context.Context, db reader) (string, Counts, error) {
 	if s.CounterTradeDate {
 		d, err := time.Parse(time.DateOnly, s.Day)
 		if err != nil || d.Year() == 0 || s.Environment != "test" || s.FuturesRoute != "" {
-			return "", Counts{}, ErrUnavailable
+			return "", Counts{}, false, ErrUnavailable
 		}
-		query, args = counterFlow, append(args, s.Day)
+		// The reader timestamps its snapshot at transaction start. A sender
+		// must continue to evaluate its own instant after taking the lock.
+		query, args = `WITH t AS (SELECT statement_timestamp() AS now),`+counterUnits, append(args, s.Day)
+		if pinned {
+			query = `WITH t AS (SELECT transaction_timestamp() AS now),` + counterUnits
+		}
 	} else if s.FuturesRoute != "" {
 		query, args = futuresFlow, []any{s.FuturesRoute}
 	}
@@ -174,10 +204,7 @@ func (s Scope) counts(ctx context.Context, db reader) (string, Counts, error) {
 	if s.CounterTradeDate {
 		day = s.Day
 	}
-	if err != nil || uncertain {
-		return day, Counts{}, ErrUnavailable
-	}
-	return day, c, nil
+	return day, c, uncertain, err
 }
 
 func (s Scope) lock(ctx context.Context, tx *sql.Tx) error {

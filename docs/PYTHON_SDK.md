@@ -1,6 +1,6 @@
 # relay Python SDK 当前实现
 
-账户接入：`2026-12-22`。公开安装包为 `0.1.45`，已启用普通仿真单户读取，见[调用方兼容性与切换条件](SDK_ACCOUNT_MIGRATION_20261215.md)。[Chronos 统一接入](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md)沿用实盘证券客户端与方法，不新增仿真 SDK。文中示例账号不代表当前主站已接管该户。
+账户接入：`2026-12-22`。当前主站公开安装包为 `0.1.45`，已启用普通仿真单户读取，见[调用方兼容性与切换条件](SDK_ACCOUNT_MIGRATION_20261215.md)。[Chronos 统一接入](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md)沿用实盘证券客户端与方法，不新增仿真 SDK。文中示例账号不代表当前主站已接管该户。 本批源码 0.1.46 待发布；请按实际发布版本调用。
 
 ## 目标
 
@@ -16,7 +16,7 @@ SDK 的定位：
 
 ## 当前状态
 
-源码包位于 `sdk/python/relay_sdk`，发布版本 `0.1.45`。新增[当日盘前基线](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日盘前调仓接线)，不要求昨日收盘持仓。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
+源码包位于 `sdk/python/relay_sdk`，源码版本 `0.1.46`。新增[当日盘前基线](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日盘前调仓接线)，不要求昨日收盘持仓。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
 
 0.1.44 `client.list_accounts()` 返回的 `Account` 包含 `environment`、`asset_class` 和可选 `performance_enabled`。旧服务未提供时分别为空字符串、空字符串和 None。账户目录不是下单授权，筛选不会更改后续请求的账户。
 
@@ -301,7 +301,11 @@ client.refresh_orders()
 client.refresh_fills()
 ```
 
-刷新类方法只负责发布查询命令，返回 `CommandReceipt`。真正的账本更新发生在 OC 将 `reply` 写回 Redis 后，由 relay 同步层合并入库。可将回执的 `message_id` 传给 `get_command_status()`，确认命令只有一个 `completed` final reply；`failed`、缺 final 或矛盾终态均不能视为成功。`refresh_fees()` 发布 `fee.list.query`，`list_order_fees()` 读取订单级费用；OC 当前只支持柜台当前交易日。盘前和盘后任务会同时检查资产/持仓账本时间戳与查询终态，任一条件不满足都会阻断对应账户快照。
+**常规持仓（仿真和实盘相同）**：无需预约，不按年龄失效。现有 0.1.45 用 `list(client.iter_positions(enrich=False))`；0.1.46 的 `client.get_positions_raw()` 和 `get_positions()` 自动遍历全部页。需要新观测时传 `refresh=True`，只发一次 `positions/refresh`，轮询该消息状态至核实唯一成功末页后再读取；等待预算 60 秒，HTTP 在途耗时另计。失败、超时或错户抛错，不自动重发或返回旧结果。历史筛选与主动刷新互斥。详见[Chronos 的日常用法](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#日常持仓与主动刷新)。
+
+0.1.46 还支持 `get_fee_rules(expected_account=status.account, effective_on=day)` 与 `get_order_traffic(expected_account=status.account, trade_date=day)`；先确认本户[预算能力](TRADING_API_SCHEMA.md#证券调仓只读预算)。读取不预留任何资源。
+
+单独的 `refresh_*()` 方法只负责发布查询命令，返回 `CommandReceipt`。真正的账本更新发生在 OC 将 `reply` 写回 Redis 后，由 relay 同步层合并入库。可将回执的 `message_id` 传给 `get_command_status()`，确认命令只有一个 `completed` final reply；`failed`、缺 final 或矛盾终态均不能视为成功。`refresh_fees()` 发布 `fee.list.query`，`list_order_fees()` 读取订单级费用；OC 当前只支持柜台当前交易日。盘前和盘后任务会同时检查资产/持仓账本时间戳与查询终态，任一条件不满足都会阻断对应账户快照。
 
 0.1.44 分组查询使用显式 `account_id` 或客户端默认账户，拒绝错命令、跨户回复和跨户撤单记录，不降级重查。尚无回包的空 `pending` 不证明执行或归属。日任务与0.1.44 SDK 必须配套更新，不能只替换任务文件。
 

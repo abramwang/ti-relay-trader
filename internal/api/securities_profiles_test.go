@@ -392,7 +392,7 @@ func TestSecuritiesAccountSDKCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sdk := range []string{"0.1.43", "0.1.44", "0.1.45", "source"} {
+	for _, sdk := range []string{"0.1.43", "0.1.44", "0.1.45", "0.1.46", "source"} {
 		t.Run(sdk, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), python, "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", sdk)
 			cmd.Stdin = bytes.NewReader(input)

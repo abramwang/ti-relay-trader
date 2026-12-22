@@ -26,6 +26,12 @@
 - 基础仿真读取合同声明 `ledger.cursor_pagination.v1`、`events.cursor_resume.v1`、`accounts.order_entry_readiness.v1`、`cancel_attempts.cursor_pagination.v1`。未开通统一交易的读取户不支持标准报撤（403）。读取本身不开放当前基线、绩效或任务。绑定异常不切到其他账户。标准 POST 报撤只认 JSON 顶层账户，拒绝重复、跨位置或路由覆盖；启用期间沿用分组解析的 1 MiB 请求体限制。
 - **12 月 21 日 19:52 已上线**：在上述读取权限之上，显式启用[普通仿真按户快照](TRADING_DAY_WORKFLOW.md#普通仿真按户快照)的账户才声明 `positions.close_baseline.v1`。`GET /v1/accounts/{account_id}/positions/baseline?trade_date=YYYY-MM-DD&snapshot_type=close` 沿用实盘单户分页合同，拒绝传 `account_ids`。未启用返回 404；启用但无证据为 `unavailable`，不是空仓。跨页证据变动须停止读取，不能拼接或改用当前持仓。`execution_ready` 始终为 false。
 
+### 读取与刷新持仓
+
+实盘与仿真使用相同的 `GET /v1/accounts/{account_id}/positions?enrich=false&limit=500`。不带日期从当前账本读，按 `next_cursor` 翻至空，**不设持仓有效期**。不依赖在线心跳、行情、开收盘任务时段或四项组合基线。带日期或 `history=true` 时查历史快照。空页不自动证明已完成空仓查询。
+
+需要新柜台观察时，调用方自主使用同户 `POST .../positions/refresh` 一次，按原命令核实完成后再查账本。柜台无法查询或刷新未确认时不得把旧结果作为此次刷新结果。SDK 0.1.46 的 `get_positions_raw(refresh=True)` 封装此流程；等待截止不影响存量数据。参见[完整调用约定](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#日常持仓与主动刷新)。
+
 ### 普通仿真显式查询
 
 12 月 21 日 21:26 普通户已上线。[按户启用](ARCHITECTURE.md#普通仿真查询授权)后，单户 `GET /v1/accounts/{account_id}/status` 的 `capabilities` 增加 `accounts.query_refresh.v1`。它表示可申请主动刷新，不保证柜台在线，也不改变 `trading_enabled=false`。未启用的仿真户 POST 仍为 404。以下发布保护和请求号复用规则仅适用于本次普通仿真接入，不改变实盘重试语义。
@@ -41,6 +47,15 @@
 - 采集方复用上述四个独立 POST。依次为 `orders`、`fills`、`asset`、`positions`，每笔确认唯一成功末页再发下一笔。每组使用全新前缀，在原 `X-Request-ID` 分别加 `-orders`、`-fills`、`-asset`、`-positions`。只取本户最后连续四笔，不回搜上次成功结果。单独调用普通刷新仍按原语义生效，不自动拼组。
 - 读方只用 GET。`current` 与 `validity` 均实时比对账户来源、修订、查询证据和当日经济事实，不发柜台命令或写快照。固定 ID、游标及摘要不跨版本。有效期从组内首笔发出起 180 秒；在采集期间或开始后有新交易、会话变化、缺当日完整盘前基线、活动委托、当日账本不符均不提供新的完整版本。固定页自身不是有效性证明。
 - `reconciled_current` 只指本次普通仿真日内覆盖，非历史连续或柜台原子性证明；`broker_atomic=false`、`execution_ready=false`。不支持按此自动预留资金、持仓或签发调仓授权。
+
+### 证券调仓只读预算
+
+源码待发布。按主站 schema 与单户 status 同时发现，所有读数都不是授权或预留。持仓读取和刷新不要求先取预算。
+
+- `accounts.fee_rules.v1`：`GET /v1/performance/fee-rules?account_id={id}&effective_on=YYYY-MM-DD&status=active&limit=500` 按显式账户选库，核对 `data.scope`、查询条件、完整性及逐条归属。无户旧读保持原默认行为，不用于仿真；不开放仿真费率写入。空表不等于零费率。
+- `accounts.order_traffic.v1`：`GET /v1/accounts/{id}/order-traffic` 无查询参数，首批限已开启统一交易的华鑫普通仿真。返回账户路由、`trade_date`、`counter_session_id`、`connection_generation`、`policy_revision`、`revision_evidence`、`paused`、`active_orders`、`sampled_at`、`valid_until`。只读账本的一致视图，复核收件来源和柜台会话。滚动秒额度最多参考一秒，不是对持仓加时限。
+- 同户同柜台日全渠道已发布请求计入 `counts.orders/cancels`，批量按子项，`counts.second` 为滚动一秒合计。`limits.daily/second/cancel_bp` 对应日流量、秒速率、撤单比例（基点）。`remaining.daily/second` 分别扣除日内合计和滚动合计，`remaining.cancel_ratio=max(0,floor(orders*cancel_bp/10000)-cancels)`，`remaining.cancel_now` 取三者非负最小值。不预支未发单或扣除预期撤单。
+- 来源、策略或会话无法核实返回 503。发布未知或归档缺口返回 `complete=false`、`reasons`、`publication_unknown`，`counts` 和 `remaining` 均为 null。SDK 默认拒绝不完整或过期的预算；仅诊断可显式 `require_complete=False`。实际报撤另按原准入执行。
 
 ## 证券分组入口
 
@@ -779,7 +794,7 @@ ETF 二级市场买卖按普通证券二级市场订单提交，使用 `business
 
 返回 `complete/partial/unavailable`，只有完整基线允许 `missing_security_means_zero=true`。逐页固定内容寻址 `baseline_id`、总数和摘要，重建或跨类型使用旧 ID/游标返回 409，不混合新旧行；GET 仅读归档，不刷新 OC 或回退其他来源。单页 1..500、全基线上限 100000，超限明确失败。`page_complete` 不是全账户完成证明；两种基线均为 `execution_ready=false`，不能据此预留交易资源。收盘字段、摘要见 [P0 回执](CHRONOS_POSITION_BASELINE_RESPONSE_20261013.md)。
 
-当前证券账户完整基线是独立待实现能力，不能向上述历史接口传`current`获得。11-19[合同草案及实现顺序](CHRONOS_CURRENT_ACCOUNT_BASELINE_RESPONSE_20261119.md)定义固定发布ID、资金/持仓/在途/成交覆盖、事件修订和有效性；其中新路径及`accounts.current_baseline.v1`尚未上线或加入capabilities。现有SDK `reconcile_current_state()`仍只读四类独立资源，不保证同代际，不能证明缺失证券为零或用作完整冻结依据。
+上述历史接口不接受 `current`。仅[普通仿真当前基线](#普通仿真当前基线)已按户启用 `accounts.current_baseline.v1`，其他账户以实际能力为准。SDK `reconcile_current_state()` 仍只读四类独立资源，不保证同代际，不能证明缺失证券为零或用作完整冻结依据。
 
 `GET /v1/events/stream` 的账本事件使用 API Hub 生成的进程 epoch 单调游标，游标是 opaque string，客户端不得解析或自行构造。初次连接先收到无 SSE ID 的 `relay.connected`，其 data 包含 `resume_status=fresh`、`current_cursor`、`replay_capacity=2048` 和 `reconciliation_required=false`。恢复连接携带 `Last-Event-ID` 后，同一 API 进程且游标仍在窗口内时，服务端先返回 `resume_status=resumed`，再按原顺序发送游标之后且符合账户过滤的事件。
 

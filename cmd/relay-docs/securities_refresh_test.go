@@ -21,6 +21,7 @@ import (
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/terminalquery"
 	"ti-relay-trader/internal/timeutil"
+	"ti-relay-trader/internal/trading"
 )
 
 func TestSecuritiesRefreshOrigin(t *testing.T) {
@@ -270,14 +271,18 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	if cache.XLen(ctx, streams.CmdQuery).Val() != int64(len(results)) || cache.XLen(ctx, streams.CmdTrade).Val() != 0 {
 		t.Fatal("unexpected command publication")
 	}
+	positionsPath := base + "positions?enrich=false&limit=500"
+	bodies[positionsPath] = json.RawMessage(call("GET", positionsPath, "", "", 200))
 	wire, err := json.Marshal(bodies)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", "0.1.44", "refresh")
-	cmd.Stdin = strings.NewReader(string(wire))
-	if out, e := cmd.CombinedOutput(); e != nil {
-		t.Fatalf("published SDK: %v: %s", e, out)
+	for _, sdk := range []string{"0.1.44", "0.1.46"} {
+		cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", sdk, "refresh")
+		cmd.Stdin = strings.NewReader(string(wire))
+		if out, e := cmd.CombinedOutput(); e != nil {
+			t.Fatalf("SDK %s: %v: %s", sdk, e, out)
+		}
 	}
 
 	review := func() redisstream.TestBaselineSources {
@@ -441,6 +446,19 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	pulse(yesterday)
 	if r := review(); !strings.Contains(strings.Join(r.Problems, ","), "snapshot_day_or_account_unverified") || r.HeartbeatID != "" {
 		t.Fatal("stale trading day", r)
+	}
+	// A stale OC day invalidates a new collection, not the persisted holdings.
+	stored := trading.Position{AccountID: id, Symbol: "600009", Exchange: trading.ExchangeSH, Quantity: 100, SellableQty: 80}
+	if err := repo.UpsertPosition(ctx, stored, "query", map[string]any{"source": "front"}, time.Now().Add(-48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var held struct{ Data orderflow.ListPositionsResult }
+	saved := call("GET", positionsPath, "", "", 200)
+	if json.Unmarshal([]byte(saved), &held) != nil || len(held.Data.Positions) != 1 ||
+		held.Data.Positions[0].AccountID != id || held.Data.Positions[0].Symbol != stored.Symbol ||
+		held.Data.Positions[0].Quantity != 100 || held.Data.Positions[0].SellableQty != 80 ||
+		cache.XLen(ctx, streams.CmdQuery).Val() != int64(len(results)) {
+		t.Fatal("ledger holdings expired or a read requested fresh data", saved)
 	}
 	pulse(today)
 

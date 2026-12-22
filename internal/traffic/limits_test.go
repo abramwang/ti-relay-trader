@@ -5,6 +5,30 @@ import (
 	"testing"
 )
 
+func TestRemainingMatchesCurrentCancelLimit(t *testing.T) {
+	l := Limits{Daily: 100, Second: 20, CancelBP: 8000}
+	for _, test := range []struct {
+		c    Counts
+		want Remaining
+	}{
+		{Counts{1, 0, 1}, Remaining{99, 19, 0, 0}},
+		{Counts{2, 0, 0}, Remaining{98, 20, 1, 1}},
+		{Counts{50, 2, 19}, Remaining{48, 1, 38, 1}},
+		{Counts{75, 24, 0}, Remaining{1, 20, 36, 1}},
+		{Counts{10, 13, 22}, Remaining{77, 0, 0, 0}},
+		{Counts{80, 25, 0}, Remaining{0, 20, 39, 0}},
+	} {
+		got := l.Remaining(test.c)
+		if got != test.want {
+			t.Errorf("%v: got %v, want %v", test.c, got, test.want)
+		}
+		_, err := l.Check(test.c, true, true, 1)
+		if (err == nil) != (got.CancelNow > 0) {
+			t.Errorf("pause must not change cancel headroom: %v, %v", got, err)
+		}
+	}
+}
+
 func TestLimits(t *testing.T) {
 	l := Limits{Daily: 30, Second: 20, CancelBP: 5000}
 	for _, tc := range []struct {

@@ -156,7 +156,7 @@ def check_baseline(pages, kind):
     assert len(transport.requests) == 2
 
 
-def check_refresh(bodies):
+def check_refresh(bodies, sdk):
     from relay_sdk import RelayClient
 
     class Refresh(Directory):
@@ -179,6 +179,34 @@ def check_refresh(bodies):
         result = client.get_command_status(receipt.message_id)
         assert result.action == receipt.action and result.success and result.terminal and not result.contradictory
     assert len(transport.requests) == len(set(transport.requests)) == 11
+    if sdk != "0.1.44":
+        path = f"/v1/accounts/{client.account_id}/positions"
+        msg = bodies[path + "/refresh"]["data"]["message_id"]
+        assert client.get_positions_raw(refresh=True) == []
+        assert transport.requests[11:] == [
+            path + "/refresh", f"/v1/command-status/{msg}?account_id={client.account_id}", path + "?enrich=false&limit=500",
+        ]
+
+
+def check_budget(bodies):
+    from datetime import datetime
+    from unittest.mock import patch
+    from relay_sdk import RelayClient
+
+    account = "00000004"
+    path = f"/v1/accounts/{account}/order-traffic"
+    transport = Directory(bodies)
+    client = RelayClient("http://relay.invalid", opener=transport, account_id=account)
+    status = client.get_account_status(expected_environment="test",
+                                       required_capabilities=["accounts.fee_rules.v1", "accounts.order_traffic.v1"])
+    fees = client.get_fee_rules(expected_account=status.account, effective_on="20261010")
+    assert fees.is_complete and len(fees.rules) == 1 and fees.rules[0].minimum_commission == 5
+    # Offline replay at the server response time, independent of process startup.
+    with patch("relay_sdk.order_traffic.datetime") as clock:
+        clock.now.return_value = datetime.fromisoformat(bodies[path]["time"].replace("Z", "+00:00"))
+        traffic = client.get_order_traffic(expected_account=status.account, trade_date=bodies[path]["data"]["trade_date"])
+    assert traffic["complete"] and traffic["counts"]["orders"] == 0
+    assert traffic["remaining"]["daily"] == 2 and len(transport.requests) == 3
 
 
 def check_single_order(action, response):
@@ -214,7 +242,9 @@ if __name__ == "__main__":
         if sys.argv[2:] in (["close"], ["open"]):
             check_baseline(json.load(sys.stdin), sys.argv[2])
         elif sys.argv[2:] == ["refresh"]:
-            check_refresh(json.load(sys.stdin))
+            check_refresh(json.load(sys.stdin), sdk)
+        elif sys.argv[2:] == ["budget"]:
+            check_budget(json.load(sys.stdin))
         elif sys.argv[2:] in (["submit"], ["cancel"]):
             check_single_order(sys.argv[2], json.load(sys.stdin))
         else:

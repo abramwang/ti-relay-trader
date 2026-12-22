@@ -181,6 +181,10 @@ func CheckHuaxinTerminalIntake(ctx context.Context, db *sql.DB, conn *redis.Conn
 		return ledger.ErrLedgerCaptureBinding
 	}
 	defer q.Close()
+	return checkTerminalIntake(ctx, q, conn, a, binding, nil)
+}
+
+func checkTerminalIntake(ctx context.Context, q *ledger.TestReceiptQuery, conn *redis.Conn, a config.AccountRouteConfig, binding string, observed *HuaxinTerminalState) error {
 	for _, role := range []string{SuffixHB, SuffixReply, SuffixEvent} {
 		key := a.StreamPrefix + ":" + role
 		b, err := q.Boundary(ctx, key)
@@ -193,15 +197,98 @@ func CheckHuaxinTerminalIntake(ctx context.Context, db *sql.DB, conn *redis.Conn
 			}
 			return ledger.ErrLedgerCaptureBinding
 		}
-		if b.AccountID != account || b.Role != role || b.Direction != "out" || b.Checkpoint == nil || b.ArchiveID == "" || b.ArchiveID != b.Checkpoint.LastStreamID ||
+		if b.AccountID != a.AccountID || b.Role != role || b.Direction != "out" || b.Checkpoint == nil || b.ArchiveID == "" || b.ArchiveID != b.Checkpoint.LastStreamID ||
 			b.Checkpoint.Metadata["profile_binding_sha256"] != binding || b.Checkpoint.Metadata["profile_body_sha256"] != profileDigest(b.Body) {
 			return ledger.ErrLedgerCaptureBinding
+		}
+		if observed != nil {
+			if role == SuffixHB {
+				if !observed.MatchesHeartbeatCheckpoint(*b.Checkpoint) {
+					return ledger.ErrLedgerCaptureBinding
+				}
+			} else if tail, err := conn.XRevRangeN(ctx, key, "+", "-", 1).Result(); err != nil || len(tail) != 1 || tail[0].ID != b.ArchiveID {
+				return ledger.ErrLedgerCaptureBinding
+			}
 		}
 		if checkProfileAnchors(ctx, conn, []ledgerStreamCursor{{name: key, lastID: b.ArchiveID, anchor: profileDigest(b.Body)}}) != nil {
 			return ledger.ErrLedgerCaptureBinding
 		}
 	}
 	return nil
+}
+
+type HuaxinOrderTraffic struct {
+	ledger.OrderTraffic
+	AssetClass  config.AssetClass  `json:"asset_class"`
+	AccountID   string             `json:"account_id"`
+	BrokerID    string             `json:"broker_id"`
+	GatewayID   string             `json:"gateway_id"`
+	Environment config.Environment `json:"environment"`
+	TradeDate   string             `json:"trade_date"`
+	Session     string             `json:"counter_session_id"`
+	Generation  int64              `json:"connection_generation"`
+	ValidUntil  time.Time          `json:"valid_until"`
+}
+
+// ReadHuaxinOrderTraffic pins the receipt binding, policy, counts and ledger
+// revision to one read-only transaction. It never reserves or sends anything.
+func ReadHuaxinOrderTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (HuaxinOrderTraffic, error) {
+	var result HuaxinOrderTraffic
+	a, ok := cfg.ProfileJobAccount(account, false)
+	if !ok || a.CounterTradeDate || db == nil {
+		return result, ledger.ErrLedgerCaptureBinding
+	}
+	first, err := InspectHuaxinTerminal(ctx, conn, cfg, account, verify)
+	if err != nil || !first.Broker || first.Generation <= 0 || first.TradeDate != timeutil.Now().Format(time.DateOnly) {
+		return result, ledger.ErrLedgerCaptureBinding
+	}
+	q, err := ledger.BeginTestReceiptQuery(ctx, db, cfg.Database.ExpectedName, a.StreamPrefix, account, first.binding, false)
+	if err != nil {
+		return result, err
+	}
+	defer q.Close()
+	if err := checkTerminalIntake(ctx, q, conn, a, first.binding, &first); err != nil {
+		return result, err
+	}
+	stats, err := q.OrderTraffic(ctx, first.TradeDate)
+	if err != nil {
+		return result, err
+	}
+	// Detect an XADD ahead of the archive, including a legacy publisher
+	// without a command intent. A consumer ACK is not publication evidence.
+	key := a.StreamPrefix + ":cmd.trade"
+	tail, err := q.Boundary(ctx, key)
+	if err != nil {
+		return result, err
+	}
+	info, err := conn.XInfoStream(ctx, key).Result()
+	if err != nil {
+		return result, ledger.ErrLedgerCaptureBinding
+	}
+	body, hasBody := bodyString(info.LastEntry.Values["body"])
+	empty := info.LastGeneratedID == "0-0" && tail.ArchiveID == ""
+	if !empty && !stats.PublicationUnknown &&
+		(info.LastGeneratedID != tail.ArchiveID || info.LastEntry.ID != tail.ArchiveID ||
+			len(info.LastEntry.Values) != 1 || !hasBody || body != tail.Body) {
+		stats.PublicationUnknown, stats.Complete, stats.Counts, stats.Remaining = true, false, nil, nil
+		stats.Reasons = append(stats.Reasons, "publication_unknown")
+	}
+	last, err := InspectHuaxinTerminal(ctx, conn, cfg, account, verify)
+	if err != nil || !last.Broker || first.binding != last.binding || first.Session != last.Session ||
+		first.Generation != last.Generation || first.TradeDate != last.TradeDate {
+		return result, ledger.ErrLedgerCaptureBinding
+	}
+	deadline := stats.SampledAt.Add(time.Second)
+	if stale := first.At.Add(time.Duration(cfg.Operations.HeartbeatStaleSeconds) * time.Second); stale.Before(deadline) {
+		deadline = stale
+	}
+	now := timeutil.Now()
+	if stats.SampledAt.After(now) || !now.Before(deadline) || timeutil.InBusinessLocation(deadline).Format(time.DateOnly) != first.TradeDate {
+		return result, ledger.ErrLedgerCaptureBinding
+	}
+	return HuaxinOrderTraffic{OrderTraffic: stats, AssetClass: config.AssetSecurities, AccountID: account, BrokerID: a.BrokerID, GatewayID: a.GatewayID,
+		Environment: cfg.Service.Environment, TradeDate: first.TradeDate, Session: first.Session,
+		Generation: first.Generation, ValidUntil: deadline}, nil
 }
 
 func CheckHuaxinTerminalStream(ctx context.Context, conn *redis.Conn, cfg config.Config, account string) error {

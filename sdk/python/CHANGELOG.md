@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.46
+
+- Read all pages in `get_positions` and `get_positions_raw`, with no age limit.
+  Optional `refresh=True` for current positions issues a single refresh and
+  waits for its account-scoped completion before reading. No implicit retry.
+- Verify fee rule scope, filters and effective dates with the optional
+  `expected_account` argument. An empty complete page is not a zero rate.
+- Add GET-only `get_order_traffic` for verified securities accounts.
+  Check freshness, traffic counters, current cancellation headroom and
+  optionally the pinned baseline's session and ledger revision. No reservation,
+  implicit refresh, trading or fallback to another account.
+
 ## 0.1.45
 
 - Add explicit `snapshot_type="open"` to both position baseline readers for

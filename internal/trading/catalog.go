@@ -15,6 +15,8 @@ const (
 	CapabilityPositionOpenBaseline   = "positions.open_baseline.v1"
 	CapabilityAccountQueryRefresh    = "accounts.query_refresh.v1"
 	CapabilityCurrentAccountBaseline = "accounts.current_baseline.v1"
+	CapabilityAccountFeeRules        = "accounts.fee_rules.v1"
+	CapabilityOrderTraffic           = "accounts.order_traffic.v1"
 	CapabilityFuturesPricePreview    = "futures.price_preview.v1"
 	CapabilityFuturesOrderPreview    = "futures.order_preview.v1"
 	CapabilityFuturesCommandHistory  = "futures.command_history.v1"

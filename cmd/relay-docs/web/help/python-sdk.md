@@ -2,12 +2,16 @@
 
 ## 下载与校验
 
-从当前服务下载 /sdk/relay-sdk-0.1.45.tar.gz 以及同名的 .sha256 文件。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
+从当前服务下载 /sdk/relay-sdk-0.1.46.tar.gz 以及同名的 .sha256 文件。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
 
 ```bash
-sha256sum -c relay-sdk-0.1.45.tar.gz.sha256
-python -m pip install ./relay-sdk-0.1.45.tar.gz
+sha256sum -c relay-sdk-0.1.46.tar.gz.sha256
+python -m pip install ./relay-sdk-0.1.46.tar.gz
 ```
+
+## 查询持仓
+
+仿真和实盘共用 `client.get_positions_raw()`，返回当前账本全部页，不受采集时长限制。需要主动查柜台时用 `client.get_positions_raw(refresh=True)`，失败后核对原请求，不自动重发。历史日期查询与主动刷新不可合用。
 
 ## 只读连接
 
