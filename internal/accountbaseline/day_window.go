@@ -9,48 +9,60 @@ import (
 	"ti-relay-trader/internal/redisstream"
 )
 
-// Only for the ordinary Huaxin simulation. This view spans the current day,
-// not previous history. It provides no conditional execution or reservations.
-type SimulationManifest struct {
+// The policy describes the evidence and resource semantics, never trading authority.
+const dayPolicy = "huaxin_cash_equity_day.v1"
+
+type DayManifest struct {
 	ledger.CurrentBaselineManifest
 	Consistency struct {
 		ledger.CurrentBaselineConsistency
 		Watermarks []map[string]any `json:"source_watermarks"`
 		Coverage   map[string]any   `json:"fill_coverage"`
 	} `json:"consistency"`
-	Review         SimulationDayReview `json:"simulation_day"`
-	ExecutionReady bool                `json:"execution_ready"`
+	Review         *DayReview `json:"simulation_day,omitempty"` // Legacy diagnostics only.
+	ExecutionReady bool       `json:"execution_ready"`
 }
 
-type SimulationWindow struct {
-	Manifest SimulationManifest
+type DayWindow struct {
+	Manifest DayManifest
 	window   *ledger.BaselineWindow
 }
 
-func (w *SimulationWindow) Page(resource, cursor string, limit int) (ledger.CurrentBaselinePage, error) {
+func (w *DayWindow) Page(resource, cursor string, limit int) (ledger.CurrentBaselinePage, error) {
 	return w.window.Page(w.Manifest.CurrentBaselineManifest, resource, cursor, limit)
 }
 
-func (w *SimulationWindow) Matches(other *SimulationWindow) bool {
+func (w *DayWindow) Matches(other *DayWindow) bool {
 	return w != nil && other != nil && w.window.Digest() == other.window.Digest()
+}
+
+// BuildSimulationWindow is the only deployed source adapter. No caller can
+// select a production account by changing an environment in a request.
+func BuildSimulationWindow(r redisstream.TestBaselineSources, account, openingID string, now time.Time) (*DayWindow, error) {
+	if r.TradeArchiveDay.Batch.Rows != 0 {
+		return nil, ledger.ErrCurrentBaselineUnavailable
+	}
+	evidence, checks := simulationEvidence(r)
+	return buildDayWindow(evidence, checks, account, openingID, now)
 }
 
 // Fixed-ID reads use only the immutable slice prepared here. Re-reading the
 // live view for validity must reproduce the same evidence, not just the sums.
-func BuildSimulationWindow(r redisstream.TestBaselineSources, account, openingID string, now time.Time) (*SimulationWindow, error) {
-	v, projected, cash := reviewSimulation(r, now)
-	if !v.SampleMatched || !v.Fresh || openingID == "" || account == "" || r.RevisionBefore.AccountRevision == "0" || len(r.History) != 5 {
+func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, now time.Time) (*DayWindow, error) {
+	if r.Environment != "test" && r.Environment != "production" || r.SourceSHA256 == "" || r.CounterSessionID == "" ||
+		r.ConnectionGeneration <= 0 || r.TradeDate != checks.TradeDate || openingID == "" || account == "" || r.Revision.AccountRevision == "0" || len(r.History) != 5 {
 		return nil, ledger.ErrCurrentBaselineUnavailable
 	}
-	if !ordinarySellable(r.DayFacts.Opening, projected) || r.TradeArchiveDay.Batch.Rows != 0 {
+	v, projected, cash := reviewDay(r, checks, now)
+	if !v.SampleMatched || !v.Fresh || !ordinarySellable(r.DayFacts.Opening, projected) {
 		return nil, ledger.ErrCurrentBaselineUnavailable
 	}
 	w := r.Sample.Window
 	day := strings.ReplaceAll(v.TradeDate, "-", "")
-	prefix := "relay:test:v1:huaxin:" + account
-	s := ledger.CurrentBaselineScope{Environment: "test", AccountID: account, BrokerID: "huaxin", GatewayID: account, CounterSessionID: r.CounterSessionID, ConnectionGeneration: &r.ConnectionGeneration, TradeDate: day}
-	c := ledger.CurrentBaselineCandidate{Scope: s, StartedAt: w.FirstSentAt, CompletedAt: w.LastReceivedAt, RevisionEvidence: &r.RevisionBefore, Resources: map[string][]ledger.CurrentBaselineRecord{}}
-	m := SimulationManifest{Review: v}
+	s := ledger.CurrentBaselineScope{Environment: r.Environment, AccountID: account, BrokerID: "huaxin", GatewayID: account, CounterSessionID: r.CounterSessionID, ConnectionGeneration: &r.ConnectionGeneration, TradeDate: day}
+	wireEnv, prefix := baselineRoute(s)
+	c := ledger.CurrentBaselineCandidate{Scope: s, StartedAt: w.FirstSentAt, CompletedAt: w.LastReceivedAt, RevisionEvidence: &r.Revision, Resources: map[string][]ledger.CurrentBaselineRecord{}}
+	var m DayManifest
 	for i, role := range []string{"cmd.trade", "cmd.query", "reply", "event", "dlq"} {
 		h := r.History[i]
 		if h.Stream != prefix+":"+role || h.Rows > 0 && (h.Digest == "" || h.Tail == "") {
@@ -79,7 +91,7 @@ func BuildSimulationWindow(r redisstream.TestBaselineSources, account, openingID
 		var feeVerified []bool
 		count := 0
 		for i, e := range q.LogicalPages {
-			if e.Stream != prefix+":reply" || e.Routing.Env != "test" || e.Routing.AccountID != account || e.Routing.GatewayID != account || e.Routing.BrokerID != "huaxin" ||
+			if e.Stream != prefix+":reply" || e.Routing.Env != wireEnv || e.Routing.AccountID != account || e.Routing.GatewayID != account || e.Routing.BrokerID != "huaxin" ||
 				e.MessageID == "" || seen[e.MessageID] || e.OriginMessageID != q.MessageID || e.Action != ledger.CurrentBaselineQueryActions[kind] || q.Received[i].Before(*q.SentAt) || q.Received[i].After(*q.LastReceived) {
 				return nil, ledger.ErrCurrentBaselineScope
 			}
@@ -123,7 +135,7 @@ func BuildSimulationWindow(r redisstream.TestBaselineSources, account, openingID
 		}
 		queries = append(queries, map[string]any{"resource": kind, "action": ledger.CurrentBaselineQueryActions[kind], "origin_message_id": q.MessageID, "query_id": nil, "counter_session_id": s.CounterSessionID, "connection_generation": r.ConnectionGeneration, "trade_date": day, "started_at": q.SentAt.UTC(), "completed_at": q.LastReceived.UTC(), "status": "completed", "last_page_seen": true, "page_count": len(pages), "row_count": count, "pages": pages})
 		if kind == "asset" {
-			c.Cash, err = simulationCash(cash, q.Received[0], s)
+			c.Cash, err = dayCash(cash, q.Received[0], s)
 			if err != nil {
 				return nil, err
 			}
@@ -149,7 +161,7 @@ func BuildSimulationWindow(r redisstream.TestBaselineSources, account, openingID
 				// No active orders to reserve against. Use only the counter's actual
 				// sellable amount. In particular quantity-sellable is NOT frozen_qty.
 				fields["sellable_includes_frozen_deduction"] = json.RawMessage("true")
-				fields["semantics_evidence"] = json.RawMessage(`["huaxin_test_net_sellable","no_active_day_orders","open_sellable_minus_sells","sellable_matched_to_ledger"]`)
+				fields["semantics_evidence"] = json.RawMessage(`["huaxin_net_sellable","no_active_day_orders","open_sellable_minus_sells","sellable_matched_to_ledger"]`)
 			case "fills":
 				if !feeVerified[i] {
 					// This projection does not establish completeness of fees.
@@ -164,8 +176,13 @@ func BuildSimulationWindow(r redisstream.TestBaselineSources, account, openingID
 		c.Resources[kind] = rows
 	}
 	c.Queries, _ = json.Marshal(queries)
-	m.Consistency.Coverage = map[string]any{"trade_date": day, "scope": "huaxin_test_ordinary_day", "opening_baseline_id": openingID, "matched_fills": v.LedgerFills, "order_fill_totals_matched": v.FillTotalsMatched, "position_deltas_matched": v.PositionsMatched, "cash_source": "counter_available_after_fills", "fee_reconciliation_verified": false}
-	proof, err := json.Marshal([]any{"simulation-day-v1", m.Consistency, v})
+	m.Consistency.Coverage = map[string]any{"trade_date": day, "policy": dayPolicy, "opening_baseline_id": openingID, "matched_fills": v.LedgerFills, "order_fill_totals_matched": v.FillTotalsMatched, "position_deltas_matched": v.PositionsMatched, "cash_source": "counter_available_after_fills", "fee_reconciliation_verified": false}
+	// Keep the previous reader compatible without making its labels admission criteria.
+	if r.Environment == "test" {
+		m.Review = &v
+		m.Consistency.Coverage["scope"] = "huaxin_test_ordinary_day"
+	}
+	proof, err := json.Marshal([]any{dayPolicy, m.Consistency, v})
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +191,7 @@ func BuildSimulationWindow(r redisstream.TestBaselineSources, account, openingID
 	if err != nil {
 		return nil, err
 	}
-	revision := r.RevisionAfter.AccountRevision
+	revision := r.Revision.AccountRevision
 	m.CurrentBaselineManifest = ledger.CurrentBaselineManifest{
 		SchemaVersion: "relay.account_baseline.v1", BaselineID: "ab-" + digest([]byte(prepared.Digest()+":"+now.UTC().Format(time.RFC3339Nano))), Scope: s,
 		CollectionID: c.CollectionID, PublicationGeneration: revision, LedgerRevision: &revision, RevisionEvidence: c.RevisionEvidence,
@@ -186,7 +203,7 @@ func BuildSimulationWindow(r redisstream.TestBaselineSources, account, openingID
 		m.Resources[k] = resource
 	}
 	m.Consistency.CurrentBaselineConsistency = ledger.CurrentBaselineConsistency{Level: "reconciled_current", CoverageVerified: true, QueryEffectsReconciled: true}
-	return &SimulationWindow{Manifest: m, window: prepared}, nil
+	return &DayWindow{Manifest: m, window: prepared}, nil
 }
 
 func compatibleDeduction(raw json.RawMessage) bool {
@@ -262,7 +279,7 @@ func closedOrdinaryOrder(m dayRow) bool {
 	return false
 }
 
-func simulationCash(raw json.RawMessage, at time.Time, s ledger.CurrentBaselineScope) (json.RawMessage, error) {
+func dayCash(raw json.RawMessage, at time.Time, s ledger.CurrentBaselineScope) (json.RawMessage, error) {
 	var m dayRow
 	if json.Unmarshal(raw, &m) != nil {
 		return nil, ledger.ErrCurrentBaselineInput
@@ -274,13 +291,13 @@ func simulationCash(raw json.RawMessage, at time.Time, s ledger.CurrentBaselineS
 	if string(m["frozen_cash"]) != "null" && text(m["frozen_cash"]) != "0" {
 		return nil, ledger.ErrCurrentBaselineUnavailable
 	}
-	// This policy is limited to the CNY-only simulated cash account with no
+	// This policy is limited to the CNY-only ordinary cash account with no
 	// outstanding orders and no difference between available and total cash.
 	delete(m, "cash_scope")
 	m["scope"], _ = json.Marshal(map[string]any{"kind": "counter", "broker_id": s.BrokerID, "account_id": s.AccountID, "gateway_id": s.GatewayID, "currency": "CNY"})
 	m["currency"] = json.RawMessage(`"CNY"`)
 	m["source_observed_at"], _ = json.Marshal(at.UTC())
 	m["available_includes_frozen_deduction"] = json.RawMessage("true")
-	m["semantics_evidence"] = json.RawMessage(`["huaxin_test_cny_cash_policy","counter_available_equals_total","no_active_day_orders","matched_intraday_cash_snapshot"]`)
+	m["semantics_evidence"] = json.RawMessage(`["huaxin_cny_cash_policy","counter_available_equals_total","no_active_day_orders","matched_intraday_cash_snapshot"]`)
 	return json.Marshal(m)
 }

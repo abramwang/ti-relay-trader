@@ -54,7 +54,8 @@
 
 - 采集方复用上述四个独立 POST。依次为 `orders`、`fills`、`asset`、`positions`，每笔确认唯一成功末页再发下一笔。每组使用全新前缀，在原 `X-Request-ID` 分别加 `-orders`、`-fills`、`-asset`、`-positions`。只取本户最后连续四笔，不回搜上次成功结果。单独调用普通刷新仍按原语义生效，不自动拼组。
 - 读方只用 GET。`current` 与 `validity` 均实时比对账户来源、修订、查询证据和当日经济事实，不发柜台命令或写快照。固定 ID、游标及摘要不跨版本。有效期从组内首笔发出起 180 秒；在采集期间或开始后有新交易、会话变化、缺当日完整盘前基线、活动委托、当日账本不符均不提供新的完整版本。固定页自身不是有效性证明。
-- `reconciled_current` 只指本次普通仿真日内覆盖，非历史连续或柜台原子性证明；`broker_atomic=false`、`execution_ready=false`。不支持按此自动预留资金、持仓或签发调仓授权。
+- 华鑫普通人民币现货用 `consistency.fill_coverage.policy=huaxin_cash_equity_day.v1` 标识同一业务口径，不按环境选择基线。要求完整当日 open、无活动单、T+1 可卖及实际持仓与成交相符、成交后柜台可用资金和同版账本相符。环境仍须按预期与顶层 `scope.environment` 严格比对。原仿真 `fill_coverage.scope` 与 `simulation_day` 为兼容诊断，不用于策略放行。
+- `reconciled_current` 只指本次日内覆盖，非历史连续、实费核销或柜台原子性证明；`broker_atomic=false`、`execution_ready=false`。读取不预留资源，不授予交易权限。缺证拒绝条件执行，不改用另一基线；生产接收与条件执行未开放。
 
 ### 证券调仓只读预算
 

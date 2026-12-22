@@ -20,10 +20,10 @@ import (
 type simulationReader struct {
 	mu    sync.Mutex
 	read  func(context.Context) (redisstream.TestBaselineSources, error)
-	fixed *accountbaseline.SimulationWindow
+	fixed *accountbaseline.DayWindow
 }
 
-func (s *Server) simulationWindow(ctx context.Context, id string) (*accountbaseline.SimulationWindow, error) {
+func (s *Server) simulationWindow(ctx context.Context, id string) (*accountbaseline.DayWindow, error) {
 	src, err := s.simulationBaseline.read(ctx)
 	if err != nil {
 		return nil, err

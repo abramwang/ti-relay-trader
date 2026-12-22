@@ -215,13 +215,17 @@ func physicalID(id string) (uint64, uint64, bool) {
 	return x, y, e1 == nil && e2 == nil && strconv.FormatUint(x, 10) == a && strconv.FormatUint(y, 10) == b
 }
 
-func review(src ledger.CurrentBaselineSources, started time.Time, resource string, q ledger.CurrentBaselineQuerySources) (QueryReport, []ledger.CurrentBaselineRecord, json.RawMessage) {
-	p := QueryReport{Resource: resource, Action: ledger.CurrentBaselineQueryActions[resource], OriginMessageID: q.MessageID, Commands: []Evidence{}, Pages: []Evidence{}, Flags: []string{}}
-	wireEnv := src.Scope.Environment
+func baselineRoute(scope ledger.CurrentBaselineScope) (string, string) {
+	wireEnv := scope.Environment
 	if wireEnv == "production" {
 		wireEnv = "prod"
 	}
-	prefix := fmt.Sprintf("relay:%s:v1:%s:%s", wireEnv, src.Scope.BrokerID, src.Scope.GatewayID)
+	return wireEnv, fmt.Sprintf("relay:%s:v1:%s:%s", wireEnv, scope.BrokerID, scope.GatewayID)
+}
+
+func review(src ledger.CurrentBaselineSources, started time.Time, resource string, q ledger.CurrentBaselineQuerySources) (QueryReport, []ledger.CurrentBaselineRecord, json.RawMessage) {
+	p := QueryReport{Resource: resource, Action: ledger.CurrentBaselineQueryActions[resource], OriginMessageID: q.MessageID, Commands: []Evidence{}, Pages: []Evidence{}, Flags: []string{}}
+	wireEnv, prefix := baselineRoute(src.Scope)
 	var request string
 	var sent time.Time
 	for _, r := range q.Commands {

@@ -11,9 +11,10 @@ import (
 
 // Reservation supplies server-side resources only. Registration must still
 // recheck the revision under lock; an immutable read by itself holds nothing.
-func (w *SimulationWindow) Reservation(c ledger.OrderCondition, req trading.SubmitOrderRequest, now time.Time) (*ledger.ConditionalRegistration, error) {
+func (w *DayWindow) Reservation(environment string, c ledger.OrderCondition, req trading.SubmitOrderRequest, now time.Time) (*ledger.ConditionalRegistration, error) {
 	m := w.Manifest
-	if m.Scope.AccountID != req.AccountID || m.Scope.Environment != "test" || m.Scope.BrokerID != "huaxin" ||
+	if m.Scope.AccountID != req.AccountID || m.Scope.Environment != environment || m.Scope.BrokerID != "huaxin" ||
+		m.Consistency.Coverage["policy"] != dayPolicy ||
 		m.Scope.TradeDate != strings.ReplaceAll(req.TradeDate, "-", "") || m.Scope.ConnectionGeneration == nil ||
 		m.ValidUntil == nil || !now.Before(*m.ValidUntil) || m.RevisionEvidence == nil || m.RevisionEvidence.AccountRevision != c.LedgerRevision ||
 		m.Completeness != "complete" || !m.MissingSecurityMeansZero || c.BaselineID != m.BaselineID {

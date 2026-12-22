@@ -11,9 +11,9 @@ import (
 	"ti-relay-trader/internal/timeutil"
 )
 
-// SimulationDayReview is an independent comparison, not a replacement for
+// DayReview is an independent comparison, not a replacement for
 // the all-history report or a trading permission. Never emit broker payloads.
-type SimulationDayReview struct {
+type DayReview struct {
 	TradeDate         string     `json:"trade_date"`
 	HistoryWarnings   []string   `json:"history_warnings"`
 	Blockers          []string   `json:"blockers"`
@@ -65,7 +65,7 @@ func priorObligationsOnly(o ledger.TestObligations, day string) bool {
 	return commands == o.UnresolvedCommandRows && orders == o.NonterminalOrders && cancels == o.UnresolvedCancellations
 }
 
-func (v *SimulationDayReview) checkSources(r redisstream.TestBaselineSources) {
+func (v *DayReview) checkSimulationSources(r redisstream.TestBaselineSources) {
 	d := r.TradeArchiveDay
 	day := d.Date
 	start, err := time.ParseInLocation(time.DateOnly, day, timeutil.InBusinessLocation(r.Obligations.AsOf).Location())
@@ -112,18 +112,43 @@ func (v *SimulationDayReview) checkSources(r redisstream.TestBaselineSources) {
 
 type dayRows map[string][]ledger.CurrentBaselineRecord
 
-func ReviewSimulationDay(r redisstream.TestBaselineSources, now time.Time) SimulationDayReview {
-	v, _, _ := reviewSimulation(r, now)
+// Transport and historical continuity checks belong to the source adapter.
+// Only a verified reader can supply the day facts to the shared calculation.
+type dayEvidence struct {
+	Environment          string
+	TradeDate            string
+	CounterSessionID     string
+	ConnectionGeneration int64
+	SourceSHA256         string
+	Revision             ledger.CurrentBaselineRevisionEvidence
+	History              []redisstream.ProfileHistory
+	DayFacts             *ledger.TestDayFacts
+	Sample               *redisstream.TestBaselineSample
+}
+
+func simulationEvidence(r redisstream.TestBaselineSources) (dayEvidence, DayReview) {
+	v := DayReview{TradeDate: r.TradeDate, HistoryWarnings: []string{}, Blockers: []string{}}
+	if r.DayFacts != nil {
+		v.checkSimulationSources(r)
+	}
+	return dayEvidence{
+		Environment: "test",
+		TradeDate:   r.TradeDate, CounterSessionID: r.CounterSessionID, ConnectionGeneration: r.ConnectionGeneration,
+		SourceSHA256: r.SourceSHA256, Revision: r.RevisionBefore, History: r.History, DayFacts: r.DayFacts, Sample: r.Sample,
+	}, v
+}
+
+func ReviewSimulationDay(r redisstream.TestBaselineSources, now time.Time) DayReview {
+	evidence, checks := simulationEvidence(r)
+	v, _, _ := reviewDay(evidence, checks, now)
 	return v
 }
 
-func reviewSimulation(r redisstream.TestBaselineSources, now time.Time) (SimulationDayReview, dayRows, json.RawMessage) {
-	v := SimulationDayReview{TradeDate: r.TradeDate, HistoryWarnings: []string{}, Blockers: []string{}}
+func reviewDay(r dayEvidence, v DayReview, now time.Time) (DayReview, dayRows, json.RawMessage) {
 	if r.Sample == nil || r.Sample.Window == nil || r.DayFacts == nil || len(r.Sample.Queries) != 4 {
 		v.Blockers = append(v.Blockers, "four_queries_required")
 		return v, nil, nil
 	}
-	v.checkSources(r)
 	w := r.Sample.Window
 	until := w.FirstSentAt.Add(3 * time.Minute)
 	v.FreshUntil = &until

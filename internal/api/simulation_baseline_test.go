@@ -80,7 +80,7 @@ func TestSimulationReaderScope(t *testing.T) {
 }
 
 func TestSimulationReaderValidity(t *testing.T) {
-	window := new(accountbaseline.SimulationWindow)
+	window := new(accountbaseline.DayWindow)
 	window.Manifest.Scope.AccountID = "a"
 	window.Manifest.BaselineID = "pinned"
 	reads := 0

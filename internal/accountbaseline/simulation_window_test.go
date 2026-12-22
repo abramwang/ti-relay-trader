@@ -1,7 +1,10 @@
 package accountbaseline
 
 import (
+	"bytes"
 	"encoding/json"
+	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -29,10 +32,115 @@ func windowFixture(t *testing.T) redisstream.TestBaselineSources {
 	return r
 }
 
+// Exercise both wire identities without connecting a production reader.
+func TestHuaxinOrdinaryDayParity(t *testing.T) {
+	const account = "00030484"
+	now := fixtureStart.Add(time.Minute)
+	paper, err := BuildSimulationWindow(windowFixture(t), account, "opening", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paper.Manifest.Consistency.Coverage["scope"] != "huaxin_test_ordinary_day" {
+		t.Fatal("lost legacy test diagnostics")
+	}
+	r := windowFixture(t)
+	e, checks := simulationEvidence(r)
+	e.Environment = "production"
+	if _, err := buildDayWindow(e, checks, account, "opening", now); err == nil {
+		t.Fatal("accepted test streams under a production scope")
+	}
+	for i := range e.History {
+		e.History[i].Stream = strings.Replace(e.History[i].Stream, "relay:test:", "relay:prod:", 1)
+	}
+	if _, err := buildDayWindow(e, checks, account, "opening", now); err == nil {
+		t.Fatal("accepted mixed replies")
+	}
+	for _, q := range e.Sample.Queries {
+		for i, page := range q.LogicalPages {
+			a := ledger.CurrentBaselineArchive{Body: page.BodyText}
+			mutate(t, &a, func(body map[string]any) {
+				body["routing"].(map[string]any)["env"] = "prod"
+			})
+			stream := strings.Replace(page.Stream, "relay:test:", "relay:prod:", 1)
+			q.LogicalPages[i], err = redisstream.DecodeEntry(stream, page.StreamID, map[string]any{"body": a.Body})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := BuildSimulationWindow(r, account, "opening", now); err == nil {
+		t.Fatal("public TEST adapter accepted production pages")
+	}
+	live, err := buildDayWindow(e, checks, account, "opening", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := paper.Manifest, live.Manifest
+	if paper.Matches(live) || a.BaselineID == b.BaselineID || b.Scope.Environment != "production" || b.Review != nil {
+		t.Fatal("window identities were not isolated")
+	}
+	if !bytes.Equal(a.Cash, b.Cash) || !reflect.DeepEqual(a.Resources, b.Resources) {
+		t.Fatal("route changed cash or canonical resource summaries")
+	}
+	checkDaySDK(t, now, paper, live)
+	for _, w := range []*DayWindow{paper, live} {
+		m := w.Manifest
+		if m.Consistency.Coverage["policy"] != "huaxin_cash_equity_day.v1" || m.Consistency.Coverage["fee_reconciliation_verified"] != false || m.ExecutionReady {
+			t.Fatal("unexpected strategy evidence")
+		}
+		req := trading.SubmitOrderRequest{AccountID: account, TradeDate: r.TradeDate, TradeSide: "S", Symbol: "000001", Exchange: "SZ"}
+		c := ledger.OrderCondition{BaselineID: m.BaselineID, LedgerRevision: "8"}
+		p, err := w.Reservation(m.Scope.Environment, c, req, now)
+		if err != nil || p.Sellable != 0 || p.CashAvailable == "" {
+			t.Fatal(p, err)
+		}
+		other := paper
+		if w == paper {
+			other = live
+		}
+		if _, err := w.Reservation(other.Manifest.Scope.Environment, c, req, now); err == nil {
+			t.Fatal("wrong environment accepted")
+		}
+		if _, err := other.Reservation(other.Manifest.Scope.Environment, c, req, now); err == nil {
+			t.Fatal("cross-environment baseline accepted")
+		}
+	}
+}
+
+func checkDaySDK(t *testing.T, now time.Time, windows ...*DayWindow) {
+	t.Helper()
+	var samples []map[string]any
+	for _, w := range windows {
+		m := w.Manifest
+		data := map[string]any{
+			"manifest": m,
+			"validity": ledger.CurrentBaselineValidity{BaselineID: m.BaselineID, Status: "current",
+				CurrentLedgerRevision: m.LedgerRevision, CheckedAt: now, ValidUntil: m.ValidUntil, Reasons: []string{}},
+		}
+		for resource := range m.Resources {
+			p, err := w.Page(resource, "", 500)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data[resource] = p
+		}
+		samples = append(samples, data)
+	}
+	wire, err := json.Marshal(samples)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", "0.1.48", "day")
+	cmd.Stdin = bytes.NewReader(wire)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("published SDK day parity: %v: %s", err, out)
+	}
+}
+
 func TestSimulationWindowEvidence(t *testing.T) {
 	r := windowFixture(t)
 	now := fixtureStart.Add(time.Minute)
-	build := func() *SimulationWindow {
+	build := func() *DayWindow {
 		t.Helper()
 		v, err := BuildSimulationWindow(r, "00030484", "opening", now)
 		if err != nil {
@@ -43,20 +151,20 @@ func TestSimulationWindowEvidence(t *testing.T) {
 	w := build()
 	condition := ledger.OrderCondition{BaselineID: w.Manifest.BaselineID, LedgerRevision: "8"}
 	req := trading.SubmitOrderRequest{AccountID: "00030484", TradeDate: "2026-11-19", TradeSide: "S", Symbol: "000001", Exchange: "SZ"}
-	proof, err := w.Reservation(condition, req, now)
+	proof, err := w.Reservation("test", condition, req, now)
 	if err != nil || proof.Sellable != 0 || proof.CashAvailable == "" || proof.Generation != 1 {
 		t.Fatal(proof, err)
 	}
-	if _, err := w.Reservation(condition, req, now.Add(3*time.Minute)); err == nil {
+	if _, err := w.Reservation("test", condition, req, now.Add(3*time.Minute)); err == nil {
 		t.Fatal("expired admission")
 	}
 	req.Symbol = "000002"
-	if _, err := w.Reservation(condition, req, now); err == nil {
+	if _, err := w.Reservation("test", condition, req, now); err == nil {
 		t.Fatal("foreign sellable accepted")
 	}
 	req.TradeSide = "B"
 	condition.LedgerRevision = "9"
-	if _, err := w.Reservation(condition, req, now); err == nil {
+	if _, err := w.Reservation("test", condition, req, now); err == nil {
 		t.Fatal("different admission revision")
 	}
 	if w.Manifest.ExecutionReady || w.Manifest.Completeness != "complete" || !w.Manifest.MissingSecurityMeansZero || w.Manifest.Review.NotionalMatched {

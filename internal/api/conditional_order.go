@@ -97,7 +97,7 @@ func (s *Server) submitConditional(w http.ResponseWriter, r *http.Request, req t
 		s.writeOrderError(w, r, ledger.ErrCurrentBaselineStale)
 		return
 	}
-	proof, err := fixed.Reservation(c, req, time.Now())
+	proof, err := fixed.Reservation(string(s.cfg.Service.Environment), c, req, time.Now())
 	if err != nil {
 		s.writeOrderError(w, r, err)
 		return

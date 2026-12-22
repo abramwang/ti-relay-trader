@@ -42,7 +42,9 @@ class Directory:
         query = urlencode(sorted(parse_qsl(url.query, keep_blank_values=True)))
         key = url.path + ("?" + query if query else "")
         self.requests.append(key)
-        return io.BytesIO(json.dumps(self.bodies[key]).encode())
+        response = io.BytesIO(json.dumps(self.bodies[key]).encode())
+        response.status = 200
+        return response
 
 
 def check(version, bodies):
@@ -156,6 +158,32 @@ def check_baseline(pages, kind):
     assert len(transport.requests) == 2
 
 
+def check_day(samples):
+    from relay_sdk import RelayClient
+
+    for environment, data in zip(("test", "production"), samples, strict=True):
+        base = "/v1/accounts/00030484/baselines/"
+        fixed = base + data["manifest"]["baseline_id"]
+        replies = {
+            "/v1/schema": {"version": "relay.trading.v1alpha1", "capabilities": ["accounts.current_baseline.v1"]},
+            base + "current?trade_date=20261119": data["manifest"],
+            fixed: data["manifest"],
+            fixed + "/validity": data["validity"],
+        }
+        for resource in data["manifest"]["resources"]:
+            replies[fixed + "/" + resource + "?limit=500"] = data[resource]
+        transport = Directory({k: {"ok": True, "data": v} for k, v in replies.items()})
+        client = RelayClient("http://relay.invalid", opener=transport, account_id="00030484")
+        expected = {"expected_environment": environment, "trade_date": "2026-11-19"}
+        current = client.get_current_account_baseline(**expected)
+        pinned = client.get_account_baseline(baseline_id=current.baseline_id, **expected)
+        assert pinned.resources == current.resources and pinned.manifest == current.manifest
+        coverage = pinned.manifest["consistency"]["fill_coverage"]
+        assert coverage["policy"] == "huaxin_cash_equity_day.v1"
+        assert coverage["matched_fills"] == len(pinned.resources["fills"]) == 1
+        assert coverage["fee_reconciliation_verified"] is False
+
+
 def check_refresh(bodies, sdk):
     from relay_sdk import RelayClient
 
@@ -255,6 +283,8 @@ if __name__ == "__main__":
         sys.path.insert(0, str(source))
         if sys.argv[2:] in (["close"], ["open"]):
             check_baseline(json.load(sys.stdin), sys.argv[2])
+        elif sys.argv[2:] == ["day"]:
+            check_day(json.load(sys.stdin))
         elif sys.argv[2:] == ["refresh"]:
             check_refresh(json.load(sys.stdin), sdk)
         elif sys.argv[2:] == ["budget"]:

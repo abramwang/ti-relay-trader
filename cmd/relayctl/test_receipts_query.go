@@ -149,7 +149,7 @@ func runTestReceiptsReview(args []string, out io.Writer) error {
 			return errors.New("TEST baseline source binding or evidence unavailable; no action taken")
 		}
 		result["baseline_sources"] = r
-		var day accountbaseline.SimulationDayReview
+		var day accountbaseline.DayReview
 		if ids.Orders != "" {
 			day = accountbaseline.ReviewSimulationDay(r, time.Now())
 			result["simulation_day"] = day
