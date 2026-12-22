@@ -9,22 +9,32 @@ import (
 // TEST intake deliberately retains legacy projections, even after a rejected
 // batch. These are observations in one ledger snapshot, not broker outcomes.
 type TestObligations struct {
-	AsOf                    time.Time         `json:"as_of"`
-	ReplyCursor             string            `json:"reply_cursor"`
-	EventCursor             string            `json:"event_cursor,omitempty"`
-	ReplyErrors             int64             `json:"reply_error_count"`
-	EventErrors             int64             `json:"event_error_count"`
-	KnownBatchRejection     bool              `json:"active_batch_rejection_verified"`
-	LedgerEnabled           bool              `json:"ledger_enabled"`
-	LedgerTradingEnabled    bool              `json:"ledger_trading_enabled"`
-	PublisherBound          bool              `json:"production_publisher_bound"`
-	PublisherBusy           bool              `json:"publisher_lock_observed"`
-	Unpublished             int               `json:"unpublished_intents"`
-	UnresolvedCommands      bool              `json:"unresolved_archived_commands"`
-	NonterminalOrders       int64             `json:"nonterminal_orders"`
-	Orders                  []TestOrderGroup  `json:"orders"`
-	UnresolvedCancellations int64             `json:"unresolved_cancellations"`
-	Cancellations           []TestCancelGroup `json:"cancellations"`
+	AsOf                    time.Time          `json:"as_of"`
+	ReplyCursor             string             `json:"reply_cursor"`
+	EventCursor             string             `json:"event_cursor,omitempty"`
+	ReplyErrors             int64              `json:"reply_error_count"`
+	EventErrors             int64              `json:"event_error_count"`
+	KnownBatchRejection     bool               `json:"active_batch_rejection_verified"`
+	LedgerEnabled           bool               `json:"ledger_enabled"`
+	LedgerTradingEnabled    bool               `json:"ledger_trading_enabled"`
+	PublisherBound          bool               `json:"production_publisher_bound"`
+	PublisherBusy           bool               `json:"publisher_lock_observed"`
+	Unpublished             int                `json:"unpublished_intents"`
+	UnresolvedCommands      bool               `json:"unresolved_archived_commands"`
+	UnresolvedCommandRows   int64              `json:"unresolved_command_rows"`
+	CommandGroups           []TestCommandGroup `json:"unresolved_command_groups"`
+	NonterminalOrders       int64              `json:"nonterminal_orders"`
+	Orders                  []TestOrderGroup   `json:"orders"`
+	UnresolvedCancellations int64              `json:"unresolved_cancellations"`
+	Cancellations           []TestCancelGroup  `json:"cancellations"`
+}
+
+type TestCommandGroup struct {
+	ArchiveDay    string `json:"archive_date_shanghai"`
+	Role          string `json:"stream_role"`
+	Action        string `json:"action"`
+	ReplyObserved bool   `json:"matching_reply_observed"`
+	Count         int64  `json:"count"`
 }
 
 type TestOrderGroup struct {
@@ -88,7 +98,7 @@ func (q *TestReceiptQuery) ReviewObligations(ctx context.Context, binding string
 	if report.Unpublished, err = q.Unpublished(ctx, q.account); err != nil {
 		return TestObligations{}, err
 	}
-	if report.UnresolvedCommands, err = q.UnresolvedCommands(ctx, prefix); err != nil {
+	if err = q.reviewUnresolvedCommands(ctx, prefix, &report); err != nil {
 		return TestObligations{}, err
 	}
 	if err = q.reviewOpenOrders(ctx, prefix, &report); err != nil {
@@ -98,6 +108,36 @@ func (q *TestReceiptQuery) ReviewObligations(ctx context.Context, binding string
 		return TestObligations{}, err
 	}
 	return report, nil
+}
+
+// Count archive entries, not orders or distinct IDs. A matching reply can
+// be partial, accepted or unknown; it is not evidence of a final outcome.
+func (q *TestReceiptQuery) reviewUnresolvedCommands(ctx context.Context, prefix string, report *TestObligations) error {
+	rows, err := q.tx.QueryContext(ctx, `SELECT to_char(c.received_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD'),
+		c.stream_role,coalesce(c.action,''),
+		EXISTS (SELECT 1 FROM raw_stream_messages r
+			WHERE r.stream_key=$1||':reply' AND r.stream_role='reply' AND r.direction='out'
+			AND r.message_type='reply' AND r.parse_error IS NULL AND r.account_id=c.account_id
+			AND r.action=c.action AND r.body->>'action'=c.action AND c.message_id<>''
+			AND r.origin_message_id=c.message_id AND r.body->>'origin_message_id'=c.message_id),
+		count(*)
+		FROM (`+unresolvedCommandRows+`) c
+		GROUP BY 1,2,3,4 ORDER BY 1,2,3,4`, prefix, false)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	report.CommandGroups = []TestCommandGroup{}
+	for rows.Next() {
+		var g TestCommandGroup
+		if err := rows.Scan(&g.ArchiveDay, &g.Role, &g.Action, &g.ReplyObserved, &g.Count); err != nil {
+			return err
+		}
+		report.CommandGroups = append(report.CommandGroups, g)
+		report.UnresolvedCommandRows += g.Count
+	}
+	report.UnresolvedCommands = report.UnresolvedCommandRows > 0
+	return rows.Err()
 }
 
 // Count each order once, even if its reply was delivered more than once.

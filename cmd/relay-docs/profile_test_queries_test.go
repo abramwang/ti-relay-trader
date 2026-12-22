@@ -355,7 +355,8 @@ func checkHuaxinActiveOrderQuery(t *testing.T, db *sql.DB, client *redis.Client,
 	if err := repo.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{
 		StreamRef: ledger.StreamRef{Key: s.CmdTrade, ID: "1-0"}, SourceRef: ledger.SourceRef{OriginMessageID: "submit"},
 		Direction: "in", Role: "cmd.trade", MessageType: "command", Action: "order.submit",
-		AccountID: account, Body: []byte(cmd), BodyText: cmd,
+		ReceivedAt: time.Date(2026, 12, 21, 16, 0, 0, 0, time.UTC), // midnight in Shanghai, not the simulated trade date
+		AccountID:  account, Body: []byte(cmd), BodyText: cmd,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -379,6 +380,12 @@ func checkHuaxinActiveOrderQuery(t *testing.T, db *sql.DB, client *redis.Client,
 		}
 	}
 	probe(false)
+	group := ledger.TestCommandGroup{ArchiveDay: "2026-12-22", Role: "cmd.trade", Action: "order.submit", Count: 1}
+	before, err := redisstream.ReviewTestObligations(ctx, cfg, account)
+	if err != nil || !before.UnresolvedCommands || before.UnresolvedCommandRows != 1 ||
+		len(before.CommandGroups) != 1 || before.CommandGroups[0] != group {
+		t.Fatal("missing reply or wrong archive day", before.CommandGroups, err)
+	}
 	add(s.Reply, `{`+common+`,"message_type":"reply","message_id":"received","origin_message_id":"submit",
 		"action":"order.submit","status":"accepted","code":"OK","result_type":"order_action_receipt","payload":{`+target+`}}`)
 	probe(false) // An accepted command alone does not prove the order is working.
@@ -400,7 +407,9 @@ func checkHuaxinActiveOrderQuery(t *testing.T, db *sql.DB, client *redis.Client,
 		t.Fatal("active order blocked order inquiry", r)
 	}
 	report, err := redisstream.ReviewTestObligations(ctx, cfg, account)
-	if err != nil || !report.UnresolvedCommands || report.NonterminalOrders != 1 {
+	group.ReplyObserved = true
+	if err != nil || !report.UnresolvedCommands || report.NonterminalOrders != 1 || report.UnresolvedCommandRows != 1 ||
+		len(report.CommandGroups) != 1 || report.CommandGroups[0] != group {
 		t.Fatal("queries must not settle the open order", report, err)
 	}
 	// The query introduces a new order, but omits the pre-existing one. A

@@ -162,8 +162,14 @@ func (r *ProfileReview) UnresolvedCommands(ctx context.Context, prefix string) (
 
 func (r *ProfileReview) unresolvedCommands(ctx context.Context, prefix string, allowWorkingSubmit bool) (bool, error) {
 	var unresolved bool
-	err := r.tx.QueryRowContext(ctx, `WITH commands AS (
-		SELECT account_id, stream_role, action, body->>'message_id' AS message_id,
+	err := r.tx.QueryRowContext(ctx, `SELECT EXISTS(`+unresolvedCommandRows+`)`, prefix, allowWorkingSubmit).Scan(&unresolved)
+	return unresolved, err
+}
+
+// Use exactly the same unresolved rows for the gate and the read-only
+// breakdown. Only an explicit query preflight may set $2 (allow working).
+const unresolvedCommandRows = `WITH commands AS (
+		SELECT account_id, received_at, stream_role, action, body->>'message_id' AS message_id,
 			CASE WHEN action='order.batch.submit' THEN body->'payload'->'orders'
 				ELSE jsonb_build_array(body->'payload') END AS targets
 		FROM raw_stream_messages WHERE stream_key IN ($1||':cmd.query',$1||':cmd.trade')
@@ -208,7 +214,7 @@ func (r *ProfileReview) unresolvedCommands(ctx context.Context, prefix string, a
 		  AND e.body#>>'{payload,order_id}'=a.order_id::text AND m.body#>>'{payload,order_id}'=a.order_id::text
 		  AND e.body#>>'{payload,order_stream_id}'=a.order_stream_id AND m.body#>>'{payload,order_stream_id}'=a.order_stream_id
 	)
-	SELECT EXISTS(SELECT 1 FROM commands c WHERE NOT EXISTS (
+	SELECT c.account_id,c.received_at,c.stream_role,c.action,c.message_id FROM commands c WHERE NOT EXISTS (
 			SELECT 1 FROM raw_stream_messages r WHERE r.stream_key=$1||':reply'
 			AND r.account_id=c.account_id AND r.action=c.action AND r.parse_error IS NULL
 			AND r.origin_message_id=c.message_id AND r.body->>'origin_message_id'=r.origin_message_id
@@ -236,9 +242,7 @@ func (r *ProfileReview) unresolvedCommands(ctx context.Context, prefix string, a
 						SELECT 1 FROM orders o WHERE o.account_id=c.account_id AND o.is_terminal
 						AND o.gateway_order_id=t->>'gateway_order_id'
 						AND (o.origin_message_id=c.message_id OR c.action='order.cancel')))))
-		))`, prefix, allowWorkingSubmit).Scan(&unresolved)
-	return unresolved, err
-}
+		)`
 
 // Compare the retained history in numeric Redis ID order, in bounded pages.
 // The callback only reads Redis and never needs a second query on this tx.

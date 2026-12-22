@@ -283,7 +283,8 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	}
 	pulse(today)
 	current := review()
-	if len(current.Problems) != 0 || current.HeartbeatID == "" || current.HeartbeatRechecks != 0 || len(current.Unobserved) != 2 {
+	if len(current.Problems) != 0 || current.HeartbeatID == "" || current.HeartbeatRechecks != 0 || len(current.Unobserved) != 2 ||
+		current.Obligations.UnresolvedCommands || current.Obligations.UnresolvedCommandRows != 0 || len(current.Obligations.CommandGroups) != 0 {
 		t.Fatal("unexpected evidence", current, current.Commands)
 	}
 	pair := redisstream.TestBaselineSampleIDs{Asset: queries["asset"], Positions: queries["positions"]}
