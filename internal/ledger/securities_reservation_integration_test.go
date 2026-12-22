@@ -1,0 +1,152 @@
+package ledger
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"ti-relay-trader/internal/trading"
+)
+
+// Use separate schemas even for identical account/order keys. Publication
+// below records a synthetic stream ID in PG only; there is no Redis sender.
+func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
+	for _, env := range []string{"test", "production"} {
+		t.Run(env, func(t *testing.T) {
+			db, ctx := baselineRevisionDatabase(t)
+			files, err := os.ReadDir("../../migrations/postgres")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range files {
+				name := file.Name()
+				if name < "000054" || name >= "000073" || !strings.HasSuffix(name, ".up.sql") {
+					continue
+				}
+				raw, err := os.ReadFile("../../migrations/postgres/" + name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				execRevision(t, ctx, db, string(raw))
+			}
+			var name, day string
+			if err := db.QueryRowContext(ctx, `SELECT current_database(),(clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date::text`).Scan(&name, &day); err != nil {
+				t.Fatal(err)
+			}
+			const id = "00011122"
+			repo := NewRepository(db)
+			stream := "relay:test:v1:huaxin:" + id + ":cmd.trade"
+			store, err := repo.SecuritiesCommandStore(name)
+			binding := strings.Repeat("a", 64)
+			if env == "production" {
+				stream = strings.Replace(stream, ":test:", ":prod:", 1)
+				store, err = repo.ProductionSecuritiesCommandStore(name, map[string]SecuritiesProductionRoute{id: {StreamKey: stream, BindingSHA256: binding}})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.UpsertAccount(ctx, trading.Account{AccountID: id, BrokerID: "huaxin", Status: trading.AccountStatusEnabled, Enabled: true, TradingEnabled: true, Simulated: env == "test"}); err != nil {
+				t.Fatal(err)
+			}
+			execRevision(t, ctx, db, `INSERT INTO performance_fee_rules
+   (rule_id,account_id,version,status,effective_from,market,instrument_type,business_type,trade_side,commission_rate,minimum_commission)
+   VALUES ('buy',$1,1,'active',current_date-2,'SH','etf','S','B',0.00005,0.1),
+    ('sell',$1,2,'active',current_date-2,'SH','etf','S','S',0.00005,0.1)`, id)
+			now := time.Now().UTC()
+			var parent string
+			for _, side := range []string{"B", "S"} {
+				key := "key-" + side
+				o := trading.Order{AccountID: id, TradeDate: day, TradeSide: trading.TradeSide(side), Symbol: "515300", Exchange: "SH", OffsetType: "O", BusinessType: "S",
+					GatewayOrderID: "gw-" + side, ClientOrderID: "gw-" + side, IdempotencyKey: key, OriginMessageID: "msg-" + side, RequestID: "req-" + side, BasketID: "basket",
+					OrderQty: 100, LeavesQty: 100, LimitPrice: 1.243, Status: trading.OrderStatusCreated, GatewayStatus: trading.GatewayStatusAccepted, CreatedAt: now, LastUpdatedAt: now}
+				payload := trading.SubmitOrderRequest{AccountID: id, TradeDate: day, TradeSide: o.TradeSide, Symbol: o.Symbol, Exchange: o.Exchange, OffsetType: o.OffsetType, BusinessType: o.BusinessType,
+					GatewayOrderID: o.GatewayOrderID, ClientOrderID: o.ClientOrderID, IdempotencyKey: key, BasketID: o.BasketID, Qty: o.OrderQty, Price: o.LimitPrice}
+				raw, err := json.Marshal(map[string]any{"protocol": "relay.stream.v1", "message_type": "command", "action": "order.submit", "sent_at": now,
+					"message_id": o.OriginMessageID, "idempotency_key": key, "request_id": o.RequestID, "payload": payload})
+				if err != nil {
+					t.Fatal(err)
+				}
+				in := SecuritiesCommandIntent{Environment: env, AccountID: id, StreamKey: stream, Action: "order.submit", MessageID: o.OriginMessageID, IdempotencyKey: key, Body: string(raw)}
+				rev := revisionNow(t, ctx, db, id)
+				proof := ConditionalRegistration{Environment: env, GatewayID: id, Account: id, Request: payload, Order: o, Revision: rev, ValidUntil: now.Add(time.Minute), Session: "login", Generation: 1,
+					Day: day, CashAvailable: "125", Sellable: 100, InstrumentType: "etf",
+					Condition: OrderCondition{LedgerRevision: rev.AccountRevision, BaselineID: "ab", PolicyRevision: 1, FeeRuleID: "buy", FeeRuleVersion: 1, ParentCommandID: parent}}
+				deny := func(bad ConditionalRegistration, want error) {
+					t.Helper()
+					if _, created, e := store.RegisterConditional(ctx, in, &bad); created || !errors.Is(e, want) {
+						t.Fatal("unexpected admission", created, e)
+					}
+				}
+				if side == "B" {
+					if env == "production" {
+						deny(proof, ErrLedgerCaptureBinding)
+						if _, e := store.LookupConditional(ctx, id, key); !errors.Is(e, ErrLedgerCaptureBinding) {
+							t.Fatal(e)
+						}
+						execRevision(t, ctx, db, "INSERT INTO securities_production_publishers VALUES ($1,$2,$3)", id, stream, binding)
+					}
+					// Only the configured account's own policy applies.
+					execRevision(t, ctx, db, `INSERT INTO order_traffic_settings(scope,daily,per_second,cancel_bp,paused)
+      VALUES ('securities:'||$1||':'||$2,20,20,10000,true)`, map[string]string{"production": "test", "test": "production"}[env], id)
+					deny(proof, ErrOrderCondition)
+					execRevision(t, ctx, db, `INSERT INTO order_traffic_settings(scope,daily,per_second,cancel_bp) VALUES ($1,20,20,10000)`, "securities:"+env+":"+id)
+					bad := proof
+					bad.CashAvailable = "124.30"
+					deny(bad, ErrOrderCondition)
+				} else {
+					proof.Condition.FeeRuleID, proof.Condition.FeeRuleVersion = "sell", 2
+					bad := proof
+					bad.Sellable = 99
+					deny(bad, ErrOrderCondition)
+					bad = proof
+					bad.Condition.ParentCommandID = ""
+					deny(bad, ErrOrderCondition)
+				}
+				bad := proof
+				bad.Environment = map[string]string{"production": "test", "test": "production"}[env]
+				deny(bad, ErrLedgerCaptureBinding)
+				bad = proof
+				bad.GatewayID = "other"
+				deny(bad, ErrLedgerCaptureBinding)
+				bad = proof
+				bad.Request.Symbol = "510300"
+				deny(bad, ErrOrderCondition)
+				bad = proof
+				bad.Order.LimitPrice = 1
+				deny(bad, ErrOrderCondition)
+				record, created, err := store.RegisterConditional(ctx, in, &proof)
+				if err != nil || !created {
+					t.Fatal("registration", side, err)
+				}
+				if err = store.Claim(ctx, record); err != nil {
+					t.Fatal(err)
+				}
+				if err = store.Claim(ctx, record); !errors.Is(err, ErrSecuritiesCommandUncertain) {
+					t.Fatal(err)
+				}
+				receipt, err := store.LookupConditional(ctx, id, key)
+				if err != nil || receipt.Reservation.State != "unresolved" || receipt.Publication != "dispatch_unknown" || receipt.Order != payload {
+					t.Fatal(receipt, err)
+				}
+				if err = store.Complete(ctx, record, record.ID+"-0"); err != nil {
+					t.Fatal(err)
+				}
+				receipt, err = store.LookupConditional(ctx, id, key)
+				if err != nil || receipt.StreamKey != stream || receipt.Reservation.State != "held" || receipt.Condition != proof.Condition ||
+					side == "B" && (receipt.Reservation.Resource != "cash" || strings.TrimRight(receipt.Reservation.Amount, "0") != "124.4") ||
+					side == "S" && (receipt.Reservation.Resource != "sellable_qty" || receipt.Reservation.Amount != "100") {
+					t.Fatal(receipt, err)
+				}
+				execRevision(t, ctx, db, `UPDATE orders SET status='cancelled',is_terminal=true,leaves_qty=0,cancelled_qty=order_qty WHERE account_id=$1 AND gateway_order_id=$2`, id, o.GatewayOrderID)
+				receipt, err = store.LookupConditional(ctx, id, key)
+				if err != nil || receipt.Reservation.State != "released" {
+					t.Fatal(receipt, err)
+				}
+				parent = record.ID
+			}
+		})
+	}
+}

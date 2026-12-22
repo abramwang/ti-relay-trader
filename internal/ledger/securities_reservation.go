@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"ti-relay-trader/internal/trading"
@@ -14,7 +15,7 @@ import (
 )
 
 // OrderCondition never enters the OC payload. The client names the version;
-// the simulation reader supplies both the revision evidence and resources.
+// the account reader supplies both the revision evidence and resources.
 type OrderCondition struct {
 	BaselineID      string `json:"baseline_id"`
 	LedgerRevision  string `json:"ledger_revision"`
@@ -25,6 +26,8 @@ type OrderCondition struct {
 }
 
 type ConditionalRegistration struct {
+	Request                      trading.SubmitOrderRequest
+	Environment, GatewayID       string
 	Condition                    OrderCondition
 	Revision                     CurrentBaselineRevisionEvidence
 	ValidUntil                   time.Time
@@ -40,10 +43,18 @@ type ConditionalRegistration struct {
 var ErrOrderCondition = errors.New("conditional order requirements not met")
 
 func (s *SecuritiesCommandStore) RegisterConditional(ctx context.Context, in SecuritiesCommandIntent, r *ConditionalRegistration) (SecuritiesCommandRecord, bool, error) {
-	if s.environment != "test" || r == nil || in.Action != "order.submit" || in.StreamKey != "relay:test:v1:huaxin:"+in.AccountID+":cmd.trade" {
+	if r == nil || r.Environment != s.environment || in.Environment != s.environment || r.Account != in.AccountID ||
+		r.GatewayID != r.Account || in.Action != "order.submit" || in.StreamKey != s.conditionalStream(in.AccountID) {
 		return SecuritiesCommandRecord{}, false, ErrLedgerCaptureBinding
 	}
 	return s.register(ctx, in, false, r)
+}
+
+// The ordinary-day reader is single-account only. An explicit production
+// publisher binding in the same transaction is additionally mandatory.
+func (s *SecuritiesCommandStore) conditionalStream(account string) string {
+	scope := CurrentBaselineScope{Environment: s.environment, BrokerID: "huaxin", GatewayID: account}
+	return currentBaselineStreamPrefix(scope) + ":cmd.trade"
 }
 
 // A single protected child owns this account until a proven terminal outcome.
@@ -91,6 +102,21 @@ func bookFingerprint(ctx context.Context, tx *sql.Tx, account, day, except strin
 
 func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in SecuritiesCommandIntent) error {
 	c, o := r.Condition, r.Order
+	// The book, fee and sellable capacity were selected for this request.
+	// Neither the outgoing command nor the draft may price a different child.
+	var wire struct {
+		Payload   trading.SubmitOrderRequest `json:"payload"`
+		RequestID string                     `json:"request_id"`
+	}
+	req := r.Request
+	if json.Unmarshal([]byte(in.Body), &wire) != nil || wire.Payload != req || wire.RequestID != o.RequestID ||
+		req.AccountID != r.Account || req.TradeDate != r.Day || req.IdempotencyKey != in.IdempotencyKey ||
+		req.GatewayOrderID != o.GatewayOrderID || req.ClientOrderID != o.ClientOrderID || strings.TrimSpace(req.BasketID) != o.BasketID ||
+		req.Symbol != o.Symbol || req.Exchange != o.Exchange || req.TradeSide != o.TradeSide || req.BusinessType != o.BusinessType ||
+		req.OffsetType != o.OffsetType || req.Price != o.LimitPrice || req.Qty != o.OrderQty || o.LeavesQty != o.OrderQty ||
+		o.CumFilledQty != 0 || o.IsTerminal || o.Status != trading.OrderStatusCreated {
+		return ErrOrderCondition
+	}
 	if r.Account != in.AccountID || o.AccountID != in.AccountID || o.OriginMessageID != in.MessageID || o.IdempotencyKey != in.IdempotencyKey ||
 		o.TradeDate != r.Day || r.Session == "" || r.Generation <= 0 || c.LedgerRevision != r.Revision.AccountRevision ||
 		c.BaselineID == "" || !r.Revision.valid() || o.OrderQty <= 0 || (o.TradeSide != "B" && o.TradeSide != "S") ||
@@ -103,7 +129,9 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
 	if err := CheckReservedOrder(ctx, tx, r.Account, ""); err != nil {
 		return err
 	}
-	scope := traffic.Scope{Environment: "test", Account: r.Account, CounterTradeDate: true, Day: r.Day}
+	// Match orderflow's day basis: the ordinary simulator uses the verified
+	// login date, production retains the Shanghai trading-day clock.
+	scope := traffic.Scope{Environment: in.Environment, Account: r.Account, CounterTradeDate: in.Environment == "test", Day: r.Day}
 	policy, n, err := scope.Observe(ctx, tx)
 	if err != nil || n == nil || policy.Paused || policy.Revision != c.PolicyRevision ||
 		n.Orders+n.Cancels+2 > policy.Limits.Daily || (n.Cancels+1)*10000 > (n.Orders+1)*policy.Limits.CancelBP || n.Second >= policy.Limits.Second {

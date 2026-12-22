@@ -13,7 +13,7 @@ import (
 // recheck the revision under lock; an immutable read by itself holds nothing.
 func (w *DayWindow) Reservation(environment string, c ledger.OrderCondition, req trading.SubmitOrderRequest, now time.Time) (*ledger.ConditionalRegistration, error) {
 	m := w.Manifest
-	if m.Scope.AccountID != req.AccountID || m.Scope.Environment != environment || m.Scope.BrokerID != "huaxin" ||
+	if m.Scope.AccountID != req.AccountID || m.Scope.Environment != environment || m.Scope.BrokerID != "huaxin" || m.Scope.GatewayID != req.AccountID ||
 		m.Consistency.Coverage["policy"] != dayPolicy ||
 		m.Scope.TradeDate != strings.ReplaceAll(req.TradeDate, "-", "") || m.Scope.ConnectionGeneration == nil ||
 		m.ValidUntil == nil || !now.Before(*m.ValidUntil) || m.RevisionEvidence == nil || m.RevisionEvidence.AccountRevision != c.LedgerRevision ||
@@ -26,7 +26,7 @@ func (w *DayWindow) Reservation(environment string, c ledger.OrderCondition, req
 	if json.Unmarshal(m.Cash, &asset) != nil || asset.Cash == "" {
 		return nil, ledger.ErrOrderCondition
 	}
-	p := &ledger.ConditionalRegistration{Condition: c, Revision: *m.RevisionEvidence, Account: req.AccountID, Day: req.TradeDate,
+	p := &ledger.ConditionalRegistration{Environment: environment, GatewayID: m.Scope.GatewayID, Request: req, Condition: c, Revision: *m.RevisionEvidence, Account: req.AccountID, Day: req.TradeDate,
 		ValidUntil: *m.ValidUntil, Session: m.Scope.CounterSessionID, Generation: *m.Scope.ConnectionGeneration, CashAvailable: asset.Cash.String()}
 	if req.TradeSide == "S" {
 		cursor := ""

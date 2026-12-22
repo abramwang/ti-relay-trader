@@ -103,15 +103,10 @@
 
 ## C Chronos 当前账户基线
 
-**[盘后只读影子核验](OC_HUAXIN_QUERY_EVIDENCE_20261222.md#盘后只读影子核验)**：普通仿真四类 35 页同一登录，两户实盘仍是无编号旧页，生产修订标识、命令登记和预留表未安装。OC 沿用普通户字段，不回填；Relay 继续隔离双环境预留验证。未发布工具、未执行迁移。
+[普通仿真调仓](CHRONOS_SIMULATION_REBALANCE_RESPONSE_20261222.md)可用完整 open，不要求昨日 close；[盘后日单收尾](TRADING_DAY_WORKFLOW.md#盘后委托自动完结)不替代基线。Relay 实现，Chronos 验收（旧编号 CB1-CB5）。
 
-**[华鑫编号页同版核验](OC_HUAXIN_QUERY_EVIDENCE_20261222.md#华鑫编号页同版核验)：[9c589ef 已更新主站与普通仿真收件器](RUNTIME_PROCESSES.md#12月22日华鑫编号页同版核验)。** 旧版无编号底仓保留兼容。位点及固定样本复核通过，下一交易日验普通户新增回报和收件推进。未切换生产旧收件循环、未替换定时任务包。生产实际来源只读验证、命令登记与预留仍是后续独立任务。
-
-Relay 实现，Chronos 独立验收（旧编号 CB1-CB5）。[普通仿真调仓](CHRONOS_SIMULATION_REBALANCE_RESPONSE_20261222.md)可用完整 open 编制计划，不要求昨日 close；[盘后日单收尾](TRADING_DAY_WORKFLOW.md#盘后委托自动完结)不替代基线。
-
-- 已发布：[来源核对及编号页](OC_HUAXIN_QUERY_EVIDENCE_20261222.md)、[当日基线](RUNTIME_PROCESSES.md#12月22日普通仿真当前基线发布)。限普通仿真无活动委托的现货，旧缺口单列。12 月 22 日 14:25 [Relay 双页长复读及摘要](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日当前基线联调)通过，Chronos 仅验过期。C4 固定版本复读、外部变更失效单独验证；Chronos 用标准接口按需刷新，不预约人工采集。
-- [SDK 0.1.49 与条件单账户绑定](RUNTIME_PROCESSES.md#12月22日条件单账户绑定)已上线。12 月 23 日起 8 条预算及 100% 撤单设置已核实，盘中另验当日额度与真实回报。沪深按同一目录规则验收。
-- C5 单笔与[串行子单](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#条件单笔与原命令取回)已通过隔离验证；接续前须上笔终态与成交一致，更新执行依据。全站降级另核，不自动打开策略。 上实盘前由 Relay 补齐生产来源与统一命令登记、预留接线；同版双作用域回放及实盘只读影子验证通过后另行按户授权。
+- [9c589ef 已更新主站和普通仿真收件器](RUNTIME_PROCESSES.md#12月22日华鑫编号页同版核验)，[当日基线](RUNTIME_PROCESSES.md#12月22日普通仿真当前基线发布)及 [SDK 0.1.49](RUNTIME_PROCESSES.md#12月22日条件单账户绑定)已上线。待验新回包、固定 ID 复读与失效、[串行接续](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#条件单笔与原命令取回)。
+- [盘后只读核验](OC_HUAXIN_QUERY_EVIDENCE_20261222.md#盘后只读影子核验)：普通仿真 35 页同一登录，实盘两户仍为旧无编号页。[同版预留与取回](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#仿真转实盘只换账户绑定不换调仓逻辑)通过隔离回归，待部署。生产须另验 OC 编号来源、修订及命令登记迁移、收件切换与全入口预留，再按户授权。
 
 | 顺序 | 目标 | 交付边界 |
 | --- | --- | --- |

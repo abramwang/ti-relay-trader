@@ -39,14 +39,14 @@ func checkConditionalOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 		t.Fatal(err)
 	}
 	stream := redisstream.NewStreams(h.receiver.Accounts[0].StreamPrefix).CmdTrade
-	proof := func() *ledger.ConditionalRegistration {
+	proof := func(request trading.SubmitOrderRequest) *ledger.ConditionalRegistration {
 		conn := h.cache.Conn()
 		defer conn.Close()
 		v, err := redisstream.ReadHuaxinOrderTraffic(ctx, h.db, conn, h.receiver, id, h.verify)
 		if err != nil || !v.Complete {
 			t.Fatal(v, err)
 		}
-		return &ledger.ConditionalRegistration{Account: id, Session: v.Session, Generation: v.Generation, Day: v.TradeDate, CashAvailable: "800", Sellable: 100,
+		return &ledger.ConditionalRegistration{Environment: "test", GatewayID: id, Request: request, Account: id, Session: v.Session, Generation: v.Generation, Day: v.TradeDate, CashAvailable: "800", Sellable: 100,
 			Revision: v.Revision, ValidUntil: time.Now().Add(30 * time.Second), Condition: ledger.OrderCondition{BaselineID: "ab-example", LedgerRevision: v.Revision.AccountRevision,
 				PolicyRevision: v.PolicyRevision, FeeRuleID: "buy", FeeRuleVersion: 1}}
 	}
@@ -83,7 +83,7 @@ func checkConditionalOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 		}
 		return out.Data
 	}
-	p := proof()
+	p := proof(order)
 	bad := *p
 	bad.CashAvailable = "124.30"
 	send(order, &bad, false)
@@ -169,8 +169,8 @@ assert b.replayed and a.message_id == b.message_id and a.raw["reservation"] == b
 		t.Fatal(b)
 	}
 	send(second, p, false)
-	p2 := proof()
 	second.TradeSide = "S"
+	p2 := proof(second)
 	p2.Condition.FeeRuleID, p2.Condition.FeeRuleVersion = "sell", 2
 	send(second, p2, false)
 	p2.Condition.ParentCommandID = a.CommandID
@@ -201,7 +201,7 @@ assert b.replayed and a.message_id == b.message_id and a.raw["reservation"] == b
 	repo := ledger.NewRepository(h.db)
 	third := order
 	third.GatewayOrderID, third.ClientOrderID, third.IdempotencyKey = "three", "three", "intent-three"
-	stale := proof()
+	stale := proof(third)
 	stale.Condition.ParentCommandID = parent.CommandID
 	// A late fee changes the revision, but not the closed order/fill book.
 	if err := repo.UpsertOrderFeeRecord(ctx, ledger.OrderFeeRecord{
@@ -212,7 +212,7 @@ assert b.replayed and a.message_id == b.message_id and a.raw["reservation"] == b
 		t.Fatal(err)
 	}
 	send(third, stale, false)
-	p3 := proof()
+	p3 := proof(third)
 	if p3.Revision.AccountRevision == stale.Revision.AccountRevision {
 		t.Fatal("late order fee did not invalidate the old revision")
 	}
@@ -236,10 +236,10 @@ assert b.replayed and a.message_id == b.message_id and a.raw["reservation"] == b
 	if err := repo.CreateOrder(ctx, outside); err != nil {
 		t.Fatal(err)
 	}
-	p4 := proof()
-	p4.Condition.ParentCommandID = last.CommandID
 	fourth := order
 	fourth.GatewayOrderID, fourth.ClientOrderID, fourth.IdempotencyKey = "four", "four", "intent-four"
+	p4 := proof(fourth)
+	p4.Condition.ParentCommandID = last.CommandID
 	send(fourth, p4, false)
 	rows, err := h.cache.XRange(ctx, stream, "-", "+").Result()
 	if err != nil || len(rows) != 3 {

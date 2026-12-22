@@ -91,7 +91,7 @@ func TestHuaxinOrdinaryDayParity(t *testing.T) {
 		req := trading.SubmitOrderRequest{AccountID: account, TradeDate: r.TradeDate, TradeSide: "S", Symbol: "000001", Exchange: "SZ"}
 		c := ledger.OrderCondition{BaselineID: m.BaselineID, LedgerRevision: "8"}
 		p, err := w.Reservation(m.Scope.Environment, c, req, now)
-		if err != nil || p.Sellable != 0 || p.CashAvailable == "" {
+		if err != nil || p.Sellable != 0 || p.CashAvailable == "" || p.Environment != m.Scope.Environment || p.GatewayID != account || p.Request != req {
 			t.Fatal(p, err)
 		}
 		other := paper

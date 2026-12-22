@@ -285,11 +285,6 @@ func (s *SecuritiesCommandStore) register(ctx context.Context, in SecuritiesComm
 	if err = s.check(ctx, tx); err != nil {
 		return SecuritiesCommandRecord{}, false, err
 	}
-	if reservation != nil {
-		if err = reservation.prepare(ctx, tx, in); err != nil {
-			return SecuritiesCommandRecord{}, false, err
-		}
-	}
 	columns, values := "", ""
 	args := []any{in.Environment, in.AccountID, in.StreamKey, in.Action, in.MessageID, in.IdempotencyKey, in.Body, body, intent}
 	if s.environment == "production" {
@@ -298,6 +293,11 @@ func (s *SecuritiesCommandStore) register(ctx context.Context, in SecuritiesComm
 		}
 		columns, values = ",production_binding_sha256", ",$10"
 		args = append(args, s.routes[in.AccountID].BindingSHA256)
+	}
+	if reservation != nil {
+		if err = reservation.prepare(ctx, tx, in); err != nil {
+			return SecuritiesCommandRecord{}, false, err
+		}
 	}
 	var id string
 	err = tx.QueryRowContext(ctx, `INSERT INTO securities_command_intents(environment,account_id,stream_key,action,message_id,idempotency_key,body_text,body_sha256,intent_sha256`+columns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9`+values+`) ON CONFLICT DO NOTHING RETURNING command_id::text`, args...).Scan(&id)

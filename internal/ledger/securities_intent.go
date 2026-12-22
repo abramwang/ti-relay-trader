@@ -44,7 +44,7 @@ type ConditionalReceipt struct {
 
 func (s *SecuritiesCommandStore) LookupConditional(ctx context.Context, account, key string) (ConditionalReceipt, error) {
 	var v ConditionalReceipt
-	if s.environment != "test" {
+	if !validBaselineText(account) || !validBaselineText(key) {
 		return v, ErrLedgerCaptureBinding
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -55,7 +55,13 @@ func (s *SecuritiesCommandStore) LookupConditional(ctx context.Context, account,
 	if err = s.check(ctx, tx); err != nil {
 		return v, err
 	}
-	r, err := scanSecuritiesCommand(tx.QueryRowContext(ctx, securitiesCommandSelect+`WHERE i.account_id=$1 AND i.environment='test' AND i.action='order.submit' AND i.idempotency_key=$2`, account, key))
+	stream := s.conditionalStream(account)
+	if s.environment == "production" {
+		if err = s.matchProductionRoute(ctx, tx, account, stream); err != nil {
+			return v, err
+		}
+	}
+	r, err := scanSecuritiesCommand(tx.QueryRowContext(ctx, securitiesCommandSelect+`WHERE i.account_id=$1 AND i.environment=$3 AND i.action='order.submit' AND i.idempotency_key=$2`, account, key, s.environment))
 	if err != nil {
 		return v, err
 	}
@@ -63,7 +69,7 @@ func (s *SecuritiesCommandStore) LookupConditional(ctx context.Context, account,
 		Payload   trading.SubmitOrderRequest `json:"payload"`
 		RequestID string                     `json:"request_id"`
 	}
-	if json.Unmarshal([]byte(r.Body), &wire) != nil || wire.Payload.AccountID != account || wire.Payload.IdempotencyKey != key {
+	if r.StreamKey != stream || json.Unmarshal([]byte(r.Body), &wire) != nil || wire.Payload.AccountID != account || wire.Payload.IdempotencyKey != key {
 		return v, ErrCurrentBaselineCorrupt
 	}
 	v.AccountID, v.CommandID, v.MessageID, v.StreamID, v.Publication, v.Order = account, r.ID, r.MessageID, r.StreamID, r.State, wire.Payload
