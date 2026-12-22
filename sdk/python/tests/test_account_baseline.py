@@ -9,7 +9,7 @@ import unittest
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
-from relay_sdk import AccountBaselineReadError, RelayCapabilityError, RelayClient, retry_decision
+from relay_sdk import AccountBaselineReadError, RelayCapabilityError, RelayClient, RelayError, retry_decision
 from relay_sdk.account_baseline import _canonical
 
 
@@ -104,6 +104,141 @@ class BaselineOpener:
         if self.wire_mutate:
             raw = self.wire_mutate(path, raw)
         return Response(raw)
+
+
+class RefreshOpener(BaselineOpener):
+    actions = {"orders": ("order.list.query", "order_page"), "fills": ("fill.list.query", "fill_page"),
+               "asset": ("account.asset.query", "asset_page"), "positions": ("account.positions.query", "position_page"),
+               "fees": ("fee.list.query", "fee_page")}
+
+    def __init__(self):
+        super().__init__(count=2)
+        self.posts, self.statuses = [], []
+        self.receipt_change, self.result_change = {}, {}
+        self.environment = "test"
+
+    def open(self, request, timeout=None):
+        url = urlsplit(request.full_url)
+        if url.path == "/v1/accounts/a/status":
+            assert request.get_method() == "GET"
+            data = {"version": "relay.trading.v1alpha1", "status": "ok",
+                    "capabilities": ["accounts.query_refresh.v1", "accounts.current_baseline.v1"],
+                    "dependencies": {k: {"status": "ok", "configured": True}
+                                     for k in ("database", "redis", "worker", "event_bridge")},
+                    "account": {"account_id": "a", "broker_id": "huaxin", "gateway_id": "g",
+                                "environment": self.environment, "asset_class": "securities",
+                                "enabled": True, "trading_enabled": False, "simulated": True}}
+        elif request.get_method() == "POST":
+            kind = url.path.split("/")[-2]
+            assert url.path == f"/v1/accounts/a/{kind}/refresh" and request.data is None
+            request_id = request.get_header("X-request-id")
+            self.posts.append((kind, request_id, url.query))
+            data = {"request_id": request_id or "generated", "account_id": "a", "action": self.actions[kind][0],
+                    "message_id": "query-" + kind, **self.receipt_change}
+        elif url.path.startswith("/v1/command-status/"):
+            assert request.get_method() == "GET" and url.query == "account_id=a"
+            kind = url.path.split("query-")[-1]
+            self.statuses.append(kind)
+            action, result = self.actions[kind]
+            data = {"origin_message_id": "query-" + kind, "account_id": "a", "action": action,
+                    "expected_result_type": result, "state": "completed", "terminal": True,
+                    "success": True, "contradictory": False, "terminal_count": 1, **self.result_change}
+        else:
+            return super().open(request, timeout)
+        return Response(encode({"ok": True, "data": data}))
+
+
+class AccountRefreshTests(unittest.TestCase):
+    def setUp(self):
+        self.opener = RefreshOpener()
+        self.client = RelayClient(account_id="a", opener=self.opener)
+        self.ids = {}
+
+    def collect(self, **kwargs):
+        opts = dict(expected_environment="test", trade_date="2026-11-19", request_prefix="plan.12:one",
+                    on_receipt=lambda kind, r: self.ids.update({kind: r.message_id}))
+        return self.client.refresh_account_baseline(**{**opts, **kwargs})
+
+    def test_collect_and_reread_exact_group(self):
+        snapshot = self.collect()
+        kinds = ["orders", "fills", "asset", "positions"]
+        self.assertEqual(self.opener.posts, [(k, "plan.12:one-" + k, "trade_date=20261119") for k in kinds])
+        self.assertEqual(self.opener.statuses, kinds)
+        self.assertEqual(self.ids, {k: "query-" + k for k in kinds})
+        self.assertEqual(snapshot.validity["status"], "current")
+        self.assertEqual(self.client.get_account_baseline(
+            expected_environment="test", baseline_id=snapshot.baseline_id, expected_query_ids=self.ids,
+        ).manifest, snapshot.manifest)
+        self.assertEqual(len(self.opener.posts), 4)
+
+    def test_other_group_never_supplies_current(self):
+        def change(path, data, _):
+            if path.endswith("/current"):
+                data["queries"][0]["origin_message_id"] = "another-client"
+        self.opener.mutate = change
+        with self.assertRaises(AccountBaselineReadError) as exc:
+            self.collect()
+        self.assertEqual(exc.exception.code, "ACCOUNT_BASELINE_QUERY_MISMATCH")
+        self.assertEqual(len(self.opener.posts), 4)
+        self.assertEqual(len(exc.exception.responses), 1)
+
+    def test_bad_request_before_any_post(self):
+        for prefix in ("", None, "hx", "hx-x", "bad\nvalue", "a" * 119):
+            with self.subTest(prefix=prefix), self.assertRaises(ValueError):
+                self.collect(request_prefix=prefix)
+        for kwargs in ({"trade_date": "20260229"}, {"trade_date": None}, {"on_receipt": None}):
+            with self.assertRaises(ValueError):
+                self.collect(**kwargs)
+        for changes in ({"request_id": "bad\r\nkey"}, {"request_id": "hx-other"},
+                        {"request_id": 42}, {"request_id": "1" * 129}, {"account_id": ""}):
+            with self.assertRaises(ValueError):
+                self.client.refresh_orders(**changes)
+        for ids in ({}, {"orders": "x"}, {k: "same" for k in ("orders", "fills", "asset", "positions")}):
+            with self.assertRaises(ValueError):
+                self.client.get_current_account_baseline(expected_environment="test", trade_date="20261119",
+                                                         expected_query_ids=ids)
+        self.opener.environment = "production"
+        with self.assertRaises(RelayError):
+            self.collect()
+        self.assertFalse(self.opener.posts)
+
+    def test_receipt_must_be_saved_before_polling(self):
+        def abort(kind, receipt):
+            self.assertEqual(kind, "orders")
+            raise RuntimeError("caller could not persist")
+        with self.assertRaises(RuntimeError):
+            self.collect(on_receipt=abort)
+        self.assertEqual(len(self.opener.posts), 1)
+        self.assertFalse(self.opener.statuses)
+
+    def test_no_reissue_or_next_command_on_uncertainty(self):
+        for changes in ({"replayed": True}, {"request_id": "other"}, {"account_id": "other"},
+                        {"action": "fill.list.query"}, {"message_id": None}):
+            self.opener.posts.clear()
+            self.opener.receipt_change = changes
+            with self.subTest(changes=changes), self.assertRaises(RelayError):
+                self.collect()
+            self.assertEqual(len(self.opener.posts), 1)
+            self.assertFalse(self.opener.statuses)
+        self.opener.receipt_change = {}
+        for changes in ({"success": False}, {"terminal_count": 2}, {"terminal_count": True},
+                        {"contradictory": True}, {"expected_result_type": "asset_page"},
+                        {"replies": [{"account_id": "a", "request_id": "wrong"}]}):
+            self.opener.posts.clear()
+            self.opener.result_change = changes
+            with self.subTest(changes=changes), self.assertRaises(RelayError):
+                self.collect()
+            self.assertEqual(len(self.opener.posts), 1)
+
+    def test_single_refresh_has_no_implicit_followup(self):
+        receipt = self.client.refresh_fees(request_id="a"*128, trade_date="20261119")
+        self.assertEqual(self.opener.posts, [("fees", "a"*128, "trade_date=20261119")])
+        self.assertFalse(self.opener.statuses)
+        with self.assertRaises(RelayError):
+            self.client.wait_for_refresh(receipt, account_id="another")
+        self.assertTrue(self.client.wait_for_refresh(receipt).success)
+        self.client.refresh_positions()
+        self.assertEqual(self.opener.posts[-1], ("positions", None, ""))
 
 
 class AccountBaselineTests(unittest.TestCase):

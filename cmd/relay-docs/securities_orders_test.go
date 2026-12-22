@@ -149,13 +149,20 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal) {
 	// returns the exact request it encoded. Reuse that body against the same handler.
 	sdk := func(action, response string) string {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", "0.1.46", action)
-		cmd.Stdin = strings.NewReader(response)
-		body, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("%s: %v: %s", action, err, body)
+		var previous string
+		for _, version := range []string{"0.1.46", "0.1.47"} {
+			cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", version, action)
+			cmd.Stdin = strings.NewReader(response)
+			body, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("SDK %s %s: %v: %s", version, action, err, body)
+			}
+			if previous != "" && string(body) != previous {
+				t.Fatalf("SDK %s changed %s encoding", version, action)
+			}
+			previous = string(body)
 		}
-		return string(body)
+		return previous
 	}
 	for _, action := range []string{"submit", "cancel"} {
 		body := fmt.Sprintf(`{"action":%q,"id":"12345678123456781234567812345678"}`, action)

@@ -163,6 +163,7 @@ def verify_archive_contents(archive: Path, version: str) -> None:
         f"{package_root}/relay_sdk/errors.py",
         f"{package_root}/relay_sdk/streaming.py",
         f"{package_root}/relay_sdk/position_baseline.py",
+        f"{package_root}/relay_sdk/account_baseline.py",
         f"{package_root}/relay_sdk/order_traffic.py",
         f"{package_root}/tests/test_client.py",
         f"{package_root}/tests/test_pagination.py",
@@ -171,11 +172,21 @@ def verify_archive_contents(archive: Path, version: str) -> None:
         f"{package_root}/tests/test_fee_rules.py",
         f"{package_root}/tests/test_order_traffic.py",
         f"{package_root}/tests/test_position_baseline.py",
+        f"{package_root}/tests/test_account_baseline.py",
     }
+    # A passing source tree must not mask a stale strategy download.
+    for folder in ("relay_sdk", "tests"):
+        required.update(f"{package_root}/{path.relative_to(SDK_DIR)}"
+                        for path in (SDK_DIR / folder).rglob("*.py"))
     with tarfile.open(archive, "r:gz") as tar:
         names = set(tar.getnames())
-    missing = sorted(required - names)
-    require(not missing, f"archive missing files: {missing}")
+        missing = sorted(required - names)
+        require(not missing, f"archive missing files: {missing}")
+        for name in sorted(required):
+            source = SDK_DIR / Path(name).relative_to(package_root)
+            member = tar.getmember(name)
+            require(member.isfile() and tar.extractfile(member).read() == source.read_bytes(),
+                    f"archive differs from source: {name}")
     forbidden = sorted(name for name in names if "__pycache__" in name or name.endswith((".pyc", ".pyo")))
     require(not forbidden, f"archive contains generated files: {forbidden[:5]}")
 

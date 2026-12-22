@@ -62,7 +62,7 @@ class ScriptedClient(RelayClient):
         self.responder = responder
         self.calls: list[tuple[str, str, Mapping[str, Any]]] = []
 
-    def _request_envelope(self, method, path, *, query=None, json_body=None):
+    def _request_envelope(self, method, path, *, query=None, json_body=None, headers=None):
         normalized_query = dict(query or {})
         self.calls.append((method, path, normalized_query))
         return self.responder(method, path, normalized_query)

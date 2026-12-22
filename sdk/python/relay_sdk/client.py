@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import socket
@@ -60,12 +61,20 @@ from .position_baseline import (
     invalid_baseline,
     position_baseline_digest,
 )
-from .account_baseline import AccountBaselineSnapshot, MAX_BYTES as BASELINE_MAX_BYTES, read_account_baseline
+from .account_baseline import (
+    AccountBaselineSnapshot, CAPABILITY as BASELINE_CAPABILITY, MAX_BYTES as BASELINE_MAX_BYTES,
+    QUERY_ACTIONS, read_account_baseline,
+)
 from .order_traffic import check_scope, validate_traffic
 
 
 TERMINAL_STATUSES = {"filled", "cancelled", "rejected"}
-SDK_VERSION = "0.1.46"
+SDK_VERSION = "0.1.47"
+_REFRESH_ACTIONS = {**QUERY_ACTIONS, "fees": "fee.list.query"}
+_REFRESH_RESULTS = {
+    "account.asset.query": "asset_page", "account.positions.query": "position_page",
+    "order.list.query": "order_page", "fill.list.query": "fill_page", "fee.list.query": "fee_page",
+}
 TRADING_SCHEMA_VERSION = "relay.trading.v1alpha1"
 JOB_STATUS_ALIASES = {"completed": "succeeded"}
 _DAILY_JOBS = {"pre_open_init", "post_close_capture", "post_close_settlement", "performance_daily", "performance_canonical"}
@@ -674,10 +683,11 @@ class RelayClient:
     def get_account_baseline(
         self, account_id: str | None = None, *, baseline_id: str,
         expected_environment: str, trade_date: str | None = None,
+        expected_query_ids: Mapping[str, str] | None = None,
         page_size: int = 500, max_pages: int = 1000,
         max_rows: int = 100000, max_bytes: int = BASELINE_MAX_BYTES,
     ) -> AccountBaselineSnapshot:
-        """Draft GET-only fixed-ID reader; requires the unpublished current capability.
+        """GET-only fixed-ID reader; optionally pin the four original query IDs.
 
         Read every resource and final validity without resolving latest, refreshing
         the counter, or granting execution. Errors retain all received evidence.
@@ -687,19 +697,59 @@ class RelayClient:
         return read_account_baseline(
             self, self._resolve_account(account_id), baseline_id=baseline_id,
             trade_date=trade_date, expected_environment=expected_environment,
+            expected_query_ids=expected_query_ids,
             page_size=page_size, max_pages=max_pages, max_rows=max_rows, max_bytes=max_bytes,
         )
 
     def get_current_account_baseline(
         self, account_id: str | None = None, *, trade_date: str,
         expected_environment: str, page_size: int = 500, max_pages: int = 1000,
+        expected_query_ids: Mapping[str, str] | None = None,
         max_rows: int = 100000, max_bytes: int = BASELINE_MAX_BYTES,
     ) -> AccountBaselineSnapshot:
-        """Draft strict reader: resolve current once, then pin all reads to its ID."""
+        """Resolve current once, optionally verifying resource -> original command message ID."""
         return read_account_baseline(
             self, self._resolve_account(account_id), trade_date=trade_date,
+            expected_query_ids=expected_query_ids,
             expected_environment=expected_environment, page_size=page_size,
             max_pages=max_pages, max_rows=max_rows, max_bytes=max_bytes,
+        )
+
+    def refresh_account_baseline(
+        self, account_id: str | None = None, *, trade_date: str, expected_environment: str,
+        request_prefix: str, on_receipt: Callable[[str, CommandReceipt], None],
+    ) -> AccountBaselineSnapshot:
+        """Explicitly collect four sequential queries and read exactly their baseline.
+
+        Use a fresh, persisted prefix per run. Save each receipt in on_receipt
+        before its status is polled. Failure never starts another group.
+        """
+        if (not callable(on_receipt) or not isinstance(request_prefix, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,117}", request_prefix)
+                or (request_prefix + "-").startswith("hx-")):
+            raise ValueError("a receipt handler and a fresh 1..118 character request prefix are required")
+        if not trade_date:
+            raise ValueError("trade_date is required")
+        status = self.get_account_status(
+            account_id, expected_environment=expected_environment,
+            required_capabilities=("accounts.query_refresh.v1", BASELINE_CAPABILITY),
+        )
+        if status.status != "ok" or not status.account.enabled:
+            raise RelayError("account unavailable for refresh", code="ACCOUNT_REFRESH_UNAVAILABLE")
+        selected = status.account.account_id
+        ids: dict[str, str] = {}
+        # The last four commands must be contiguous. A replay is not a new observation.
+        for kind in ("orders", "fills", "asset", "positions"):
+            receipt = self._refresh(kind, selected, f"{request_prefix}-{kind}", trade_date)
+            on_receipt(kind, receipt)
+            if receipt.replayed or receipt.message_id in ids.values():
+                raise RelayError("not a fresh query group", code="REFRESH_GROUP_REUSED",
+                                 request_id=receipt.request_id, raw_response=receipt.raw)
+            ids[kind] = receipt.message_id
+            self.wait_for_refresh(receipt, account_id=selected)
+        return self.get_current_account_baseline(
+            selected, trade_date=trade_date, expected_environment=expected_environment,
+            expected_query_ids=ids,
         )
 
     def get_positions_raw(self, account_id: str | None = None, *, refresh: bool = False) -> list[Position]:
@@ -708,45 +758,68 @@ class RelayClient:
         return self.get_positions(account_id, enrich=False, refresh=refresh)
 
     def _refresh_current_positions(self, account_id: str) -> None:
-        # Only the status read may repeat. This deadline bounds waiting, not the age of ledger rows.
-        action = "account.positions.query"
         receipt = self.refresh_positions(account_id)
-        if receipt.account_id != account_id or receipt.action != action or not receipt.message_id:
+        if receipt.action != _REFRESH_ACTIONS["positions"]:
             raise RelayError("unverified positions refresh receipt", code="INVALID_REFRESH_RECEIPT",
                              raw_response=receipt.raw)
-        deadline = time.monotonic() + 60
+        self.wait_for_refresh(receipt, account_id=account_id)
+
+    def wait_for_refresh(
+        self, receipt: CommandReceipt, *, account_id: str | None = None, timeout: float = 60,
+    ) -> CommandStatus:
+        """Poll only this refresh's status. Never repeat a POST or select another account."""
+        account_id = self.account_id if account_id is None else account_id
+        action = receipt.action
+        if (not account_id or receipt.account_id != account_id or action not in _REFRESH_RESULTS or
+                not receipt.message_id or receipt.message_id.strip() != receipt.message_id):
+            raise RelayError("unverified refresh receipt", code="INVALID_REFRESH_RECEIPT",
+                             raw_response=receipt.raw)
+        if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be a positive finite number")
+        # Preserve existing error codes for get_positions_raw(refresh=True).
+        prefix = "POSITION" if action == _REFRESH_ACTIONS["positions"] else "QUERY"
+        deadline = time.monotonic() + timeout
         while True:
             result = self.get_command_status(receipt.message_id, account_id=account_id)
-            if (result.state == "completed" and result.terminal and result.success and not result.contradictory
+            if (result.state == "completed" and result.raw.get("terminal") is True and result.raw.get("success") is True
+                    and result.raw.get("contradictory", False) is False and type(result.raw.get("terminal_count")) is int
                     and result.account_id == account_id and result.action == action
-                    and result.expected_result_type == "position_page" and result.terminal_count == 1):
-                return
+                    and result.expected_result_type == _REFRESH_RESULTS[action] and result.terminal_count == 1
+                    and all(not r.request_id or not receipt.request_id or r.request_id == receipt.request_id
+                            for r in result.replies)):
+                return result
             if (result.state not in ("pending", "partial") or result.terminal or result.success
-                    or result.contradictory or result.terminal_count or result.action not in ("", action)):
-                raise RelayError(f"positions refresh not confirmed: {receipt.message_id} ({result.state})",
-                                 code="POSITION_REFRESH_FAILED", raw_response=result.raw)
+                    or result.contradictory or result.terminal_count or result.action not in ("", action)
+                    or result.expected_result_type not in ("", _REFRESH_RESULTS[action])):
+                raise RelayError(f"{action} not confirmed: {receipt.message_id} ({result.state})",
+                                 code=f"{prefix}_REFRESH_FAILED", raw_response=result.raw)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RelayTimeoutError(f"positions refresh still pending: {receipt.message_id}",
-                                        code="POSITION_REFRESH_PENDING", raw_response=result.raw)
+                raise RelayTimeoutError(f"{action} still pending: {receipt.message_id}",
+                                        code=f"{prefix}_REFRESH_PENDING", raw_response=result.raw)
             time.sleep(min(0.5, remaining))
 
-    def refresh_asset(self, account_id: str | None = None) -> CommandReceipt:
-        return self._refresh("asset", account_id)
+    def refresh_asset(self, account_id: str | None = None, *, request_id: str | None = None,
+                      trade_date: str | None = None) -> CommandReceipt:
+        return self._refresh("asset", account_id, request_id, trade_date)
 
-    def refresh_positions(self, account_id: str | None = None) -> CommandReceipt:
-        return self._refresh("positions", account_id)
+    def refresh_positions(self, account_id: str | None = None, *, request_id: str | None = None,
+                          trade_date: str | None = None) -> CommandReceipt:
+        return self._refresh("positions", account_id, request_id, trade_date)
 
-    def refresh_orders(self, account_id: str | None = None) -> CommandReceipt:
-        return self._refresh("orders", account_id)
+    def refresh_orders(self, account_id: str | None = None, *, request_id: str | None = None,
+                       trade_date: str | None = None) -> CommandReceipt:
+        return self._refresh("orders", account_id, request_id, trade_date)
 
-    def refresh_fills(self, account_id: str | None = None) -> CommandReceipt:
-        return self._refresh("fills", account_id)
+    def refresh_fills(self, account_id: str | None = None, *, request_id: str | None = None,
+                      trade_date: str | None = None) -> CommandReceipt:
+        return self._refresh("fills", account_id, request_id, trade_date)
 
-    def refresh_fees(self, account_id: str | None = None) -> CommandReceipt:
+    def refresh_fees(self, account_id: str | None = None, *, request_id: str | None = None,
+                     trade_date: str | None = None) -> CommandReceipt:
         """Ask OC for order-level fees for its current broker trading day."""
 
-        return self._refresh("fees", account_id)
+        return self._refresh("fees", account_id, request_id, trade_date)
 
     def get_command_status(self, origin_message_id: str, *, account_id: str | None = None) -> CommandStatus:
         """Read one command's archived replies. Profile servers require an account.
@@ -3260,9 +3333,27 @@ class RelayClient:
             if callback(event) is False:
                 return
 
-    def _refresh(self, kind: str, account_id: str | None) -> CommandReceipt:
-        account_id = self._resolve_account(account_id)
-        data = self._request("POST", f"/v1/accounts/{parse.quote(account_id)}/{kind}/refresh")
+    def _refresh(self, kind: str, account_id: str | None, request_id: str | None,
+                 trade_date: str | None) -> CommandReceipt:
+        account_id = self.account_id if account_id is None else account_id
+        if (not isinstance(account_id, str) or not account_id or account_id != account_id.strip() or
+                account_id in (".", "..") or any(c in account_id for c in "/%?#")):
+            raise ValueError("invalid account_id")
+        if request_id is not None and (not isinstance(request_id, str) or request_id.startswith("hx-")
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", request_id)):
+            raise ValueError("invalid or reserved refresh request_id")
+        query = None
+        if trade_date is not None:
+            if not isinstance(trade_date, str) or not re.fullmatch(r"[0-9]{4}(?:[0-9]{4}|-[0-9]{2}-[0-9]{2})", trade_date):
+                raise ValueError("trade_date must be YYYYMMDD or YYYY-MM-DD")
+            query = {"trade_date": canonical_date(trade_date).replace("-", "")}
+        data = self._request("POST", f"/v1/accounts/{parse.quote(account_id, safe='')}/{kind}/refresh",
+                             query=query, headers={"X-Request-ID": request_id} if request_id else None)
+        if request_id is not None and (data.get("request_id") != request_id or data.get("account_id") != account_id
+                or data.get("action") != _REFRESH_ACTIONS[kind] or not isinstance(data.get("message_id"), str)
+                or not data["message_id"].strip() or data["message_id"].strip() != data["message_id"]):
+            raise RelayError("unverified refresh receipt", code="INVALID_REFRESH_RECEIPT",
+                             request_id=request_id, raw_response=data)
         return CommandReceipt.from_dict(data)
 
     def _review_nav_reconciliation(
@@ -3303,8 +3394,9 @@ class RelayClient:
         *,
         query: Mapping[str, Any] | None = None,
         json_body: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> Mapping[str, Any]:
-        payload = self._request_envelope(method, path, query=query, json_body=json_body)
+        payload = self._request_envelope(method, path, query=query, json_body=json_body, headers=headers)
         if "data" in payload:
             data = payload.get("data")
             return data if isinstance(data, Mapping) else {"value": data}
@@ -3317,8 +3409,9 @@ class RelayClient:
         *,
         query: Mapping[str, Any] | None = None,
         json_body: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> Mapping[str, Any]:
-        response = self._open(method, path, query=query, json_body=json_body)
+        response = self._open(method, path, query=query, json_body=json_body, headers=headers)
         body = response.read().decode("utf-8")
         payload = json.loads(body) if body else {}
         if isinstance(payload, Mapping) and payload.get("ok") is False:

@@ -164,6 +164,8 @@ def check_refresh(bodies, sdk):
             path = urlsplit(request.full_url)
             if path.path.endswith("/refresh"):
                 assert request.get_method() == "POST" and not path.query and not request.data
+                if sdk == "0.1.47" and len(self.requests) < 11:
+                    assert request.get_header("X-request-id") == self.bodies[path.path]["data"]["request_id"]
                 self.requests.append(path.path)
                 return io.BytesIO(json.dumps(self.bodies[path.path]).encode())
             return super().open(request, timeout=timeout)
@@ -173,10 +175,11 @@ def check_refresh(bodies, sdk):
     status = client.get_account_status(expected_environment="test", required_capabilities=["accounts.query_refresh.v1"])
     assert not status.account.trading_enabled
     for name in ("asset", "fills", "orders", "positions", "fees"):
-        receipt = getattr(client, "refresh_" + name)()
+        key = bodies[f"/v1/accounts/{client.account_id}/{name}/refresh"]["data"]["request_id"]
+        receipt = getattr(client, "refresh_" + name)(**({"request_id": key} if sdk == "0.1.47" else {}))
         assert receipt.request_id and receipt.message_id and receipt.account_id == client.account_id
         assert receipt.stream_id == receipt.published["stream_id"] and not receipt.replayed
-        result = client.get_command_status(receipt.message_id)
+        result = client.wait_for_refresh(receipt) if sdk == "0.1.47" else client.get_command_status(receipt.message_id)
         assert result.action == receipt.action and result.success and result.terminal and not result.contradictory
     assert len(transport.requests) == len(set(transport.requests)) == 11
     if sdk != "0.1.44":

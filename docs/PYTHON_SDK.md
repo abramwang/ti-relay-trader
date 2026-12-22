@@ -8,7 +8,7 @@ relay 交易接口已封装 Python SDK，供策略开发和研究联调使用。
 
 SDK 的定位：
 
-1. 面向策略开发者，提供比直接 HTTP 调用更稳定、更易用的接口。
+1. 面向策略的所有对外功能必须由 SDK 公开方法完整覆盖，含必需参数、回执、错误与核验路径。接口说明用于核对协议，不要求调用方另写 HTTP 过渡实现。
 2. 只调用 relay 9092 标准 API，不绕过 relay 账表、风控、状态机或审计链路。
 3. 统一处理 `gateway_order_id`、`client_order_id`、`idempotency_key`、请求追踪和错误码。
 4. 明确区分“命令已接受”和“订单最终完成”，不隐藏实盘交易异步语义。
@@ -16,7 +16,7 @@ SDK 的定位：
 
 ## 当前状态
 
-源码包位于 `sdk/python/relay_sdk`，源码版本 `0.1.46`。新增[当日盘前基线](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日盘前调仓接线)，不要求昨日收盘持仓。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
+源码包位于 `sdk/python/relay_sdk`，源码版本 `0.1.47`（候选，待部署）。新增[当日盘前基线](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日盘前调仓接线)，不要求昨日收盘持仓。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
 
 0.1.44 `client.list_accounts()` 返回的 `Account` 包含 `environment`、`asset_class` 和可选 `performance_enabled`。旧服务未提供时分别为空字符串、空字符串和 None。账户目录不是下单授权，筛选不会更改后续请求的账户。
 
@@ -294,16 +294,23 @@ receipt = client.submit_orders(
 
 ### 查询刷新
 
+**0.1.47 候选**：`refresh_asset`、`refresh_positions`、`refresh_orders`、`refresh_fills`、`refresh_fees` 保持原调用方式，新增仅关键字参数 `request_id` 和 `trade_date`。请求号 1..128 位 ASCII 字符，首位字母或数字，后续可加 `_.:-`，禁用保留前缀 `hx-`。日期为柜台当日 `YYYYMMDD` 或 `YYYY-MM-DD`。显式请求号必须由回执原样返回；同键同文恢复语义以本户服务能力为准，不因 SDK 支持而假定所有柜台可重发。
+
 ```python
-client.refresh_asset()
-client.refresh_positions()
-client.refresh_orders()
-client.refresh_fills()
+def read_new_positions(client, day, key, save):
+    receipt = client.refresh_positions(request_id=key, trade_date=day)
+    save(receipt)
+    client.wait_for_refresh(receipt)
+    return client.get_positions_raw()
 ```
 
-**常规持仓（仿真和实盘相同）**：无需预约，不按年龄失效。旧版 0.1.45 用 `list(client.iter_positions(enrich=False))`；0.1.46 的 `client.get_positions_raw()` 和 `get_positions()` 自动遍历全部页。需要新观测时传 `refresh=True`，只发一次 `positions/refresh`，轮询该消息状态至核实唯一成功末页后再读取；等待预算 60 秒，HTTP 在途耗时另计。失败、超时或错户抛错，不自动重发或返回旧结果。历史筛选与主动刷新互斥。详见[Chronos 的日常用法](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#日常持仓与主动刷新)。
+需要[执行前同组四项核对](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#sdk-0147-接线示例)时，调用 `refresh_account_baseline(trade_date=day, expected_environment=env, request_prefix=run_key, on_receipt=save)`，账户来自已绑定客户端或显式传入。按户核实能力后顺序发起委托、成交、资金、持仓，每步先执行 `save(resource, receipt)`，再等待完成。每组用唯一前缀（同请求号字符集，最多 118 位，不能为 `hx` 或以 `hx-` 开头）。未决、重放、冲突或保存失败均停止。四项成功也必须由服务端核对最近连续组；不会锁住全部客户端。
 
-0.1.46 还支持 `get_fee_rules(expected_account=status.account, effective_on=day)` 与 `get_order_traffic(expected_account=status.account, trade_date=day)`；先确认本户[预算能力](TRADING_API_SCHEMA.md#证券调仓只读预算)。读取不预留任何资源。
+`get_current_account_baseline()` 和 `get_account_baseline()` 保持只读；新参数 `expected_query_ids` 接受 `orders/fills/asset/positions` 到四个原命令 `message_id` 的映射，不是请求号或回复号。组不匹配抛出 `ACCOUNT_BASELINE_QUERY_MISMATCH`，不自动选另一版。集合核对既不刷新持仓有效期也不授予交易许可。所有主动刷新只允许重复读状态；发生超时、连接错误或回执缺失时，先以已保存的身份核对，不能自动重发。
+
+**常规持仓（仿真和实盘相同）**：无需预约，不按年龄失效。旧版 0.1.45 用 `list(client.iter_positions(enrich=False))`；0.1.46 起 `client.get_positions_raw()` 和 `get_positions()` 自动遍历全部页。需要新观测时传 `refresh=True`，只发一次持仓查询。等待原命令的默认预算 60 秒，另加在途耗时；失败不回退旧值。历史筛选与主动刷新互斥。
+
+0.1.46 起支持 `get_fee_rules(expected_account=status.account, effective_on=day)` 与 `get_order_traffic(expected_account=status.account, trade_date=day)`；先确认本户[预算能力](TRADING_API_SCHEMA.md#证券调仓只读预算)。读取不预留任何资源。
 
 单独的 `refresh_*()` 方法只负责发布查询命令，返回 `CommandReceipt`。真正的账本更新发生在 OC 将 `reply` 写回 Redis 后，由 relay 同步层合并入库。可将回执的 `message_id` 传给 `get_command_status()`，确认命令只有一个 `completed` final reply；`failed`、缺 final 或矛盾终态均不能视为成功。`refresh_fees()` 发布 `fee.list.query`，`list_order_fees()` 读取订单级费用；OC 当前只支持柜台当前交易日。盘前和盘后任务会同时检查资产/持仓账本时间戳与查询终态，任一条件不满足都会阻断对应账户快照。
 

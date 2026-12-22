@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.47
+
+- Add optional keyword-only `request_id` and `trade_date` to the five
+  securities refresh methods. Verify explicit request IDs against receipts.
+- Add `wait_for_refresh` and explicit `refresh_account_baseline`. Save each
+  receipt before polling; never retry a write or continue after ambiguity.
+  Both baseline readers support `expected_query_ids` to reject other groups.
+  Ordinary positions reads and GET-only baseline reads do not start a group.
+
 ## 0.1.46
 
 - Read all pages in `get_positions` and `get_positions_raw`, with no age limit.

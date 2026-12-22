@@ -1,4 +1,4 @@
-"""Draft current-account readers. No server capability is enabled by this module."""
+"""Read and verify current-account evidence without refreshing the broker."""
 
 from __future__ import annotations
 
@@ -16,6 +16,10 @@ from .position_baseline import canonical_date
 
 
 CAPABILITY = "accounts.current_baseline.v1"
+QUERY_ACTIONS = {
+    "orders": "order.list.query", "fills": "fill.list.query",
+    "asset": "account.asset.query", "positions": "account.positions.query",
+}
 RESOURCES = ("positions", "orders", "fills", "commands")
 MAX_BYTES = 128 * 1024 * 1024
 
@@ -162,10 +166,9 @@ class _Reader:
         return envelope["data"]
 
 
-def _query_evidence(reader, manifest, scope):
+def _query_evidence(reader, manifest, scope, expected_query_ids):
     """Check the published query proof structure, not broker economic semantics."""
-    actions = {"asset": "account.asset.query", "positions": "account.positions.query",
-               "orders": "order.list.query", "fills": "fill.list.query"}
+    actions = QUERY_ACTIONS
     seen, messages, origins = set(), set(), set()
     for query in manifest["queries"]:
         reader.check(isinstance(query, dict), "invalid query proof")
@@ -176,6 +179,9 @@ def _query_evidence(reader, manifest, scope):
                      and query.get("status") == "completed" and query.get("last_page_seen") is True,
                      "query completion unproven", "ACCOUNT_BASELINE_COVERAGE_UNVERIFIED")
         reader.check(query["origin_message_id"] not in origins, "query command identity reused")
+        if expected_query_ids is not None:
+            reader.check(query["origin_message_id"] == expected_query_ids[resource],
+                         "baseline belongs to a different query group", "ACCOUNT_BASELINE_QUERY_MISMATCH")
         origins.add(query["origin_message_id"])
         reader.check(_integer(query.get("connection_generation")) and all(query.get(key) == scope[key] for key in ("counter_session_id", "connection_generation", "trade_date")),
                      "query scope changed", "ACCOUNT_BASELINE_SCOPE_CHANGED")
@@ -201,13 +207,21 @@ def _query_evidence(reader, manifest, scope):
 
 
 def read_account_baseline(client, account_id, *, baseline_id=None, trade_date=None,
-                          expected_environment, page_size=500, max_pages=1000,
+                          expected_environment, expected_query_ids=None, page_size=500, max_pages=1000,
                           max_rows=100000, max_bytes=MAX_BYTES):
     """Read one pinned publication; only the server can establish source coverage."""
     if not _text(account_id) or expected_environment not in ("test", "production"):
         raise ValueError("account and explicit expected_environment are required")
     if baseline_id is not None and (not _text(baseline_id) or baseline_id in ("current", "refresh", ".", "..")):
         raise ValueError("baseline_id must be a fixed publication identifier")
+    if expected_query_ids is not None:
+        if not isinstance(expected_query_ids, Mapping):
+            raise ValueError("expected_query_ids must map each resource to its command message ID")
+        expected_query_ids = dict(expected_query_ids)
+        if (expected_query_ids.keys() != QUERY_ACTIONS.keys() or
+                not all(_text(v) for v in expected_query_ids.values()) or
+                len(set(expected_query_ids.values())) != len(QUERY_ACTIONS)):
+            raise ValueError("expected_query_ids requires four distinct original command message IDs")
     day = canonical_date(trade_date).replace("-", "") if trade_date is not None else None
     if baseline_id is None and day is None:
         raise ValueError("trade_date is required for current baseline selection")
@@ -256,7 +270,7 @@ def read_account_baseline(client, account_id, *, baseline_id=None, trade_date=No
         check(key in cash and (cash[key] is None or isinstance(cash[key], str)
               and re.fullmatch(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?", cash[key]) is not None),
               "cash amounts must remain decimal strings or null")
-    _query_evidence(reader, manifest, scope)
+    _query_evidence(reader, manifest, scope, expected_query_ids)
     times = [_instant(manifest.get(k)) for k in ("collection_started_at", "collection_completed_at", "published_at", "valid_until")]
     check(all(t is not None for t in times) and times[0] <= times[1] <= times[2] < times[3], "invalid collection/validity times")
     metadata = manifest.get("resources")

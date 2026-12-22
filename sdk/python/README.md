@@ -13,7 +13,7 @@ python -m pip install -e sdk/python
 Internal package install:
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.46.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.47.tar.gz"
 ```
 
 ## Account-scoped reads (0.1.44)
@@ -52,6 +52,34 @@ completion raises instead of silently reading old rows. Never auto-resubmit.
 Both forms work with the same account IDs and paths for live and simulation.
 Date filters select historical snapshots and cannot be combined with refresh.
 Ledger pagination is not a frozen snapshot or a trading permission.
+
+## Explicit broker refresh (0.1.47)
+
+Use `refresh_positions(request_id=key, trade_date=day)` for a single receipt.
+Save the receipt, then call `client.wait_for_refresh(receipt)` before reading
+the ledger. The same options apply to asset, orders, fills and fees. Use
+unique request IDs (1..128 ASCII characters, no reserved `hx-` prefix).
+
+For a new execution review, persist a fresh run key and serialize operations
+per account. Only call the following on a verified, refresh-enabled account:
+
+```python
+def collect(client, day, environment, run_key, save_receipt):
+    return client.refresh_account_baseline(
+        expected_environment=environment, trade_date=day,
+        request_prefix=run_key, on_receipt=save_receipt,
+    )
+```
+
+This explicitly requests orders, fills, asset and positions, in sequence.
+The prefix is 1..118 characters, starts with an ASCII alphanumeric, allows
+`_.:-` thereafter, and must not be `hx` or start with `hx-`. The callback
+`save_receipt(resource, receipt)` must persist the command or raise. Only
+status reads repeat. On failure reconcile the original keys; do not retry
+the group. A verified snapshot is not trading permission. To reread it,
+pass `baseline_id=snapshot.baseline_id`, `expected_environment` and
+`expected_query_ids={resource: receipt.message_id, ...}` (all four) to
+`client.get_account_baseline`. No new refresh occurs.
 
 ## Fee Rules
 

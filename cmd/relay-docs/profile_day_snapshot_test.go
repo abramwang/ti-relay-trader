@@ -215,10 +215,12 @@ accounts:
 	fixed := "&baseline_id=" + opening.Data.Baseline.BaselineID
 	second := call("GET", openURL+fixed+"&cursor="+opening.Data.NextCursor, "", "", 200)
 	check(second, `"count":1`, `"offset":500`, `"page_complete":true`)
-	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", "0.1.45", "open")
-	cmd.Stdin = strings.NewReader("[" + first + "," + second + "]")
-	if out, e := cmd.CombinedOutput(); e != nil {
-		t.Fatalf("opening SDK: %v: %s", e, out)
+	for _, version := range []string{"0.1.45", "0.1.47"} {
+		cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", version, "open")
+		cmd.Stdin = strings.NewReader("[" + first + "," + second + "]")
+		if out, e := cmd.CombinedOutput(); e != nil {
+			t.Fatalf("opening SDK %s: %v: %s", version, e, out)
+		}
 	}
 	call("GET", path+open.Day+fixed, "", "", 409)
 	call("GET", path+open.Day+"&cursor="+opening.Data.NextCursor, "", "", 409)

@@ -2,18 +2,18 @@
 
 2026-12-22，Asia/Shanghai。回应 `RELAY-SIMULATION-EXECUTION-20261222.md`。本版合并 12 月 21 日接入说明、22 日盘前回执、当前基线及本次执行需求，替代早先的接线时间表。
 
-**最新约定：仿真和实盘共用常规证券接口，持仓随时读、按需刷。** Chronos 无需预约、专用脚本或等待 Relay 准备数据。当前持仓不设有效期，也不把执行前四项核对作为读持仓或主动刷新前置。此前 180 秒联测不再作为日常流程。此调整不代表自动调仓已上线。
+**策略接入只使用官方 SDK 公开方法。** 仿真与实盘共用证券客户端；没有配套 SDK 的功能不要求 Chronos 先拼 HTTP、改请求头、调用私有方法或另写联测脚本。普通持仓随时读、按需刷，无有效期，不依赖四项组合核对，不需要人工预约。
 
 - 主站 `http://relay-trader.quantstage.com`，证券协议 `relay.trading.v1alpha1`。固定 `test / securities / huaxin / 00030484`，账户与网关都是字符串 `00030484`。不要选列表首户、改默认环境、转投 7×24 或生产账户。
-- 门户/API 于 **15:44:13** 发布 `78c8415`。Python 请使用 [0.1.46](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.46.tar.gz)，SHA256 `a4fb9ea03e5ba396be6c1a720af4b9763d0c0392a942357b06514e22962ce5fa`。旧包 0.1.45 仍可使用原接口和迭代器。Go 沿用 HTTP。
+- 主站已发布 `0.1.46`（门户 `78c8415`），旧版可继续常规读取。**`0.1.47` 为本地候选，待部署后再升级**，四项主动采集需要此版本。请在现有策略 SDK 依赖中固定版本；未升级时不自行补传输逻辑。旧版验证记录及下文协议路径仅用于核对。
 - [12 月 22 日回执](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222)只验证了过期的组合基线。下文将当时的样本保留为历史记录，不是持仓查询步骤。
 
 | 事项 | 发布状态与读取方式 | 此轮验证 |
 | --- | --- | --- |
 | 单户、委托成交与原命令 | `8e70e03` 已含原统一读写；本轮用 0.1.46 | 核对单户能力及会话；已有消息号按原户回查，不发新单 |
 | 盘前基线 | `7f12604` 起、SDK 0.1.45，`positions.open_baseline.v1` | 双方已验 30 行，直接用于计划，不要求昨日 close |
-| 当前持仓 | 已上线，普通账户 `positions` 与 `positions/refresh` | 不限读取时间。新版 SDK 默认自动遍历，主动刷新由调用方决定 |
-| 执行前组合核对 | `8e70e03` 起、SDK 0.1.45，`accounts.current_baseline.v1` | 仅用于当日资金、持仓、委托和成交交叉核对；可用性与持仓读取分开 |
+| 当前持仓 | 已上线，`get_positions_raw()`、`refresh_positions()` | 随时可读；需要新观测才刷新。0.1.47 增加显式请求号及等待结果方法 |
+| 执行前组合核对 | `get_current_account_baseline()` 和 `get_account_baseline()` 已发布；`refresh_account_baseline()` 待发布 | 主动采集由 SDK 串行执行，核对四个原命令号、固定版本、分页与最终有效性 |
 | 费率与报撤预算 | 按户费率 GET、`accounts.order_traffic.v1` 和 SDK 0.1.46 **已发布** | 空费率不是零，额度不可用也不阻断查看持仓 |
 | 条件单笔与预留 | **未发布**，拟用 `orders.conditional_submit.v1` | 再交同一报单接口的显式条件、原键取回及预留；无已发布 SDK 方法 |
 
@@ -37,14 +37,37 @@
 
 ### 回应 Chronos 15:35 的三个问题
 
-1. **执行前谁采集**：建议由发起核对的 Chronos 任务负责。先读已有可核验版本；确需新证据且已获得查询权限时，按户只允许一个任务发起[四项标准刷新](TRADING_API_SCHEMA.md#普通仿真当前基线)。用全新共同前缀的 `X-Request-ID`，依次加 `-orders`、`-fills`、`-asset`、`-positions`，每笔核准唯一成功末页再继续。记录四个原命令号；读 `current` 核对所属组，再固定 ID 复读及查 `validity`。Relay 只识别最近连续四笔，逐笔串行不等于锁住整组。重复点击复用进行中的任务；其他端插入、执行结果不明或缺页就停止核对，不自动重发。当前 SDK 0.1.46 的四个刷新方法不能传该请求头，现可用标准 HTTP；Relay 下一步给原方法补可选参数，不另建接口。
-2. **持仓刷新回执**：需要命令号直接用 `refresh_positions()` 取 `message_id`，再 `get_command_status` 和全页读取。0.1.45 已可按此流程使用迭代器。0.1.46 的 `get_positions_raw(refresh=True)` 仍只返回列表，不以新增便利方法为前置。Chronos 需接入主动刷新及本户查询授权，和交易权限分开。
+1. **执行前谁采集**：由发起核对的 Chronos 任务负责。先用 `get_current_account_baseline()` 核对已有证据；需新证据且有查询权限时，调用 0.1.47 的 `refresh_account_baseline()`。同户仅一个任务采集，重复点击复用进行中的任务。Relay 只识别最近连续四笔，逐笔串行不等于跨客户端锁住整组。其他端插入、结果不明或缺页时保留原键核对，不自动重发。
+2. **持仓刷新回执**：单独 `refresh_positions(request_id=key, trade_date=day)` 后保存 `receipt.message_id`，用 `wait_for_refresh(receipt)` 核实完成，再 `get_positions_raw()`。这三个公开方法足够，不另加返回回执的持仓列表类型；0.1.46 便捷读取仍只返回列表。Chronos 主动查询授权与交易权限分开。
 3. **分批执行期间的活动单**：当前 `get_order_traffic(expected_baseline=...)` 限无活动单。C5 需要在同一修订下核对活动单身份、剩余量和已占用的资金、可卖及撤单额度；已有预留不重复计算，按真实成交与终态结转。外部变更或未决先核对，不能只比活动单笔数或复用首笔前的预算。
+
+### SDK 0.1.47 接线示例
+
+下列函数仅供**明确发起全新执行核对**时调用，不绑定页面打开、定时轮询或普通查持仓。先核对本户、日期与会话。任务保存全新的 `run_key`（最多 118 个字符），提供 `save_receipt(resource, receipt)` 持久保存请求号、命令号和原回执；保存失败必须抛错。SDK 自动依次查询委托、成交、资金、持仓，不包含费用查询。
+
+```python
+def review(client, day, run_key, save_receipt):
+    account = client.get_account_status(
+        "00030484", expected_environment="test",
+        required_capabilities=["accounts.order_traffic.v1"],
+    ).account
+    snapshot = client.refresh_account_baseline(
+        account.account_id, trade_date=day, expected_environment="test",
+        request_prefix=run_key, on_receipt=save_receipt,
+    )
+    traffic = client.get_order_traffic(
+        account.account_id, expected_account=account, trade_date=day,
+        expected_baseline=snapshot,
+    )
+    return snapshot, traffic
+```
+
+失败时按已保存的消息号调用 `get_command_status()` 核对。已有四个消息号时，可只读调用 `get_account_baseline(baseline_id=..., expected_query_ids=..., ...)`，传入四项资源名到原命令号的映射。不换键补发，不把额度或基线当预留。C5 也须随 SDK 发布才交给策略使用。
 
 ## 日常持仓与主动刷新
 
-1. **现在就能读。** 在已核对账户的客户端使用 `GET /v1/accounts/00030484/positions?enrich=false&limit=500`，续读 `next_cursor` 至空。不要传日期，否则读取的是历史快照。读取不查柜台、不依赖 OC 在线或实时行情，不因收盘、换日或采集后经过几分钟失效。结果是账本最近保存的持仓，不保证已反映柜台刚发生的变化。
-2. **需要更新时由 Chronos 发起。** 使用同一账户 `POST /v1/accounts/00030484/positions/refresh` 一次。HTTP 202 是受理；按回执 `message_id` 查询 `GET /v1/command-status/{message_id}?account_id=00030484`。只轮询本条状态，核对原命令、账户、动作 `account.positions.query`、`position_page`、唯一完成末页、成功且无矛盾后，再读本户全页。不必刷新资金、委托或成交。
+1. **现在就能读。** 在已核对账户的客户端使用 `get_positions_raw()`，旧版用 `list(client.iter_positions(enrich=False))`。不传日期，读取不查柜台、不依赖 OC 在线或实时行情，不因收盘、换日或采集后经过几分钟失效。结果是账本最近保存的持仓，不保证已反映柜台刚发生的变化。
+2. **需要更新时由 Chronos 发起。** 获取新观测可调用 `get_positions_raw(refresh=True)`。需要命令号时走上面的显式回执流程，两种方式只选其一。受理不代表完成；仅原户原命令、动作和返回类型匹配且有唯一成功末页才复读，不必刷新资金、委托或成交。
 3. **刷新失败或 OC 离线。** 保留上次结果并显示本次未确认，不作新快照、不判空仓、不自动补发。无持仓行不单独证明清仓。当前账本分页不是固定版本，如期间发生变更，不能当作同一时点的执行依据。
 4. **开盘和收盘**属于常规日任务，不是联测窗口。普通仿真已于盘后安装 09:01 和 15:01 采集计划，待首次自然运行。后者只做原始采集，不代表完成估值。需要历史底仓时选对应日期的 `open` 或 `close`，不拿当前账本倒填。
 

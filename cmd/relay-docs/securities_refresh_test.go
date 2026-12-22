@@ -277,7 +277,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, sdk := range []string{"0.1.44", "0.1.46"} {
+	for _, sdk := range []string{"0.1.44", "0.1.46", "0.1.47"} {
 		cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", sdk, "refresh")
 		cmd.Stdin = strings.NewReader(string(wire))
 		if out, e := cmd.CombinedOutput(); e != nil {
