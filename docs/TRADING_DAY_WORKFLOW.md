@@ -112,7 +112,7 @@ relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$A
 - 时间窗口可用于排查，即使原页没有会话、连接代次或柜台日。对照新鲜心跳，字段缺失或冲突、原文未保留或出现活动会报告问题并非零退出。历史位点错误不抹去已核对的字节匹配，也不能因字节匹配而清除。心跳不补回执身份，Stream ID 不跨流比较。
 - `page_indices` 为 `absent`、`contiguous` 或 `conflict`（无法解析时可缺省）。仅在每个成功页都有从零连续的整数 `chunk.index` 时记为连续；混用或跳号拒绝组窗。原始行、采样水位与冻结包含关系仍待证明，`page_coverage_verified`、`economic_inclusion_verified` 仍为 false。见[给 OC 的最小字段清单](OC_HUAXIN_QUERY_EVIDENCE_20261222.md)。
 
-**华鑫 TEST 带编号回报（[普通户部署记录](RUNTIME_PROCESSES.md#12月22日普通仿真编号页收件)，[首笔资金关联修正待部署](OC_HUAXIN_QUERY_EVIDENCE_20261222.md)）。** 接收器保留每条原文，带编号的中间页不单独修改账本。首个有效末页到达时，按原命令归档和登录身份核对整组后在同一事务投影，持仓清理以原命令 `sent_at` 为准。每个原命令下，同回复 ID 同原字节补投不重复投影；`archive_pages` 是物理记录数，`replayed_pages` 单列重复数，页摘要只按首次有效投递计算。跨代次、漏页、同页异文均不可判为完整。旧版不带页号的回报不追认，断开时不继承旧代次。
+**华鑫 TEST 带编号回报（[普通户部署记录](RUNTIME_PROCESSES.md#12月22日普通仿真编号页收件)，[四笔新查询已通过](OC_HUAXIN_QUERY_EVIDENCE_20261222.md)）。** 接收器保留每条原文，带编号的中间页不单独修改账本。首个有效末页到达时，按原命令归档和登录身份核对整组后在同一事务投影，持仓清理以原命令 `sent_at` 为准。每个原命令下，同回复 ID 同原字节补投不重复投影；`archive_pages` 是物理记录数，`replayed_pages` 单列重复数，页摘要只按首次有效投递计算。跨代次、漏页、同页异文均不可判为完整。旧版不带页号的回报不追认，断开时不继承旧代次。
 
 ## 分组绩效读取
 
