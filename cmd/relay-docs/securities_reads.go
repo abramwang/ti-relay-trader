@@ -42,6 +42,7 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 		h := c.paper
 		p := *s.readLedger
 		p.Refresh, p.Trading = nil, nil
+		p.BaselineSource = nil
 		a, ok := p.Config.AccountRoute(id)
 		if !ok || h.account != id || !h.receiver.TestReceiveOnly() || h.cache == nil || h.verify == nil ||
 			s.testQueryScopes[id] == "" || s.testQueryScopes[id] != terminalquery.Scope(h.receiver, id) {
@@ -64,6 +65,9 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 				return nil, errors.New("refresh requires an authorized ordinary simulation receiver")
 			}
 			p.Refresh = &api.SecuritiesRefresh{Account: id, Allow: c.allowsRefresh, Query: h.refreshAccount}
+			p.BaselineSource = func(ctx context.Context) (redisstream.TestBaselineSources, error) {
+				return redisstream.ReviewLatestSimulationDay(ctx, h.receiver, id, h.verify)
+			}
 			delete(requested, id)
 		}
 		if c.grant.UnifiedOrders {

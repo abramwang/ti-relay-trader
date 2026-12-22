@@ -9,6 +9,41 @@ import (
 	"ti-relay-trader/internal/timeutil"
 )
 
+// Never search backwards for four successful results. An interleaved, failed,
+// or unfinished refresh must break the collection.
+func (q *TestReceiptQuery) LatestDayCommands(ctx context.Context) (map[string]string, error) {
+	ids := map[string]string{}
+	if q.writable || q.stream != "relay:test:v1:huaxin:"+q.account+":cmd.query" {
+		return nil, ErrLedgerCaptureBinding
+	}
+	rows, err := q.tx.QueryContext(ctx, `SELECT coalesce(body->>'message_id',''),coalesce(request_id,''),coalesce(action,'')
+		FROM raw_stream_messages WHERE stream_key=$1 ORDER BY raw_message_pk DESC LIMIT 4`, q.stream)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var group string
+	for i, k := range []string{"positions", "asset", "fills", "orders"} {
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			return nil, ErrCurrentBaselineUnavailable
+		}
+		var message, request, action string
+		if err := rows.Scan(&message, &request, &action); err != nil {
+			return nil, err
+		}
+		g, ok := strings.CutSuffix(request, "-"+k)
+		if !ok || g == "" || i > 0 && g != group || action != CurrentBaselineQueryActions[k] || message == "" {
+			return nil, ErrCurrentBaselineUnavailable
+		}
+		group = g
+		ids[k] = message
+	}
+	return ids, rows.Err()
+}
+
 // TestDayFacts is private input to the ordinary simulation comparison. Keep
 // rows in the same repeatable-read view as the pinned queries, never in CLI logs.
 type TestDayFacts struct {
@@ -25,10 +60,13 @@ func (q *TestReceiptQuery) DayFacts(ctx context.Context, asOf time.Time) (TestDa
 	}
 	date := timeutil.InBusinessLocation(asOf).Format(time.DateOnly)
 	prefix := strings.TrimSuffix(q.stream, ":cmd.query")
-	err := q.tx.QueryRowContext(ctx, `SELECT count(*) FROM raw_stream_messages
+	err := q.tx.QueryRowContext(ctx, `SELECT count(*) FROM raw_stream_messages m
         WHERE received_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Shanghai')
         AND (account_id=$2 OR stream_key IN ($3||':cmd.query',$3||':cmd.trade',$3||':reply',$3||':event',$3||':dlq'))
-        AND (parse_error IS NOT NULL OR stream_role='dlq')`, date, q.account, prefix).Scan(&f.Errors)
+        AND (parse_error IS NOT NULL OR stream_role='dlq' OR
+           (stream_role='cmd.trade' AND action IN ('order.submit','order.cancel') AND NOT EXISTS (
+              SELECT 1 FROM orders o WHERE o.account_id=$2 AND o.trade_date=$1::date
+              AND o.gateway_order_id=m.body#>>'{payload,gateway_order_id}')))`, date, q.account, prefix).Scan(&f.Errors)
 	if err != nil {
 		return f, err
 	}

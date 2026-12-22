@@ -42,6 +42,7 @@ type TestQueryReport struct {
 	generation  int64
 	pageSource  sampleContext
 	replays     int
+	received    []time.Time
 	openOrders  []testOrderKey
 }
 

@@ -113,10 +113,15 @@ func (v *SimulationDayReview) checkSources(r redisstream.TestBaselineSources) {
 type dayRows map[string][]ledger.CurrentBaselineRecord
 
 func ReviewSimulationDay(r redisstream.TestBaselineSources, now time.Time) SimulationDayReview {
+	v, _, _ := reviewSimulation(r, now)
+	return v
+}
+
+func reviewSimulation(r redisstream.TestBaselineSources, now time.Time) (SimulationDayReview, dayRows, json.RawMessage) {
 	v := SimulationDayReview{TradeDate: r.TradeDate, HistoryWarnings: []string{}, Blockers: []string{}}
 	if r.Sample == nil || r.Sample.Window == nil || r.DayFacts == nil || len(r.Sample.Queries) != 4 {
 		v.Blockers = append(v.Blockers, "four_queries_required")
-		return v
+		return v, nil, nil
 	}
 	v.checkSources(r)
 	w := r.Sample.Window
@@ -147,7 +152,7 @@ func ReviewSimulationDay(r redisstream.TestBaselineSources, now time.Time) Simul
 		}
 	}
 	if len(rows) != 4 {
-		return v
+		return v, nil, nil
 	}
 	day := strings.ReplaceAll(r.TradeDate, "-", "")
 	v.OrdersMatched = dayRowsMatch(day, rows["orders"], facts.Orders, "gateway_order_id", "order_qty", "cum_filled_qty", "leaves_qty", "is_terminal", "status", "limit_price")
@@ -174,7 +179,7 @@ func ReviewSimulationDay(r redisstream.TestBaselineSources, now time.Time) Simul
 		v.Blockers = append(v.Blockers, "day_cash_snapshot_unverified")
 	}
 	v.SampleMatched = len(v.Blockers) == 0
-	return v
+	return v, rows, cash
 }
 
 type dayRow map[string]json.RawMessage

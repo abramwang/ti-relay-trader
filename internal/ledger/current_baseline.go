@@ -524,23 +524,31 @@ type currentBaselineCursor struct {
 	Offset     int    `json:"offset"`
 }
 
-func (s *CurrentBaselineStore) Page(ctx context.Context, scope CurrentBaselineScope, id, resource, cursor string, limit int) (CurrentBaselinePage, error) {
-	p := CurrentBaselinePage{Items: []json.RawMessage{}}
-	if scope.validate() != nil || !validBaselineText(id) || !isBaselineResource(resource) || limit < 1 || limit > 500 || len(cursor) > 2048 {
-		return p, ErrCurrentBaselineInput
+func baselineOffset(id, resource, cursor string, limit int) (int, error) {
+	if !validBaselineText(id) || !isBaselineResource(resource) || limit < 1 || limit > 500 || len(cursor) > 2048 {
+		return 0, ErrCurrentBaselineInput
 	}
 	offset := 0
 	if cursor != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(cursor)
 		var c currentBaselineCursor
 		if err != nil || json.Unmarshal(raw, &c) != nil || c.BaselineID != id || c.Resource != resource || c.Offset <= 0 {
-			return p, ErrCurrentBaselineInput
+			return 0, ErrCurrentBaselineInput
 		}
 		canonical, _ := json.Marshal(c)
 		if string(canonical) != string(raw) {
-			return p, ErrCurrentBaselineInput
+			return 0, ErrCurrentBaselineInput
 		}
 		offset = c.Offset
+	}
+	return offset, nil
+}
+
+func (s *CurrentBaselineStore) Page(ctx context.Context, scope CurrentBaselineScope, id, resource, cursor string, limit int) (CurrentBaselinePage, error) {
+	p := CurrentBaselinePage{Items: []json.RawMessage{}}
+	offset, err := baselineOffset(id, resource, cursor, limit)
+	if err != nil || scope.validate() != nil {
+		return p, ErrCurrentBaselineInput
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
@@ -596,6 +604,17 @@ func (s *CurrentBaselineStore) Page(ctx context.Context, scope CurrentBaselineSc
 	if len(p.Items) != expected {
 		return CurrentBaselinePage{}, ErrCurrentBaselineCorrupt
 	}
+	if err = p.finish(m, resource, offset, total); err != nil {
+		return CurrentBaselinePage{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return CurrentBaselinePage{}, err
+	}
+	return p, nil
+}
+
+func (p *CurrentBaselinePage) finish(m CurrentBaselineManifest, resource string, offset, total int) error {
+	id := m.BaselineID
 	p.BaselineID, p.PublicationGeneration, p.Resource, p.Offset, p.Count, p.TotalRows = id, m.PublicationGeneration, resource, offset, len(p.Items), total
 	p.LedgerRevision = m.LedgerRevision
 	parts := make([]CurrentBaselineRecord, len(p.Items))
@@ -605,14 +624,11 @@ func (s *CurrentBaselineStore) Page(ctx context.Context, scope CurrentBaselineSc
 	p.PageSHA256 = baselineHash(baselineRowsJSON(parts))
 	p.PageComplete = offset+p.Count == total
 	if offset == 0 && p.PageComplete && p.PageSHA256 != m.Resources[resource].ContentSHA256 {
-		return CurrentBaselinePage{}, ErrCurrentBaselineCorrupt
+		return ErrCurrentBaselineCorrupt
 	}
 	if !p.PageComplete {
 		raw, _ := json.Marshal(currentBaselineCursor{id, resource, offset + p.Count})
 		p.NextCursor = base64.RawURLEncoding.EncodeToString(raw)
 	}
-	if err = tx.Commit(); err != nil {
-		return CurrentBaselinePage{}, err
-	}
-	return p, nil
+	return nil
 }

@@ -44,6 +44,14 @@ func ReviewTestBaselineSources(ctx context.Context, cfg config.Config, account s
 }
 
 func ReviewTestBaselineSample(ctx context.Context, cfg config.Config, account string, ids TestBaselineSampleIDs, verify func(context.Context, string) error) (TestBaselineSources, error) {
+	return reviewBaselineSources(ctx, cfg, account, ids, false, verify)
+}
+
+func ReviewLatestSimulationDay(ctx context.Context, cfg config.Config, account string, verify func(context.Context, string) error) (TestBaselineSources, error) {
+	return reviewBaselineSources(ctx, cfg, account, TestBaselineSampleIDs{}, true, verify)
+}
+
+func reviewBaselineSources(ctx context.Context, cfg config.Config, account string, ids TestBaselineSampleIDs, latest bool, verify func(context.Context, string) error) (TestBaselineSources, error) {
 	result := TestBaselineSources{Problems: []string{}, Unobserved: []string{}}
 	a, ok := cfg.ProfileJobAccount(account, false)
 	if !ok || !cfg.TestReceiveOnly() || verify == nil || !ids.Valid() {
@@ -54,6 +62,16 @@ func ReviewTestBaselineSample(ctx context.Context, cfg config.Config, account st
 		return result, err
 	}
 	defer closeReview()
+	if latest {
+		keys, err := q.LatestDayCommands(ctx)
+		if err != nil {
+			return result, err
+		}
+		ids = TestBaselineSampleIDs{Positions: keys["positions"], Asset: keys["asset"], Fills: keys["fills"], Orders: keys["orders"]}
+		if !ids.Valid() {
+			return result, ledger.ErrCurrentBaselineInput
+		}
+	}
 	opt.Protocol, opt.MaxRetries, opt.ContextTimeoutEnabled = 2, -1, true
 	client := redis.NewClient(opt)
 	defer client.Close()
@@ -190,12 +208,20 @@ func (r TestBaselineSources) supersedesAssetError(ctx context.Context, cfg confi
 		return false
 	}
 	old := TestSampleQuery{Resource: "asset", MessageID: body.Origin}
-	old.inspect(ctx, q, cfg, a, r.Obligations.AsOf)
+	// Check the archived page on its original business date, not against
+	// today's login. A new day still requires its own verified query group.
+	at := timeutil.InBusinessLocation(a.LastReceivedAt)
+	end := time.Date(at.Year(), at.Month(), at.Day()+1, 0, 0, 0, -1, at.Location())
+	if r.Obligations.AsOf.Before(end) {
+		end = r.Obligations.AsOf
+	}
+	old.inspect(ctx, q, cfg, a, end)
 	if old.Problem != "" || old.FirstID != id || old.LastID != id || old.PageIndices != "contiguous" {
 		return false
 	}
 	for _, x := range r.Sample.Queries {
-		if x.Resource == "asset" && x.Problem == "" && x.source == old.source && x.MessageID != body.Origin {
+		if x.Resource == "asset" && x.Problem == "" && x.MessageID != body.Origin &&
+			replacesAssetSource(old.source, x.source, at, r.TradeDate) {
 			for _, h := range r.History {
 				if strings.HasSuffix(h.Stream, ":reply") {
 					cmp, e := ledger.CompareCurrentBaselineStreamIDs(h.RetainedFrom, id)
@@ -205,6 +231,14 @@ func (r TestBaselineSources) supersedesAssetError(ctx context.Context, cfg confi
 		}
 	}
 	return false
+}
+
+func replacesAssetSource(old, current sampleContext, received time.Time, today string) bool {
+	if old.Session == "" || old.Generation <= 0 || current.Session == "" || current.Generation <= 0 ||
+		old.Day != timeutil.InBusinessLocation(received).Format(time.DateOnly) || current.Day != today {
+		return false
+	}
+	return old == current || old.Day < current.Day
 }
 
 // Keep the history snapshot pinned. Only the revision and the exact observed

@@ -7,6 +7,26 @@ import (
 	"ti-relay-trader/internal/timeutil"
 )
 
+func TestBaselineSampleArchivedAssetDay(t *testing.T) {
+	at := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
+	a := sampleContext{Session: "original", Generation: 1, Day: "2026-12-22"}
+	b := sampleContext{Session: "next", Generation: 1, Day: "2026-12-23"}
+	if !replacesAssetSource(a, a, at, a.Day) || !replacesAssetSource(a, b, at, b.Day) {
+		t.Fatal("cannot review archived asset on original Shanghai day")
+	}
+	if replacesAssetSource(a, b, at, b.Day+"0") || replacesAssetSource(a, b, at.Add(24*time.Hour), b.Day) {
+		t.Fatal("wrong business day accepted")
+	}
+	b.Day = a.Day
+	if replacesAssetSource(a, b, at, a.Day) {
+		t.Fatal("same day cross-session replacement")
+	}
+	a.Generation = 0
+	if replacesAssetSource(a, a, at, a.Day) {
+		t.Fatal("missing generation accepted")
+	}
+}
+
 func TestBaselineSampleRecheckPinsOriginalHead(t *testing.T) {
 	today := timeutil.Now().Format(time.DateOnly)
 	target := queryBoundary{replyID: "2-0", heartbeatID: "3-0", heartbeatSHA: "a"}

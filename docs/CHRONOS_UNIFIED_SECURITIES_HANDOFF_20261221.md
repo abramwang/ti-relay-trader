@@ -1,5 +1,28 @@
 # 给 Chronos：按实盘证券接口接入华鑫普通仿真
 
+## 12月22日当前基线联调
+
+**候选版已用真实仿真回包跑通，尚待门户部署；以下安排优先于旧的只读时间表。** 首验只用 `00030484`。SDK 0.1.45 的客户端和基线读取模块已与发布包逐字节核对，不用升级。沿用原账户、证券 API 和报撤路径。
+
+1. Relay 通知部署完成后，检查 `GET /v1/accounts/00030484/status`，核对 test、huaxin、网关和账户均匹配、单户能力含 `accounts.current_baseline.v1`。全站 schema 不能代替单户核对。
+2. 首轮由 Relay 在同一登录会话串行刷新委托、成交、资金、持仓并通知采集完成。Chronos 不并发刷新，不要求昨日收盘快照。有效期从**第一笔发出**算 180 秒，复读不会续期。按目标交易日运行：
+
+```python
+# client 已绑定字符串账户 00030484，target_day 为 YYYY-MM-DD
+a = client.get_current_account_baseline(
+    trade_date=target_day, expected_environment="test", page_size=7)
+b = client.get_account_baseline(
+    baseline_id=a.baseline_id, expected_environment="test")
+assert a.manifest == b.manifest and a.resources == b.resources
+assert b.validity["status"] == "current"
+assert b.manifest["execution_ready"] is False
+```
+
+3. Go 等价路径：`GET /v1/accounts/00030484/baselines/current?trade_date=YYYYMMDD` 仅解析一次；固定 `/v1/accounts/00030484/baselines/{id}`，复读 manifest，逐项读取其 `/positions`、`/orders`、`/fills`（limit 1..500、原 cursor），最后 `/validity`。资金在 manifest.cash。核对同版本、修订、页摘要和整表摘要。只回传 ID、行数、摘要和有效性，不回传资金明细。
+4. 当前账户只保留最近解析的一份固定版本。换版或门户重启后旧 ID 可返回 404，缺新样本返回 409。失效、过期、不同会话、来源不可核或读取失败时终止这一轮，不换 ID 拼页，不把缺失视为空仓。
+
+首轮验证读取与内存差额。范围是完整盘前 `open` 起算的普通日盘现货、无当日活动委托、可卖与盘前减当日卖出一致、实查可用资金等于当时余额。冻结分项缺失保留 null，费用不以成交金额倒推。历史缺口见 `simulation_day.history_warnings`，不代表已清理。非柜台原子快照，不能把 `current` 解释为资金或持仓预留成功。C5 条件提交另验，不据此自动调仓。
+
 ## 12月22日单笔交易统一
 
 **更新优先于下文按手工或策略区分报撤的旧安排。普通仿真已于 13:12 [切换统一单笔接口](RUNTIME_PROCESSES.md#12月22日普通仿真统一单笔发布)，自动调仓仍保持 dry-run。** 同一账户的手工、策略、SDK 报撤均走[原证券单笔接口](TRADING_API_SCHEMA.md#统一证券单笔报撤)，不接终端设置接口，无需升级 SDK 0.1.45。原账户授权、暂停、流量、幂等和回执按动作共用，策略标识用于追溯。

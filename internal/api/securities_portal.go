@@ -12,6 +12,7 @@ import (
 
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/httpx"
+	"ti-relay-trader/internal/trading"
 )
 
 // SecuritiesTrading binds a verified single-account sender. Neither a reader
@@ -31,6 +32,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 	legacy := live.routes()
 	servers := []*Server{live}
 	accounts := map[string]*Server{}
+	hasWindows := false
 	for _, a := range cfg.Accounts {
 		accounts[a.AccountID] = live
 	}
@@ -68,6 +70,13 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 			// receiver's read-only configuration or the ledger account.
 			s.cfg.Accounts[0].TradingEnabled = true
 		}
+		if p.BaselineSource != nil {
+			if s.refresh == nil || !s.dayBaselineEnabled(a.AccountID) {
+				return nil, errors.New("current baseline needs ordinary simulation reads")
+			}
+			s.simulationBaseline = &simulationReader{read: p.BaselineSource}
+			hasWindows = true
+		}
 		accounts[a.AccountID] = s
 		servers = append(servers, s)
 	}
@@ -80,7 +89,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 		w.Header().Set("Cache-Control", "no-store")
 		writeSecuritiesAccounts(w, r, servers, config.EnvironmentProduction)
 	})
-	bindSecuritiesReads(func(pattern string, handler func(*Server, http.ResponseWriter, *http.Request)) {
+	bind := func(pattern string, handler func(*Server, http.ResponseWriter, *http.Request)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet {
 				httpx.WriteMethodNotAllowed(w, r, http.MethodGet)
@@ -117,7 +126,21 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 			}
 			handler(s, w, r)
 		})
-	})
+	}
+	bindSecuritiesReads(bind)
+	if hasWindows {
+		mux.HandleFunc("GET /v1/schema", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				httpx.WriteMethodNotAllowed(w, r, http.MethodGet)
+				return
+			}
+			catalog := trading.Catalog()
+			catalog.Capabilities = append(catalog.Capabilities, trading.CapabilityCurrentAccountBaseline)
+			httpx.WriteOK(w, r, http.StatusOK, catalog)
+		})
+		bind("GET /v1/accounts/{account}/baselines/{baseline}", (*Server).handleSimulationBaseline)
+		bind("GET /v1/accounts/{account}/baselines/{baseline}/{resource}", (*Server).handleSimulationBaseline)
+	}
 	// An unsupported account operation cannot
 	// fall through to the production store. Keep the existing production
 	// handlers for accounts owned by that service.

@@ -77,6 +77,7 @@ type TestSampleQuery struct {
 	source          sampleContext
 	sequence        ledger.BaselinePageSequence
 	LogicalPages    []EntryEnvelope `json:"-"`
+	Received        []time.Time     `json:"-"`
 }
 
 func readBaselineSample(ctx context.Context, q *ledger.TestReceiptQuery, cfg config.Config, ids TestBaselineSampleIDs, asOf time.Time) (*TestBaselineSample, error) {
@@ -156,6 +157,7 @@ func (x *TestSampleQuery) inspect(ctx context.Context, q *ledger.TestReceiptQuer
 		return
 	}
 	x.CommandID = r.CommandID
+	x.Received = r.received
 	x.ReplayedPages = r.replays
 	x.PageIndices = x.sequence.State()
 	sent := parseTime(r.Receipt.Command.SentAt)

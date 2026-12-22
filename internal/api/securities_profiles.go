@@ -22,10 +22,11 @@ import (
 // One handler per profile owns its dependencies. Never mutate the active server
 // or dispatch an account-less request into the first available profile.
 type SecuritiesProfile struct {
-	Config       config.Config
-	Dependencies Dependencies
-	Refresh      *SecuritiesRefresh
-	Trading      *SecuritiesTrading
+	Config         config.Config
+	Dependencies   Dependencies
+	Refresh        *SecuritiesRefresh
+	Trading        *SecuritiesTrading
+	BaselineSource func(context.Context) (redisstream.TestBaselineSources, error)
 }
 
 func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (http.Handler, error) {
@@ -194,6 +195,9 @@ func (s *Server) handleProfileAccountStatus(w http.ResponseWriter, r *http.Reque
 	}
 	if s.cfg.Service.Environment == config.EnvironmentProduction || s.dayBaselineEnabled(account.AccountID) {
 		capabilities = append(capabilities, trading.CapabilityPositionCloseBaseline, trading.CapabilityPositionOpenBaseline)
+	}
+	if s.simulationBaseline != nil {
+		capabilities = append(capabilities, trading.CapabilityCurrentAccountBaseline)
 	}
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
 		"account": s.securitiesAccountView(account, ""), "status": status, "dependencies": deps,

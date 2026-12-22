@@ -1,0 +1,145 @@
+package accountbaseline
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/redisstream"
+)
+
+func windowFixture(t *testing.T) redisstream.TestBaselineSources {
+	t.Helper()
+	r := simulationFixture(t)
+	r.RevisionBefore = ledger.CurrentBaselineRevisionEvidence{Epoch: strings.Repeat("1", 32), AccountRevision: "8", UnscopedRevision: "1"}
+	r.RevisionAfter = r.RevisionBefore
+	r.Problems = nil
+	r.History = nil
+	for _, role := range []string{"cmd.trade", "cmd.query", "reply", "event", "dlq"} {
+		r.History = append(r.History, redisstream.ProfileHistory{Stream: "relay:test:v1:huaxin:00030484:" + role, Rows: 1, Tail: "100-0", Digest: "sha"})
+	}
+	for i := range r.Sample.Queries {
+		q := &r.Sample.Queries[i]
+		at := fixtureStart.Add(time.Second)
+		q.SentAt, q.LastReceived, q.Received = &at, &at, []time.Time{at}
+	}
+	return r
+}
+
+func TestSimulationWindowEvidence(t *testing.T) {
+	r := windowFixture(t)
+	now := fixtureStart.Add(time.Minute)
+	build := func() *SimulationWindow {
+		t.Helper()
+		v, err := BuildSimulationWindow(r, "00030484", "opening", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	w := build()
+	if w.Manifest.ExecutionReady || w.Manifest.Completeness != "complete" || !w.Manifest.MissingSecurityMeansZero || w.Manifest.Review.NotionalMatched {
+		t.Fatal("unexpected scope or cash reconciliation")
+	}
+	now = now.Add(time.Second)
+	if !w.Matches(build()) {
+		t.Fatal("fixed evidence did not reproduce")
+	}
+	r.RevisionBefore.AccountRevision = "9"
+	r.RevisionAfter = r.RevisionBefore
+	if w.Matches(build()) {
+		t.Fatal("changed revision ignored")
+	}
+	if _, err := BuildSimulationWindow(r, "00030484", "opening", fixtureStart.Add(3*time.Minute)); err == nil {
+		t.Fatal("expired window renewed")
+	}
+	if _, err := BuildSimulationWindow(r, "other", "opening", now); err == nil {
+		t.Fatal("wrong account accepted")
+	}
+	for name, change := range map[string]func(*redisstream.TestBaselineSources){
+		"unknown receipt time": func(r *redisstream.TestBaselineSources) { r.Sample.Queries[0].Received = nil },
+		"overlap":              func(r *redisstream.TestBaselineSources) { at := fixtureStart; r.Sample.Queries[0].SentAt = &at },
+		"scope mismatch": func(r *redisstream.TestBaselineSources) {
+			r.Sample.Queries[0].LogicalPages[0].Routing.AccountID = "another"
+		},
+		"duplicate": func(r *redisstream.TestBaselineSources) { r.Sample.Queries[0].ReplayedPages++ },
+		"non-net cash": func(r *redisstream.TestBaselineSources) {
+			p := &r.Sample.Queries[0].LogicalPages[0]
+			p.Payload = json.RawMessage(strings.Replace(string(p.Payload), `"cash_available":`, `"available_includes_frozen_deduction":false,"cash_available":`, 1))
+		},
+		"frozen fee": func(r *redisstream.TestBaselineSources) {
+			p := &r.Sample.Queries[0].LogicalPages[0]
+			p.Payload = json.RawMessage(strings.Replace(string(p.Payload), `"cash_available":`, `"frozen_fee":5,"cash_available":`, 1))
+		},
+		"unexplained sellable": func(r *redisstream.TestBaselineSources) {
+			p := &r.Sample.Queries[1].LogicalPages[0]
+			p.Payload = json.RawMessage(strings.Replace(string(p.Payload), `"sellable_qty":0`, `"sellable_qty":100`, 1))
+			r.DayFacts.Positions[0] = json.RawMessage(`{"symbol":"000001","exchange":"SZ","quantity":100,"sellable_qty":100}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := windowFixture(t)
+			change(&s)
+			if _, err := BuildSimulationWindow(s, "00030484", "opening", now); err == nil {
+				t.Fatal("missing evidence accepted")
+			}
+		})
+	}
+}
+
+func TestSimulationWindowPaging(t *testing.T) {
+	r := windowFixture(t)
+	src := fixtureSources(t, 501)
+	r.TradeArchiveDay.Submit = ledger.TestTradeArchiveCounts{}
+	r.DayFacts.Orders, r.DayFacts.Fills, r.DayFacts.Positions = nil, nil, nil
+	for i := range r.Sample.Queries {
+		q := &r.Sample.Queries[i]
+		if q.Resource == "asset" {
+			continue
+		}
+		q.LogicalPages = nil
+		q.Received = nil
+		*q.Rows = 0
+		for _, page := range src.Queries[q.Resource].Replies {
+			e, err := redisstream.DecodeEntry(page.Stream, page.EntryID, map[string]any{"body": page.Body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			q.LogicalPages = append(q.LogicalPages, e)
+			q.Received = append(q.Received, *q.LastReceived)
+			if q.Resource == "positions" {
+				var p struct {
+					Items []json.RawMessage `json:"items"`
+				}
+				if err := json.Unmarshal(e.Payload, &p); err != nil {
+					t.Fatal(err)
+				}
+				r.DayFacts.Positions = append(r.DayFacts.Positions, p.Items...)
+				*q.Rows += len(p.Items)
+			}
+		}
+		q.Pages = len(q.LogicalPages)
+	}
+	r.DayFacts.Opening = r.DayFacts.Positions
+	w, err := BuildSimulationWindow(r, "00030484", "opening", fixtureStart.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := w.Page("positions", "", 500)
+	if err != nil || p.Count != 500 || p.TotalRows != 501 || p.NextCursor == "" || p.PageComplete {
+		t.Fatal("first page", err)
+	}
+	last, err := w.Page("positions", p.NextCursor, 500)
+	if err != nil || last.Offset != 500 || last.Count != 1 || !last.PageComplete || last.NextCursor != "" {
+		t.Fatal("last page", err)
+	}
+	if _, err := w.Page("orders", p.NextCursor, 500); err == nil {
+		t.Fatal("cross-resource cursor accepted")
+	}
+	empty, err := w.Page("orders", "", 500)
+	if err != nil || !empty.PageComplete || empty.Count != 0 || empty.Items == nil {
+		t.Fatal("empty page", err)
+	}
+}

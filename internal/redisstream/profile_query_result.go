@@ -110,6 +110,9 @@ func inspectArchivedQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg c
 			return true
 		}
 		count += n
+		if observe != nil {
+			r.received = append(r.received, reply.ReceivedAt)
+		}
 	}
 	r.ReplyID = lastID
 	switch {

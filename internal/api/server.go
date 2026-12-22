@@ -230,6 +230,8 @@ func (err *performanceScopeConflict) Error() string {
 func (err *performanceScopeConflict) Unwrap() error { return errPerformanceScopeConflict }
 
 type Server struct {
+	simulationBaseline *simulationReader
+
 	readOnlyProfile bool
 	singleTrades    *SecuritiesTrading
 	refresh         *SecuritiesRefresh
