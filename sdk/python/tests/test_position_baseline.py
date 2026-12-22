@@ -14,14 +14,27 @@ class Response(BytesIO):
 
 
 class BaselineOpener:
-    def __init__(self, count=3, mutate=None, state="complete"):
+    def __init__(self, count=3, mutate=None, state="complete", kind="close"):
         self.requests = []
         self.rows = [{"security_id": f"{i:06d}.SH", "symbol": f"{i:06d}", "exchange": "SH", "quantity": 100, "sellable_qty": 50, "source_updated_at": "2026-10-09T15:01:01+08:00"} for i in range(count)]
+        if kind == "open":
+            for row in self.rows:
+                row["source_updated_at"] = "2026-10-09T09:01:01+08:00"
         fields = ("security_id", "symbol", "exchange", "quantity", "sellable_qty", "source_updated_at")
         digest = hashlib.sha256(json.dumps([[row[f] for f in fields] for row in self.rows], separators=(",", ":")).encode()).hexdigest()
         self.metadata = {"schema_version": "position_baseline.v1", "digest_format": "position_baseline_rows.v1", "baseline_id": "pb-" + "a"*64, "environment": "production", "account_id": "a", "broker_id": "huaxin", "gateway_id": "g", "trade_date": "2026-10-09", "snapshot_type": "close", "completeness": state, "missing_security_means_zero": state == "complete", "execution_ready": False, "total_rows": count, "max_rows": 100000, "content_sha256": digest, "proof": {key: True for key in ("close_snapshot_published", "broker_snapshot_published", "asset_query_completed", "positions_query_completed", "archive_pages_closed", "asset_archive_closed", "snapshot_matches_full_query", "stale_rows_excluded")}}
         self.mutate = mutate
         self.metadata.update({"quality_flags": [], "source_run_id": "close-run", "capture_run_id": "capture-run", "position_query_message_id": "pos-query", "asset_query_message_id": "asset-query", "collection_started_at": "2026-10-09T15:01:00+08:00", "collection_completed_at": "2026-10-09T15:01:01+08:00", "business_as_of": "2026-10-09T15:01:02+08:00", "generated_at": "2026-10-09T15:01:03+08:00"})
+
+        if kind == "open":
+            self.metadata.update(snapshot_type="open", source_run_id="opening", capture_run_id="opening",
+                                 source_broker_account_id="a", cash_observed_at="2026-10-09T09:01:01+08:00")
+            for name in ("collection_started_at", "collection_completed_at", "business_as_of", "generated_at"):
+                self.metadata[name] = self.metadata[name].replace("T15:", "T09:")
+            proof = self.metadata["proof"]
+            del proof["close_snapshot_published"], proof["broker_snapshot_published"]
+            proof.update(open_snapshot_published=True, opening_window_verified=True,
+                         cash_observation_time_linked=True, source_generation_verified=True)
 
     def open(self, req, timeout=None):
         self.requests.append(req)
@@ -31,13 +44,50 @@ class BaselineOpener:
         rows = copy.deepcopy(self.rows[offset:offset+limit])
         end = offset+len(rows)
         data = {"baseline": copy.deepcopy(self.metadata), "positions": rows, "count": len(rows), "offset": offset, "page_complete": end==len(self.rows), "next_cursor": "" if end==len(self.rows) else str(end), "query": {"account_id": query["account_id"] if "account_id" in query else "a", "environment": "production", "trade_date": query["trade_date"], "snapshot_type": "close", "limit": limit, "cursor": query.get("cursor", ""), "baseline_id": query.get("baseline_id", "")}}
-        data["query"].update({"broker_id": "huaxin", "gateway_id": "g"})
+        data["query"].update({"broker_id": "huaxin", "gateway_id": "g", "snapshot_type": query["snapshot_type"]})
         if self.mutate:
             self.mutate(data, len(self.requests))
         return Response(json.dumps({"ok": True, "data": data, "request_id": f"baseline-{len(self.requests)}", "time": "2026-10-13T10:00:00+08:00"}).encode())
 
 
 class PositionBaselineTests(unittest.TestCase):
+    def test_open_is_explicit_and_bound_across_pages(self):
+        for n in (0, 501):
+            opener = BaselineOpener(count=n, kind="open")
+            result = RelayClient(account_id="a", opener=opener).get_position_baseline(
+                trade_date="20261009", snapshot_type="open", expected_environment="production")
+            self.assertTrue(result.baseline.is_complete)
+            self.assertEqual(len(result.positions), n)
+            self.assertEqual(len(opener.requests), 1 + n // 500)
+            for i, req in enumerate(opener.requests):
+                query = parse_qs(urlsplit(req.full_url).query)
+                self.assertEqual(query["snapshot_type"], ["open"])
+                if i:
+                    self.assertEqual(query["baseline_id"], [result.baseline.baseline_id])
+
+    def test_open_rejects_incomplete_or_wrong_proof_without_fallback(self):
+        for change in (
+            lambda b: b["proof"].pop("open_snapshot_published"),
+            lambda b: b["proof"].update(opening_window_verified=False),
+            lambda b: b.update(capture_run_id="another"),
+            lambda b: b.update(environment="test"),
+            lambda b: b.update(asset_query_message_id=b["position_query_message_id"]),
+            lambda b: b.update(completeness="unavailable", missing_security_means_zero=False),
+        ):
+            opener = BaselineOpener(kind="open")
+            change(opener.metadata)
+            with self.assertRaises(RelayPaginationError):
+                RelayClient(account_id="a", opener=opener).get_position_baseline(trade_date="20261009", snapshot_type="open")
+            self.assertEqual(len(opener.requests), 1)
+        opener = BaselineOpener()
+        client = RelayClient(account_id="a", opener=opener)
+        with self.assertRaises(ValueError):
+            client.get_position_baseline(trade_date="20261009", snapshot_type="current")
+        self.assertFalse(opener.requests)
+        with self.assertRaises(RelayPaginationError):
+            client.get_position_baseline(trade_date="20261009", snapshot_type="open")
+        self.assertEqual(len(opener.requests), 1)
+
     def test_grouped_baseline_requires_the_same_selection_on_every_page(self):
         def echo(data, _):
             data["query"]["account_ids"] = ["a", "b"]

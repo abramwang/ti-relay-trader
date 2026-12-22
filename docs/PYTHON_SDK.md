@@ -16,7 +16,7 @@ SDK 的定位：
 
 ## 当前状态
 
-源码包位于 `sdk/python/relay_sdk`，版本号 `0.1.44`。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
+源码包位于 `sdk/python/relay_sdk`，候选版本 `0.1.45`（待部署）。新增[当日盘前基线](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日盘前调仓接线)，不要求昨日收盘持仓。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
 
 0.1.44 `client.list_accounts()` 返回的 `Account` 包含 `environment`、`asset_class` 和可选 `performance_enabled`。旧服务未提供时分别为空字符串、空字符串和 None。账户目录不是下单授权，筛选不会更改后续请求的账户。
 
@@ -67,7 +67,7 @@ catalog = client.list_accounts(environment="all")  # 显式列出所有证券账
 29. 三类写回执稳定返回动作身份：单笔 `order.submit`、批量 `order.batch.submit`、撤单 `order.cancel`；首次发布与相同命令重放保持一致，撤单重放不产生第二次 Redis 副作用。
 30. `list_cancel_attempts_page()`、`iter_cancel_attempt_pages()` 和 `iter_cancel_attempts()` 提供持久化撤单尝试证据，断线后无需依赖 SSE 重建；`ORDER_NOT_FOUND` 不改变原订单状态。
 31. `get_meridian_futures_status()`、`get_meridian_futures_snapshots()`、`get_meridian_futures_bars()`、`stream_meridian_futures_snapshots()` 和 `stream_meridian_futures_bars()` 透明读取 Meridian CTP 股指期货契约；行情支持不代表 Relay/OC 已开放期货交易。
-32. `get_position_baseline_page()` / `get_position_baseline()` GET-only 读取指定历史 close 全账户数量基线；类型化对象保留代际、来源、完成证明和全部 HTTP 页，验证总数/摘要/排序/分页连续性，不回退当前持仓。详见 [历史持仓基线 P0](CHRONOS_POSITION_BASELINE_RESPONSE_20261013.md)。
+32. `get_position_baseline_page()` / `get_position_baseline()` GET-only 读取全账户数量基线，默认 `close`，0.1.45 可传 `snapshot_type="open"`。类型化对象保留代际、来源、完成证明和全部 HTTP 页，验证总数/摘要/排序/分页连续性，不自动回退。详见 [持仓基线](CHRONOS_POSITION_BASELINE_RESPONSE_20261013.md)。
 
 Chronos 已独立确认 `relay-sdk 0.1.33` 的 P0 数据与事件能力、P1 接口契约准入通过；逐页审计与 SSE 对账页留证均完成独立复验，Relay SDK 消费端验收项已经关闭。低频实盘写场景仍等待测试环境或自然交易机会验收，不以生产造单。双方证据边界见 `docs/CHRONOS_RELAY_SDK_ACCEPTANCE_20260902.md`。
 

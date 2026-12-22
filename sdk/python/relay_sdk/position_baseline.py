@@ -1,4 +1,4 @@
-"""Historical close baseline evidence and strict full-account validation."""
+"""Opening and closing baseline evidence and strict full-account validation."""
 
 from dataclasses import dataclass, field
 from datetime import date
@@ -103,7 +103,24 @@ class PositionBaselinePage:
             raise invalid_baseline("baseline proof/rows/query are missing or invalid", envelope)
         proof = dict(b["proof"])
         complete = b["completeness"] == "complete"
-        required = ("close_snapshot_published", "broker_snapshot_published", "asset_query_completed", "positions_query_completed", "archive_pages_closed", "asset_archive_closed", "snapshot_matches_full_query", "stale_rows_excluded")
+        required = ("asset_query_completed", "positions_query_completed", "archive_pages_closed",
+                    "asset_archive_closed", "snapshot_matches_full_query", "stale_rows_excluded")
+        kind = b.get("snapshot_type")
+        if kind == "close":
+            required += ("close_snapshot_published", "broker_snapshot_published")
+        elif kind == "open":
+            required += ("open_snapshot_published", "opening_window_verified",
+                         "cash_observation_time_linked", "source_generation_verified")
+            if b["environment"] == "test":
+                required += ("counter_session_linked", "counter_session_provided")
+                if complete and not b.get("counter_session_id"):
+                    raise invalid_baseline("opening session missing", envelope)
+            if complete and (b.get("capture_run_id") != b.get("source_run_id")
+                             or b.get("position_query_message_id") == b.get("asset_query_message_id")
+                             or not b.get("cash_observed_at") or not b.get("source_broker_account_id")):
+                raise invalid_baseline("opening capture provenance mismatch", envelope)
+        else:
+            raise invalid_baseline("unsupported position baseline type", envelope)
         if complete != b["missing_security_means_zero"] or (complete and any(proof.get(key) is not True for key in required)):
             raise invalid_baseline("completeness has no full-account proof", envelope)
         if complete and (b.get("quality_flags") != [] or any(not b.get(key) for key in ("source_run_id", "capture_run_id", "position_query_message_id", "asset_query_message_id", "collection_started_at", "collection_completed_at", "business_as_of", "generated_at"))):
@@ -118,7 +135,7 @@ class PositionBaselinePage:
             quantity = exact_int(raw.get("quantity"), "quantity", envelope)
             available = exact_int(raw.get("sellable_qty"), "sellable_qty", envelope)
             source_time = raw.get("source_updated_at", "")
-            if not isinstance(source_time,str) or (complete and (quantity == 0 or not source_time)):
+            if not isinstance(source_time,str) or (complete and (quantity == 0 or not source_time or (kind == "open" and available > quantity))):
                 raise invalid_baseline("complete baseline contains invalid quantity/source time", envelope)
             rows.append(PositionBaselineRow(raw["security_id"], symbol, exchange, quantity, available, source_time, dict(raw)))
         count = exact_int(data.get("count"), "count", envelope)

@@ -179,7 +179,7 @@ func (s *Server) handleProfileAccountStatus(w http.ResponseWriter, r *http.Reque
 		capabilities = append(capabilities, trading.CapabilityAccountQueryRefresh)
 	}
 	if s.cfg.Service.Environment == config.EnvironmentProduction || s.dayBaselineEnabled(account.AccountID) {
-		capabilities = append(capabilities, trading.CapabilityPositionCloseBaseline)
+		capabilities = append(capabilities, trading.CapabilityPositionCloseBaseline, trading.CapabilityPositionOpenBaseline)
 	}
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
 		"account": s.securitiesAccountView(account, ""), "status": status, "dependencies": deps,

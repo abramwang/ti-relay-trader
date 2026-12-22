@@ -2,11 +2,11 @@
 
 ## 下载与校验
 
-从当前服务下载 /sdk/relay-sdk-0.1.44.tar.gz 以及同名的 .sha256 文件。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
+从当前服务下载 /sdk/relay-sdk-0.1.45.tar.gz 以及同名的 .sha256 文件。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
 
 ```bash
-sha256sum -c relay-sdk-0.1.44.tar.gz.sha256
-python -m pip install ./relay-sdk-0.1.44.tar.gz
+sha256sum -c relay-sdk-0.1.45.tar.gz.sha256
+python -m pip install ./relay-sdk-0.1.45.tar.gz
 ```
 
 ## 只读连接

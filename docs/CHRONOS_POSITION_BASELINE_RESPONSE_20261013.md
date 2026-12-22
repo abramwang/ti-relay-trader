@@ -1,5 +1,7 @@
 # Chronos 历史收盘持仓基线 P0 回执
 
+**12 月 22 日增量（待部署）**：[盘前持仓基线与 SDK 0.1.45](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日盘前调仓接线)在相同接口新增显式 `open`。下文仅为 `close` 契约，盘前计划不要求前日收盘持仓。
+
 日期：2026-10-13，业务时间 `Asia/Shanghai`。对应需求：`/home/ti-chronos-strategy/docs/RELAY-POSITION-BASELINE-REQUIREMENTS-20261011.md`。
 
 ## 12月2日涌盈收盘基线修复

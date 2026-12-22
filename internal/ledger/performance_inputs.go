@@ -32,7 +32,7 @@ func (repo *Repository) VerifyPerformanceInputs(ctx context.Context, query Posit
 func (repo *Repository) inspectPerformanceInputs(ctx context.Context, query PositionBaselineQuery, openScope string) (PerformanceInputs, error) {
 	var empty PerformanceInputs
 	tx, ok := repo.exec.(*sql.Tx)
-	if !ok || query.Group == nil || openScope == "" {
+	if !ok || query.Group == nil || openScope == "" || query.SnapshotType != "close" {
 		return empty, ErrInvalidLedgerInput
 	}
 	page, err := repo.GetPositionBaseline(ctx, query)

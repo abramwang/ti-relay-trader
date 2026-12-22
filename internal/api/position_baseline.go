@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,7 +33,7 @@ func (s *Server) snapshotGroup(accountID, selected string) (securitiesJob, *ledg
 	if !valid || !slices.Contains(job.ids, accountID) {
 		return securitiesJob{}, nil
 	}
-	return job, &ledger.PositionBaselineGroup{CaptureScope: job.captureDigest, CloseScope: job.digest, Route: job.route(accountID)}
+	return job, &ledger.PositionBaselineGroup{OpenScope: job.openDigest, CaptureScope: job.captureDigest, CloseScope: job.digest, Route: job.route(accountID)}
 }
 
 func (s *Server) handlePositionBaseline(w http.ResponseWriter, r *http.Request, accountID string) {
@@ -48,7 +49,11 @@ func (s *Server) handlePositionBaseline(w http.ResponseWriter, r *http.Request, 
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "position baseline store unavailable", nil)
 		return
 	}
-	values := r.URL.Query()
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid position baseline query", nil)
+		return
+	}
 	var group *ledger.PositionBaselineGroup
 	var ids []string
 	if dayAccount {
@@ -82,15 +87,15 @@ func (s *Server) handlePositionBaseline(w http.ResponseWriter, r *http.Request, 
 	dateValue := strings.TrimSpace(values.Get("trade_date"))
 	date, err := normalizeAPIDate(dateValue)
 	if dateValue == "" || err != nil {
-		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "explicit historical trade_date required", nil)
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "explicit trade_date required", nil)
 		return
 	}
 	kind := strings.TrimSpace(values.Get("snapshot_type"))
-	if kind == "" {
+	if !values.Has("snapshot_type") {
 		kind = "close"
 	}
-	if kind != "close" {
-		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "only historical close baselines are supported", nil)
+	if kind != "close" && kind != "open" {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "snapshot_type must be open or close", nil)
 		return
 	}
 	limit := 500

@@ -22,9 +22,13 @@ type baselineFixture struct {
 }
 
 func newBaselineFixture(t *testing.T, count int) baselineFixture {
+	return baselineFixtureAt(t, count, 15)
+}
+
+func baselineFixtureAt(t *testing.T, count, hour int) baselineFixture {
 	t.Helper()
 	f := baselineFixture{query: PositionBaselineQuery{Environment: "production", AccountID: "a", BrokerID: "huaxin", GatewayID: "g", TradeDate: "2026-10-09", SnapshotType: "close", Limit: 500}}
-	start := time.Date(2026, 10, 9, 15, 1, 0, 0, timeutil.Location())
+	start := time.Date(2026, 10, 9, hour, 1, 0, 0, timeutil.Location())
 	f.close.Exists, f.broker.Exists = true, true
 	f.close.CapturedAt, f.broker.CapturedAt = start.Add(3*time.Second), start.Add(3*time.Second)
 	f.close.Raw.RunID, f.broker.Raw.RunID = "close-run", "capture-run"
@@ -63,6 +67,57 @@ func newBaselineFixture(t *testing.T, count int) baselineFixture {
 
 func (f baselineFixture) assemble() (PositionBaselinePage, error) {
 	return assemblePositionBaseline(f.query, f.close, f.broker, f.closeJob, f.captureJob, f.replies, f.assetReplies)
+}
+
+func TestPositionBaselineOpeningLegacy(t *testing.T) {
+	for _, variant := range []string{"ok", "intraday", "missing-page", "wrong-account", "stale-row", "cash", "blocked", "other-run", "duplicate-account"} {
+		t.Run(variant, func(t *testing.T) {
+			hour := 9
+			if variant == "intraday" {
+				hour = 10
+			}
+			f := baselineFixtureAt(t, 2, hour)
+			f.query.SnapshotType = "open"
+			snapshot, job := f.broker, f.captureJob
+			snapshot.Raw.Source = "pre_open_init"
+			job.Published = []string{"a"}
+			job.Open = job.Capture
+			r := &job.Open.Result
+			r.Source, r.TradeDate, r.SnapshotType, r.Status = snapshot.Raw.Source, f.query.TradeDate, "open", "completed"
+			var body map[string]any
+			if err := json.Unmarshal(f.assetReplies[0].Body, &body); err != nil {
+				t.Fatal(err)
+			}
+			body["payload"] = map[string]any{"account": map[string]any{
+				"account_id": "native", "cash_total": 100, "cash_available": 90, "market_value": 20, "net_asset": 120,
+			}}
+			f.assetReplies[0].Body, _ = json.Marshal(body)
+			asset := trading.Asset{AccountID: "a", CashTotal: 100, CashAvailable: 90, MarketValue: 20, NetAsset: 120, UpdatedAt: f.assetReplies[0].ReceivedAt}
+			snapshot.Raw.BrokerAsset, snapshot.Raw.Asset = &asset, &asset
+			switch variant {
+			case "missing-page":
+				f.replies = f.replies[:2]
+			case "wrong-account":
+				f.query.AccountID = "b"
+			case "stale-row":
+				snapshot.Rows[0].SellableQty++
+			case "cash":
+				asset.CashTotal++
+			case "blocked":
+				job.Accounts[0].SnapshotBlocked = true
+			case "other-run":
+				r.RunID = "other"
+			case "duplicate-account":
+				job.Accounts = append(job.Accounts, job.Accounts[0])
+			}
+			page, err := assembleOpeningBaseline(t.Context(), nil, f.query, snapshot, job, f.replies, f.assetReplies)
+			b := page.Baseline
+			if err != nil || b.ExecutionReady || b.MissingSecurityMeansZero != (variant == "ok") ||
+				(b.Completeness == "complete") != b.MissingSecurityMeansZero || b.SnapshotType != "open" {
+				t.Fatalf("unexpected opening baseline: %+v err=%v", b, err)
+			}
+		})
+	}
 }
 
 func TestPositionBaselineCompletenessAndPagination(t *testing.T) {

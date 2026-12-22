@@ -12,6 +12,7 @@ const (
 	CapabilityManagedCredentialState = "accounts.managed_credential_state.v1"
 	CapabilityCancelAttemptLedger    = "cancel_attempts.cursor_pagination.v1"
 	CapabilityPositionCloseBaseline  = "positions.close_baseline.v1"
+	CapabilityPositionOpenBaseline   = "positions.open_baseline.v1"
 	CapabilityAccountQueryRefresh    = "accounts.query_refresh.v1"
 	CapabilityFuturesPricePreview    = "futures.price_preview.v1"
 	CapabilityFuturesOrderPreview    = "futures.order_preview.v1"
@@ -50,6 +51,7 @@ func Catalog() CatalogDocument {
 			CapabilityManagedCredentialState,
 			CapabilityCancelAttemptLedger,
 			CapabilityPositionCloseBaseline,
+			CapabilityPositionOpenBaseline,
 			CapabilityFuturesPricePreview,
 			CapabilityFuturesOrderPreview,
 			CapabilityFuturesCommandHistory,
@@ -80,7 +82,7 @@ func Catalog() CatalogDocument {
 			{Method: "POST", Path: "/v1/accounts/{account_id}/asset/refresh", Response: "RefreshQueryResult", Description: "refresh account asset from front gateway"},
 			{Method: "GET", Path: "/v1/accounts/{account_id}/positions", Response: "[]Position", Description: "account positions"},
 			{Method: "GET", Path: "/v1/accounts/{account_id}/positions/history", Request: "PositionQuery", Response: "[]Position", Description: "historical account position snapshots"},
-			{Method: "GET", Path: "/v1/accounts/{account_id}/positions/baseline", Request: "PositionBaselineQuery", Response: "PositionBaselinePage", Description: "GET-only historical close quantity baseline with full-query evidence and generation-bound pagination"},
+			{Method: "GET", Path: "/v1/accounts/{account_id}/positions/baseline", Request: "PositionBaselineQuery", Response: "PositionBaselinePage", Description: "GET-only open or close (default) quantity baseline with full-query evidence and generation-bound pagination"},
 			{Method: "POST", Path: "/v1/accounts/{account_id}/positions/refresh", Response: "RefreshQueryResult", Description: "refresh account positions from front gateway"},
 			{Method: "GET", Path: "/v1/accounts/{account_id}/performance/daily", Request: "trade_date", Response: "DailyPerformance", Description: "daily account equity and PnL summary"},
 			{Method: "GET", Path: "/v1/accounts/{account_id}/performance/contributions", Request: "trade_date", Response: "ContributionResult", Description: "read-only security and strategy daily contribution attribution"},

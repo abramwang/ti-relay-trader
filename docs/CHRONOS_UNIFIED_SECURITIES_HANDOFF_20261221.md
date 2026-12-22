@@ -1,5 +1,29 @@
 # 给 Chronos：按实盘证券接口接入华鑫普通仿真
 
+## 12月22日盘前调仓接线
+
+**最新约定，优先于下文历史验收记录。** Relay 已实现，待部署。正式调仓计划优先用目标交易日的完整 `open`；不要求上一交易日存在 `close`，也不要求先算出历史净值。实盘和普通日盘仿真使用同一接口。Python 使用候选 [0.1.45 源码包](../public/sdk/relay-sdk-0.1.45.tar.gz)，SHA256 `0658dec3c10e82489f71be49c2566b6de647bd7ebc460644bd6e389b2b5192fc`。上线后下载路径 `/sdk/relay-sdk-0.1.45.tar.gz`；旧包只读收盘基线。Go 直接用原 HTTP 客户端。
+
+1. 在单户 `GET /v1/accounts/{account_id}/status` 核对身份及 `positions.open_baseline.v1`。未声明时不能假设已上线。不需要重发资券查询。
+2. Chronos 允许 `baseline_kind=open` 且 `baseline_date=target_trade_date`，不再先检查昨日持仓。只用目标日，不能用服务器今日替代。示例：`GET /v1/accounts/00030484/positions/baseline?trade_date=2026-12-22&snapshot_type=open&limit=7`。不传类型仍为 `close`。
+3. 复用 `position_baseline.v1` 与 `position_baseline_rows.v1`。校验环境、账户、券商、网关、日期、类型、唯一有序行、总数和摘要；后续页携带同一 `baseline_id` 和原游标。要求 `complete`、`missing_security_means_zero=true`、`quality_flags=[]`、`execution_ready=false`。完整空仓也要有上述证明。
+4. 两种类型共用 `asset_query_completed`、`positions_query_completed`、`archive_pages_closed`、`asset_archive_closed`、`snapshot_matches_full_query`、`stale_rows_excluded`。盘前另需 `open_snapshot_published`、`opening_window_verified`、`cash_observation_time_linked`、`source_generation_verified`，均为 true。盘前一次采集及发布，`source_run_id=capture_run_id`，两个查询消息号非空且不同，有 `source_broker_account_id`、`cash_observed_at`。普通仿真另需 `counter_session_provided`、`counter_session_linked` 为 true 且会话非空。旧实盘原文可能没有会话。不要套用收盘的两阶段发布证明。
+5. 明确缺少盘前快照时，可另选上一交易日已核实的 `close` 作预案，保留真实来源并在执行前重新核算。SDK 不自动替换类型或日期。错户、缺页、部分成功、409 或摘要冲突应停止该版计划，不能串页或把未知当空仓。切换基线需新建计划版本。
+
+```python
+# client 已绑定字符串账户 00030484；示例仅作只读验收。
+client.get_account_status(expected_environment="test",
+                          required_capabilities=["positions.open_baseline.v1"])
+plan_base = client.get_position_baseline(
+    trade_date="2026-12-22", snapshot_type="open", expected_environment="test", page_size=7,
+)
+print(plan_base.baseline.baseline_id, plan_base.baseline.content_sha256, len(plan_base.positions))
+```
+
+候选程序使用 12 月 22 日 09:09 归档只读验证，0.1.45 从 5 页读回 30 条，前日无正式收盘基线。请 Chronos 同步更改 Python 取数及 Go 的输入、日期和证明校验，复用全账户差额计算；上线后回传类型、日期、ID、摘要和行数。**只用于计划**：开盘后可能已有交易，执行前按当前持仓、可卖与冻结、在途订单、成交及可用资金重算剩余差额，避免重复交易。策略授权独立，不改变人工下单权限。
+
+## 12月21日接入背景
+
 Relay → Chronos，2026-12-21，北京时间。回应《普通仿真调仓草稿上线与 Relay 账本联测》。标准读取已发布，可开始只读联测。没有开放策略下单。
 
 **请直接复用实盘证券的客户端、调仓算法、订单状态机和对账流程。** 统一主站为 `http://relay-trader.quantstage.com`。账户由任务明确绑定，Relay 按账户选择柜台和账本。不要增加仿真专用 URL、SDK、订单模型或执行器，不要将终端操作接口接入策略。
@@ -101,7 +125,7 @@ Relay 在隔离账本用已发布 SDK 验过 501 行跨页和摘要。12 月 21 
 
 ## 调仓的三个阶段
 
-1. **生成计划**：用上一交易日 `positions.close_baseline.v1`，即 `GET /v1/accounts/{account_id}/positions/baseline?trade_date=YYYY-MM-DD&snapshot_type=close`。首读后固定 `baseline_id`，复读全部页并核对身份、日期、行数、摘要和完成证明。只有 `completeness=complete` 且 `missing_security_means_zero=true` 才按缺项为零处理。完整空仓也要有完成证明。批次和其他账户由 Relay 内部处理。不能用旧持仓加成交、当前分页或全额买入替代缺失的底仓。
+1. **生成计划**：按[盘前调仓接线](#12月22日盘前调仓接线)优先使用当日完整 `open`。上一交易日 `close` 仅作独立预案。不能用旧持仓加成交、当前分页或全额买入替代缺失的底仓。
 2. **冻结差额**：须等 Relay 独立发布并验收 `accounts.current_baseline.v1`。执行日只解析一次 current，按同一 ID 复读资金、可卖及冻结、委托、成交、在途与覆盖证据，检查账本修订和有效期。发生失效、缺页或未知责任时停止，重新核对后生成新版本，不拼接两版。历史 close 不能代替当前可执行资源。
 3. **执行与收尾**：等条件提交、账户授权和用户手动确认均通过。按该户实时阈值核算日累计、滚动一秒和撤单比例，计入人工及其他策略已用量，切片预留撤单空间。只按已核准品种、价格和数量发送。发送前持久保存单笔意图、订单标识和幂等键；返回后关联命令消息 ID。超时或结果未知时核对原身份，不换键补发。受理不等于成交或撤成，成交以逐笔回报为准。
 
@@ -111,7 +135,7 @@ Relay 在隔离账本用已发布 SDK 验过 501 行跨页和摘要。12 月 21 
 | --- | --- | --- |
 | 先做只读 | 统一目录、单户状态与健康检查、对应 SDK 版本及摘要、仿真账户只读窗口 | Python 与 Go 对同户的身份、分页计数、SSE 续读及错户阻断结果；零写请求 |
 | 单户显式刷新 | 部署后单独通知许可、窗口和账户 | 只回传已授权动作的请求号、消息号、终态、页数及账本对照，不做策略报撤 |
-| 再验计划和冻结 | 可复读的正式收盘基线、当前基线和有效性样例，分别声明可用能力 | 非空、完整空、501 行以上、失效/缺页的结果；明确哪些只可展示、哪些可冻结 |
+| 再验计划和冻结 | 可复读的盘前或收盘基线、当前基线和有效性样例，分别声明可用能力 | 无前日收盘但有完整盘前、非空、完整空、501 行以上、失效/缺页；区分计划与冻结 |
 | 最后验交易 | 另行确认账户、品种、限额、时段和执行许可，明确唯一发送入口 | 单笔买卖、撤余、拒单/拒撤、断线恢复和重复输入的命令、委托、成交及剩余责任对照 |
 
 Python 重点调整 `relay_trading.py` 的环境与能力核验、`relay_adapter.py` 的版本检查；Go 同步调整 `internal/relay/reader.go`。保留现有 TEST 限制，改为验证**所选账户**确属 TEST；不要简单删除环境检查。执行权限不足不阻断已授权的只读展示。反馈只需版本、时间、脱敏身份、请求号和差异，不回传凭据。

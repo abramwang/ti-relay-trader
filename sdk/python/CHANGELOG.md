@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.45
+
+- Add explicit `snapshot_type="open"` to both position baseline readers for
+  same-day planning. Verify opening publication, archive, cash, session (TEST),
+  generation, pagination and digest. Default remains `close`. No refresh,
+  automatic fallback, execution permission or order entry is implied.
+
 ## 0.1.44
 
 - Add account-scoped service status and capability checks, optional profiled

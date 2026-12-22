@@ -752,7 +752,9 @@ ETF 二级市场买卖按普通证券二级市场订单提交，使用 `business
 
 订单、成交、ETF 划转、当前持仓和历史持仓查询均支持 `limit` + `cursor` 翻页。第一版 cursor 采用 offset 语义，响应中如果存在 `next_cursor`，客户端可在下一次查询带上该值继续向后读取；如果 `next_cursor` 为空，表示当前条件已到末页。`/trade` 页面默认使用每页 50 条，通过 `next_cursor` 做服务端分页。
 
-完整历史账户数量基线使用独立 `/v1/accounts/{account_id}/positions/baseline` 契约和 `positions.close_baseline.v1` capability。显式指定 `trade_date`，仅支持 `close`；返回 `complete/partial/unavailable`，只有完整基线允许 `missing_security_means_zero=true`。逐页固定内容寻址 `baseline_id`、总数和摘要，重建后旧 ID/游标返回 409，不混合新旧行；GET 仅读归档，不刷新 OC 或回退当前持仓。单页 1..500、全基线上限 100000，超限明确失败。`page_complete` 仍不是全账户完成证明，历史可卖量也不等于当前交易授权。全部元数据、八项完成证明、摘要和 SDK 0.1.43 见 [P0 回执](CHRONOS_POSITION_BASELINE_RESPONSE_20261013.md)。
+完整账户持仓计划基线使用 `GET /v1/accounts/{account_id}/positions/baseline`。显式指定 `trade_date`，`snapshot_type` 缺省为 `close`（`positions.close_baseline.v1`）。12 月 22 日候选新增 [`open`（`positions.open_baseline.v1`）与 SDK 0.1.45](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日盘前调仓接线)，上线以单户能力为准。盘前用当日同户采集、查询原文和盘前快照验证，不依赖任何收盘持仓；实盘分组按原选择传 `account_ids`，普通仿真仅传单户。
+
+返回 `complete/partial/unavailable`，只有完整基线允许 `missing_security_means_zero=true`。逐页固定内容寻址 `baseline_id`、总数和摘要，重建或跨类型使用旧 ID/游标返回 409，不混合新旧行；GET 仅读归档，不刷新 OC 或回退其他来源。单页 1..500、全基线上限 100000，超限明确失败。`page_complete` 不是全账户完成证明；两种基线均为 `execution_ready=false`，不能据此预留交易资源。收盘字段、摘要见 [P0 回执](CHRONOS_POSITION_BASELINE_RESPONSE_20261013.md)。
 
 当前证券账户完整基线是独立待实现能力，不能向上述历史接口传`current`获得。11-19[合同草案及实现顺序](CHRONOS_CURRENT_ACCOUNT_BASELINE_RESPONSE_20261119.md)定义固定发布ID、资金/持仓/在途/成交覆盖、事件修订和有效性；其中新路径及`accounts.current_baseline.v1`尚未上线或加入capabilities。现有SDK `reconcile_current_state()`仍只读四类独立资源，不保证同代际，不能证明缺失证券为零或用作完整冻结依据。
 

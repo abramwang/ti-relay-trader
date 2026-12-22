@@ -64,7 +64,7 @@ from .account_baseline import AccountBaselineSnapshot, MAX_BYTES as BASELINE_MAX
 
 
 TERMINAL_STATUSES = {"filled", "cancelled", "rejected"}
-SDK_VERSION = "0.1.44"
+SDK_VERSION = "0.1.45"
 TRADING_SCHEMA_VERSION = "relay.trading.v1alpha1"
 JOB_STATUS_ALIASES = {"completed": "succeeded"}
 _DAILY_JOBS = {"pre_open_init", "post_close_capture", "post_close_settlement", "performance_daily", "performance_canonical"}
@@ -521,6 +521,7 @@ class RelayClient:
         account_id: str | None = None,
         *,
         trade_date: str,
+        snapshot_type: str = "close",
         baseline_id: str | None = None,
         cursor: str | None = None,
         limit: int = 500,
@@ -528,7 +529,7 @@ class RelayClient:
         account_ids: Iterable[str] | None = None,
         require_complete: bool = True,
     ) -> PositionBaselinePage:
-        """GET one generation-bound historical close page, retaining all evidence."""
+        """GET a fixed-generation opening or closing page, retaining all evidence."""
 
         account_id = self._resolve_account(account_id)
         day = canonical_date(trade_date)
@@ -536,7 +537,9 @@ class RelayClient:
             raise ValueError("limit must be 1..500")
         if expected_environment not in (None, "production", "test"):
             raise ValueError("expected_environment must be production or test")
-        query = {"trade_date": day, "snapshot_type": "close", "baseline_id": baseline_id, "cursor": cursor, "limit": limit}
+        if snapshot_type not in ("open", "close"):
+            raise ValueError("snapshot_type must be open or close")
+        query = {"trade_date": day, "snapshot_type": snapshot_type, "baseline_id": baseline_id, "cursor": cursor, "limit": limit}
         ids = None
         if account_ids is not None:
             ids = self._job_account_ids(account_ids)
@@ -550,11 +553,11 @@ class RelayClient:
         )
         page = PositionBaselinePage.from_envelope(envelope)
         b = page.baseline
-        if b.account_id != account_id or b.trade_date != day or b.snapshot_type != "close" or not b.broker_id or not b.gateway_id:
+        if b.account_id != account_id or b.trade_date != day or b.snapshot_type != snapshot_type or not b.broker_id or not b.gateway_id:
             raise invalid_baseline("returned baseline scope does not match the request", envelope, "POSITION_BASELINE_SCOPE_MISMATCH")
         if page.query.get("account_ids") != ids or (expected_environment is not None and b.environment != expected_environment):
             raise invalid_baseline("returned baseline environment or group does not match", envelope, "POSITION_BASELINE_SCOPE_MISMATCH")
-        expected_query = {"account_id": account_id, "broker_id": b.broker_id, "gateway_id": b.gateway_id, "trade_date": day, "snapshot_type": "close", "limit": limit, "cursor": cursor or "", "baseline_id": baseline_id or ""}
+        expected_query = {"account_id": account_id, "broker_id": b.broker_id, "gateway_id": b.gateway_id, "trade_date": day, "snapshot_type": snapshot_type, "limit": limit, "cursor": cursor or "", "baseline_id": baseline_id or ""}
         if any(page.query.get(key) != value for key, value in expected_query.items()) or page.query.get("environment") != b.environment or page.count > limit:
             raise invalid_baseline("baseline query echo/count does not match", envelope)
         if baseline_id and b.baseline_id != baseline_id:
@@ -568,6 +571,7 @@ class RelayClient:
         account_id: str | None = None,
         *,
         trade_date: str,
+        snapshot_type: str = "close",
         baseline_id: str | None = None,
         page_size: int = 500,
         max_pages: int = 1000,
@@ -575,7 +579,7 @@ class RelayClient:
         expected_environment: str | None = None,
         account_ids: Iterable[str] | None = None,
     ) -> PositionBaselineSnapshot:
-        """Read and verify a complete close baseline; never refresh or fall back."""
+        """Verify the requested open or close for planning; never refresh or fall back."""
 
         if isinstance(max_pages, bool) or not isinstance(max_pages, int) or not 1 <= max_pages <= 1000:
             raise ValueError("max_pages must be 1..1000")
@@ -587,7 +591,7 @@ class RelayClient:
         metadata = None
         for _ in range(max_pages):
             page = self.get_position_baseline_page(
-                account_id, trade_date=trade_date, baseline_id=baseline_id, cursor=cursor, limit=page_size,
+                account_id, trade_date=trade_date, snapshot_type=snapshot_type, baseline_id=baseline_id, cursor=cursor, limit=page_size,
                 expected_environment=expected_environment, account_ids=ids,
             )
             b = page.baseline

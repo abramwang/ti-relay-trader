@@ -13,7 +13,7 @@ python -m pip install -e sdk/python
 Internal package install:
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.44.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.45.tar.gz"
 ```
 
 ## Account-scoped reads (0.1.44)
@@ -57,7 +57,19 @@ list means no published rule, not zero fees. Truncated or completeness-unknown
 responses raise `RelayPaginationError` by default. `page.raw` preserves the full
 HTTP envelope. Rates are not inferred, selected, or calculated by the SDK.
 
-## Complete Historical Position Baseline
+## Complete Opening or Closing Position Baseline
+
+For a same-day plan, verify the account capability and explicitly request the
+target trading day's opening holdings. No previous close holdings are required.
+
+```python
+client.get_account_status(expected_environment="test",
+                          required_capabilities=["positions.open_baseline.v1"])
+opening = client.get_position_baseline(trade_date="2026-12-22", snapshot_type="open",
+                                       expected_environment="test")
+```
+
+Omit `snapshot_type` for the existing close contract:
 
 ```python
 snapshot = client.get_position_baseline(
@@ -70,8 +82,8 @@ for page in snapshot.pages:
     print(page.request_id, page.time, page.offset, page.raw)
 ```
 
-This is GET-only and reads an explicitly dated historical close, without OC
-refresh or fallback to current positions. Complete full-account proof is
+Both calls are GET-only, without OC refresh or fallback to another day,
+snapshot type or current positions. Complete full-account proof is
 required, including empty accounts; missing history is not an empty account.
 The SDK verifies generation, scope, continuous offsets, unique sorted rows,
 total count and the full SHA256 digest. Partial/unknown or rebuilt baselines

@@ -96,7 +96,7 @@ accounts:
 		}
 	}
 	check(call("GET", path+"20261012", "", "", 200), `"completeness":"unavailable"`, `"missing_security_means_zero":false`)
-	check(call("GET", "/v1/accounts/"+id+"/status", "", "", 200), `"positions.close_baseline.v1"`, `"trading_enabled":false`)
+	check(call("GET", "/v1/accounts/"+id+"/status", "", "", 200), `"positions.close_baseline.v1"`, `"positions.open_baseline.v1"`, `"trading_enabled":false`)
 	call("GET", path+"20261012&account_ids="+id, "", "", 400)
 	call("POST", "/v1/accounts/"+id+"/positions/refresh", "", "", 404)
 	call("POST", "/v1/orders", `{"account_id":"00000009"}`, "", 403)
@@ -195,13 +195,37 @@ accounts:
 			t.Fatal("unsafe capture", variant)
 		}
 	}
-	open := fixture("2026-10-13", "open", 1)
+	open := fixture("2026-10-13", "open", 501)
 	open.Kind, open.Publish = "open", true
+	openURL := path + open.Day + "&snapshot_type=open"
+	check(call("GET", openURL, "", "", 200), `"completeness":"unavailable"`, `"missing_security_means_zero":false`)
 	run, err := api.RunReceiptSnapshot(ctx, cfg, db, open)
 	must(err)
 	if run.Status != "succeeded" || run.Report["open_snapshot"] == nil {
 		t.Fatal("opening publication missing")
 	}
+	// No close or broker_close has been published, even for the preceding day.
+	first := call("GET", openURL, "", "", 200)
+	check(first, `"snapshot_type":"open"`, `"completeness":"complete"`, `"open_snapshot_published":true`,
+		`"missing_security_means_zero":true`, `"counter_session_linked":true`, `"execution_ready":false`, `"total_rows":501`)
+	var opening struct {
+		Data ledger.PositionBaselinePage `json:"data"`
+	}
+	must(json.Unmarshal([]byte(first), &opening))
+	fixed := "&baseline_id=" + opening.Data.Baseline.BaselineID
+	second := call("GET", openURL+fixed+"&cursor="+opening.Data.NextCursor, "", "", 200)
+	check(second, `"count":1`, `"offset":500`, `"page_complete":true`)
+	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", "0.1.45", "open")
+	cmd.Stdin = strings.NewReader("[" + first + "," + second + "]")
+	if out, e := cmd.CombinedOutput(); e != nil {
+		t.Fatalf("opening SDK: %v: %s", e, out)
+	}
+	call("GET", path+open.Day+fixed, "", "", 409)
+	call("GET", path+open.Day+"&cursor="+opening.Data.NextCursor, "", "", 409)
+	_, err = db.ExecContext(ctx, "UPDATE asset_snapshots SET raw_payload=jsonb_set(raw_payload,'{counter_session_id}','\"changed\"') WHERE account_id=$1 AND snapshot_type='open'", id)
+	must(err)
+	call("GET", openURL+fixed, "", "", 409)
+	check(call("GET", openURL, "", "", 200), `"counter_session_linked":false`, `"missing_security_means_zero":false`)
 	for _, tc := range []struct {
 		day  string
 		rows int

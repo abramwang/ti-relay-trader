@@ -97,7 +97,7 @@ func TestPositionBaselineHTTPReadOnlyContract(t *testing.T) {
 	cfg.Accounts = []config.AccountRouteConfig{{AccountID: "a", BrokerID: "huaxin", GatewayID: "g", Enabled: false}}
 	store := &fakeBaselineProvider{fakeSettlementStore: &fakeSettlementStore{}}
 	handler := NewWithDependencies(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), Dependencies{Settlements: store})
-	for _, suffix := range []string{"", "?trade_date=20261009&limit=501", "?trade_date=20261009&snapshot_type=open", "?trade_date=20261009&snapshot_type=current", "?trade_date=20261009&symbol=600000", "?trade_date=20261009&limit=1&limit=2"} {
+	for _, suffix := range []string{"", "?trade_date=20261009&limit=501", "?trade_date=20261009&snapshot_type=", "?trade_date=20261009&snapshot_type=current", "?trade_date=20261009&symbol=600000", "?trade_date=20261009&limit=1&limit=2", "?trade_date=20261009&snapshot_type=open&snapshot_type=close"} {
 		store.called = false
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/accounts/a/positions/baseline"+suffix, nil))
@@ -114,6 +114,11 @@ func TestPositionBaselineHTTPReadOnlyContract(t *testing.T) {
 	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/accounts/a/positions/baseline?trade_date=20261009&limit=2", nil))
 	if rec.Code != 200 || store.query.SnapshotType != "close" || store.query.Limit != 2 || store.query.BrokerID != "huaxin" || store.query.GatewayID != "g" {
 		t.Fatalf("history-only disabled account read failed: %d %+v", rec.Code, store.query)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/accounts/a/positions/baseline?trade_date=20261009&snapshot_type=open", nil))
+	if rec.Code != 200 || store.query.SnapshotType != "open" || store.query.TradeDate != "2026-10-09" {
+		t.Fatalf("opening read failed: %d %+v", rec.Code, store.query)
 	}
 	for _, test := range []struct {
 		err  error

@@ -137,7 +137,7 @@ def check(version, bodies):
         assert transport.requests == [key], "must not retry against the default production directory"
 
 
-def check_close(pages):
+def check_baseline(pages, kind):
     from relay_sdk import RelayClient
 
     bodies = {}
@@ -148,7 +148,10 @@ def check_close(pages):
         bodies[f"/v1/accounts/{q['account_id']}/positions/baseline?{urlencode(sorted(params.items()))}"] = page
     transport = Directory(bodies)
     client = RelayClient("http://relay.invalid", opener=transport, account_id="00000009")
-    result = client.get_position_baseline(trade_date="2026-10-12", expected_environment="test")
+    options = {"snapshot_type": "open"} if kind == "open" else {}
+    day = "2026-10-13" if kind == "open" else "2026-10-12"
+    result = client.get_position_baseline(trade_date=day, expected_environment="test", **options)
+    assert result.baseline.snapshot_type == kind
     assert result.baseline.is_complete and len(result.positions) == 501
     assert len(transport.requests) == 2
 
@@ -183,8 +186,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         source = ROOT / "sdk/python" if sdk == "source" else published_sdk(sdk, Path(tmp))
         sys.path.insert(0, str(source))
-        if sys.argv[2:] == ["close"]:
-            check_close(json.load(sys.stdin))
+        if sys.argv[2:] in (["close"], ["open"]):
+            check_baseline(json.load(sys.stdin), sys.argv[2])
         elif sys.argv[2:] == ["refresh"]:
             check_refresh(json.load(sys.stdin))
         else:

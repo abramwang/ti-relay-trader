@@ -109,6 +109,19 @@ func verifyProfileOpen(t *testing.T, cfg config.Config, live, paper *sql.DB) {
 	}
 	count(live, 5)
 	count(paper, 0)
+	const base = "/v1/accounts/900001/positions/baseline?snapshot_type=open&account_ids=900001,900004&trade_date="
+	for _, tc := range []struct{ url, state, evidence string }{
+		{base + "20261012", "complete", `"sellable_qty":22`},
+		{base + "20261009", "complete", `"missing_security_means_zero":true`},
+		{strings.Replace(base, "900001/", "900004/", 1) + "20261009", "unavailable", `"missing_security_means_zero":false`},
+	} {
+		got := call("GET", tc.url, "", "", 200)
+		if !strings.Contains(got, `"completeness":"`+tc.state+`"`) || !strings.Contains(got, tc.evidence) ||
+			!strings.Contains(got, `"execution_ready":false`) {
+			t.Fatal("unexpected account opening proof", got)
+		}
+	}
+	call("GET", strings.Replace(base, ",900004", "", 1)+"20261012", "", "", 409)
 	var n int
 	err := live.QueryRowContext(ctx, `SELECT count(*) FROM asset_snapshots a JOIN position_snapshots p USING(account_id,trade_date,snapshot_type,captured_at)
 		JOIN job_runs j ON a.raw_payload->>'run_id'=j.run_id
