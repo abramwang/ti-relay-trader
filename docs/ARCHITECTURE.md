@@ -32,7 +32,7 @@
 P0-1 第一步，[已发布](RUNTIME_PROCESSES.md#12月21日统一证券读取发布)。原 `/trade`、SDK 和 Chronos 使用[相同读取合同](TRADING_API_SCHEMA.md#主站按户读取)。终端过渡地址、分组服务和主站共用账本读取清单，前者仍仅开放原有子集。每个账户只有一个数据源：查询失败不切地址，通知缺口只补读同户。终端页面根据服务器确认的选户结果生成读取地址，URL 参数不能替换绑定。
 
 - [主站装配](../cmd/relay-docs/securities_reads.go)：生产 docs 模式可用 `RELAY_SECURITIES_READ_ACCOUNTS` 显式选择华鑫仿真账户，逗号分隔，保留前导零，不能有空项或重复项。默认空，首批仅启用普通日盘户。无需新进程、建表、迁移位点或改 worker。
-- 复用已核对的终端 TEST 只读库、通知监听和本户收件器连接。现阶段依赖现有 `RELAY_TERMINAL_TEST_LEDGER_CONFIG`、`RELAY_TERMINAL_TEST_LEDGER_EVENTS=true` 及 `RELAY_TERMINAL_CONTROLS_CONFIG` 中的收件绑定；核验组、账户、网关、前缀及账本来源。只读服务不装配通用命令发布器。人工交易开关不授予策略权限，关闭人工报单不停止账本读取。
+- 复用已核对的终端 TEST 只读库、通知监听和本户收件器连接。现阶段依赖现有 `RELAY_TERMINAL_TEST_LEDGER_CONFIG`、`RELAY_TERMINAL_TEST_LEDGER_EVENTS=true` 及 `RELAY_TERMINAL_CONTROLS_CONFIG` 中的收件绑定；核验组、账户、网关、前缀及账本来源。只读服务不装配通用命令发布器。仅 `unified_orders` 显式启用且依赖核验通过时绑定[本户单笔报撤](TRADING_API_SCHEMA.md#统一证券单笔报撤)。暂停报单不停止账本读取。
 - [标准路由](../internal/api/securities_portal.go)：配置冲突、缺收件或监听时整批不开启，记录 `securities_read_accounts_disabled`，原服务保留。启用后，依赖故障只影响该户状态和相应操作。收件来源无法核实时 readiness 返回 503；历史账本可读不能证明当日新鲜。现有生产无参请求仍只访问生产。
 - 发布后先验无参目录和显式 TEST 目录、单户状态、同户分页/命令和 SSE，再交 Chronos 做只读复验。退回时移除选户配置、重启门户并刷新页面，核验原入口，保留账本、位点及未决。不调整调度、结算或策略授权。下一阶段将依赖绑定与终端操作授权分开装配，避免只读用户依赖人工发送配置。
 
@@ -40,7 +40,7 @@ P0-1 第一步，[已发布](RUNTIME_PROCESSES.md#12月21日统一证券读取�
 
 [已部署](RUNTIME_PROCESSES.md#12月21日普通仿真主动查询发布)。主站仅在 `RELAY_SECURITIES_REFRESH_ACCOUNTS` 明确列出账户时绑定[单项查询](TRADING_API_SCHEMA.md#普通仿真显式查询)。默认空。首批只设 `00030484`，必须是读取名单子集，且有独立华鑫收件绑定、普通日盘快照来源和匹配的内网来源配置。空项、重复、未知、7×24 或绑定不一致会停用整批刷新，记录 `securities_refresh_accounts_disabled` 并单独装配原读取名单。
 
-- 与原终端使用相同的内网来源边界，服务端客户端无需浏览器头；有浏览器来源时校验同源。查询、策略报撤和人工操作分开授权。主站内同户单项与人工成对查询互斥，不锁暂停操作；跨进程依靠同一账户的 PostgreSQL 发布锁、命令历史比对及 Redis WATCH，仍由原 worker 续收。
+- 与原终端使用相同的内网来源边界，服务端客户端无需浏览器头；有浏览器来源时校验同源。查询、报单、撤单和设置按动作授权，不按调用方区分报撤。主站内同户单项与人工成对查询互斥，不锁暂停操作；跨进程依靠同一账户的 PostgreSQL 发布锁、命令历史比对及 Redis WATCH，仍由原 worker 续收。
 - 只更换主站和显式选户配置，不改生产日任务包、收件器、OC 或数据库。先验目录、选户状态与其他账户隔离；获准后才在新鲜会话下验证单笔查询、终态和账本。回退先移除刷新名单并重启主站，保留原查询归档及未决项，不能改走终端补发。
 
 ## 账户路由预检
