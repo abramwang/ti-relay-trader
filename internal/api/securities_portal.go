@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,9 +14,15 @@ import (
 	"ti-relay-trader/internal/httpx"
 )
 
-// NewWithSecuritiesReads composes the existing production service with
-// account-bound readers. Only a separate explicit binding can publish a query;
-// it never grants trading, jobs, or access to credentials.
+// SecuritiesTrading binds a verified single-account sender. Neither a reader
+// nor a refresh grant can enable order entry by itself.
+type SecuritiesTrading struct {
+	Account string
+	Orders  SingleOrderService
+}
+
+// NewWithSecuritiesReads keeps ledger readers separate from explicitly
+// authorized query and single-order publishers.
 func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Dependencies, readers []SecuritiesProfile) (http.Handler, error) {
 	if cfg.Service.Environment != config.EnvironmentProduction || cfg.Service.Mode != config.ModeDocs || len(readers) == 0 {
 		return nil, errors.New("production portal and explicit securities readers required")
@@ -51,6 +58,15 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 				return nil, errors.New("invalid securities refresh binding")
 			}
 			s.refresh = p.Refresh
+		}
+		if p.Trading != nil {
+			if s.refresh == nil || p.Trading.Account != a.AccountID || p.Trading.Orders == nil {
+				return nil, errors.New("invalid securities trading binding")
+			}
+			s.singleTrades = p.Trading
+			// Expose the actual account permission without changing the
+			// receiver's read-only configuration or the ledger account.
+			s.cfg.Accounts[0].TradingEnabled = true
 		}
 		accounts[a.AccountID] = s
 		servers = append(servers, s)
@@ -129,15 +145,35 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 			httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "one explicit account required", nil)
 			return
 		}
-		if accounts[id] == nil {
+		s := accounts[id]
+		if s == nil {
 			httpx.WriteNotFound(w, r)
 			return
 		}
-		if accounts[id] != live {
-			httpx.WriteError(w, r, http.StatusForbidden, httpx.CodeForbidden, "strategy trading disabled for this account", nil)
+		if s == live {
+			legacy.ServeHTTP(w, r)
 			return
 		}
-		legacy.ServeHTTP(w, r)
+		if s.singleTrades == nil || !s.refresh.Allow(r) {
+			httpx.WriteError(w, r, http.StatusForbidden, httpx.CodeForbidden, "trading disabled for this account or origin", nil)
+			return
+		}
+		contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || contentType != "application/json" || len(r.Header.Values("Content-Type")) != 1 {
+			httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "application/json required", nil)
+			return
+		}
+		if r.URL.RawQuery != "" || r.URL.Path != r.URL.EscapedPath() || strings.HasSuffix(r.URL.Path, "/") {
+			httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid order path or query", nil)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		if r.URL.Path == "/v1/orders" {
+			s.handleOrders(w, r.WithContext(ctx))
+			return
+		}
+		s.handleOrderPath(w, r.WithContext(ctx))
 	}
 	mux.HandleFunc("POST /v1/orders", orders)
 	mux.HandleFunc("POST /v1/orders/", orders)

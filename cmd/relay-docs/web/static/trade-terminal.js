@@ -443,13 +443,16 @@
   }
 
   async function request(path, options = {}) {
-    if (switchingAccount || (testLedger && (options.method || "GET") !== "GET")) {
+    const paperOrder = testLedger && options.method === "POST" && document.body.dataset.standardReads === "true" &&
+      controls?.unifiedOrders() && options.body?.account_id === selectedID && state.activeAccount === selectedID &&
+      (path === "/v1/orders" || /^\/v1\/orders\/[^/%]+\/cancel$/.test(path));
+    if (switchingAccount || (testLedger && (options.method || "GET") !== "GET" && !paperOrder)) {
       throw new Error("当前账户不可执行此操作");
     }
     const init = {
       method: options.method || "GET",
       headers: {
-        "X-Request-ID": "relay-trade-" + Date.now()
+        "X-Request-ID": options.requestID || "relay-trade-" + Date.now()
       }
     };
     if (options.body) {
@@ -459,6 +462,7 @@
     if (options.signal) {
       init.signal = options.signal;
     }
+    if (paperOrder) Object.assign(init, {mode: "same-origin", credentials: "omit", redirect: "error"});
     const response = await fetch(apiURL(path), init);
     const text = await response.text();
     if (switchingAccount) throw new Error("账户已切换");
@@ -476,7 +480,8 @@
       }
     }
     if (!response.ok || payload.ok === false) {
-      const message = payload.error && payload.error.message ? payload.error.message : "HTTP " + response.status;
+      const message = paperOrder && payload.error?.code === "BAD_REQUEST" && typeof payload.error.detail === "string"
+        ? payload.error.detail : payload.error?.message || "HTTP " + response.status;
       const error = new Error(message);
       error.payload = payload;
       throw error;
@@ -7968,14 +7973,45 @@
     }
   }
 
+  // All single securities orders use the same API and explicit identities.
+  async function sendSecurityOrder(accountID, {action, id, day, order, target}) {
+    const cancel = action === "cancel";
+    const command = "hx-" + id;
+    const gateway = cancel ? target : command;
+    let path = "/v1/orders";
+    const body = {account_id: accountID, gateway_order_id: gateway};
+    if (cancel) {
+      path += "/" + encodeURIComponent(gateway) + "/cancel";
+      body.cancel_id = command;
+      body.idempotency_key = "cancel:" + accountID + ":" + command;
+    } else {
+      if (action !== "submit" || order.method !== "limit") throw new Error("委托方式错误：仅支持限价委托");
+      if (!/^\d{6}\.(SH|SZ|BJ)$/.test(order.security)) throw new Error("证券代码错误，请核对代码和市场");
+      if (!/^(0|[1-9]\d{0,6})(?:\.[0-9]{1,8})?$/.test(order.price) || !(Number(order.price) > 0)) throw new Error("委托价格错误");
+      if (!/^[1-9]\d*$/.test(order.qty) || !Number.isSafeInteger(Number(order.qty))) throw new Error("委托数量错误");
+      const [symbol, exchange] = order.security.split(".");
+      Object.assign(body, {client_order_id: command, idempotency_key: "order:" + accountID + ":" + command,
+        trade_date: day, symbol, exchange, trade_side: order.side, business_type: "S", offset_type: "O",
+        price: Number(order.price), qty: Number(order.qty)});
+    }
+    const data = await request(path, {method: "POST", body, requestID: command, signal: AbortSignal.timeout(70000)});
+    if (data?.account_id !== accountID || data.action !== "order." + action || data.order?.gateway_order_id !== gateway ||
+        !data.message_id || !data.stream_id || data.idempotency_key !== body.idempotency_key || (cancel && data.cancel_id !== command)) {
+      throw new Error("报撤结果待核对，请勿重发：" + command);
+    }
+    return data;
+  }
+
+  function newOrderID() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+  }
+
   async function submitOrder(event) {
     event.preventDefault();
+    const ticket = () => ({security: currentSecurityID(), side: state.side, method: byID("priceTypeInput").value,
+      price: els.priceInput.value, qty: els.qtyInput.value});
     if (testLedger && !switchingAccount && controls?.ready() && state.activeAccount === selectedID && els.orderAccount.value === selectedID) {
-      return controls.submit({
-        security: currentSecurityID(),
-        side: state.side, method: byID("priceTypeInput").value,
-        price: els.priceInput.value, qty: els.qtyInput.value
-      });
+      return controls.submit(ticket());
     }
     if (testLedger || switchingAccount) return;
     const accountID = els.orderAccount.value || state.activeAccount;
@@ -7990,25 +8026,9 @@
       showToast("当前账户为只读，未发送下单请求", "error");
       return;
     }
-    const [symbol, exchange] = currentSecurityID().split(".");
-    if (!/^\d{6}$/.test(symbol) || !["SH", "SZ", "BJ"].includes(exchange)) {
-      showToast("请选择有效证券代码；期货交易未开放", "error");
-      return;
-    }
-    const body = {
-      account_id: accountID,
-      client_order_id: "manual-" + Date.now(),
-      symbol,
-      exchange,
-      trade_side: state.side,
-      business_type: "S",
-      offset_type: "O",
-      price: Number(els.priceInput.value),
-      qty: Number.parseInt(els.qtyInput.value, 10)
-    };
     try {
       els.submitOrderButton.disabled = true;
-      const data = await request("/v1/orders", { method: "POST", body });
+      const data = await sendSecurityOrder(accountID, {action: "submit", id: newOrderID(), order: ticket()});
       pushLog("info", "下单已提交", data.order && data.order.gateway_order_id);
       showToast(data.traffic_warning || "下单已提交 " + formatTime(new Date()));
       if (data.order && data.order.gateway_order_id) {
@@ -8038,14 +8058,7 @@
     }
     try {
       const accountID = state.activeAccount;
-      const data = await request("/v1/orders/" + encodeURIComponent(gatewayOrderID) + "/cancel", {
-        method: "POST",
-        body: {
-          account_id: accountID,
-          gateway_order_id: gatewayOrderID,
-          cancel_id: "cancel-" + Date.now()
-        }
-      });
+      const data = await sendSecurityOrder(accountID, {action: "cancel", id: newOrderID(), target: gatewayOrderID});
       pushLog("info", "撤单已提交", data.cancel_id || gatewayOrderID);
       showToast(data.traffic_warning || "撤单已提交 " + formatTime(new Date()));
       await refreshNow();
@@ -8781,6 +8794,7 @@
 
   async function boot() {
     controls = window.createTradeControls?.({
+      sendSecurityOrder, newOrderID,
       scope: futuresOnly ? "futures" : testLedger ? "test" : "production",
       account: () => futuresOnly ? byID("futuresAccount").value : state.activeAccount,
       ordersDay: () => {

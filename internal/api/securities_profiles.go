@@ -24,6 +24,7 @@ type SecuritiesProfile struct {
 	Config       config.Config
 	Dependencies Dependencies
 	Refresh      *SecuritiesRefresh
+	Trading      *SecuritiesTrading
 }
 
 func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (http.Handler, error) {
@@ -174,6 +175,8 @@ func (s *Server) handleProfileAccountStatus(w http.ResponseWriter, r *http.Reque
 	if !s.readOnlyProfile {
 		capabilities = append(capabilities, trading.CapabilityBatchChildOutcomes, trading.CapabilityExplicitCommandIDs,
 			trading.CapabilityAssetReadinessErrors, trading.CapabilityManagedCredentialState)
+	} else if s.singleTrades != nil {
+		capabilities = append(capabilities, trading.CapabilityExplicitCommandIDs)
 	}
 	if s.refresh != nil || (!s.readOnlyProfile && s.orders != nil) {
 		capabilities = append(capabilities, trading.CapabilityAccountQueryRefresh)
@@ -212,7 +215,7 @@ func (s *Server) profileGateway(w http.ResponseWriter, r *http.Request, account 
 	}
 	if g.AccountID != "" && g.AccountID == account.AccountID && g.BrokerID == account.BrokerID && g.GatewayID == account.GatewayID &&
 		(g.ManagedAccountID == "" || g.ManagedAccountID == account.AccountID) {
-		if s.readOnlyProfile {
+		if s.readOnlyProfile && s.singleTrades == nil {
 			g.OrderEntryReady = false
 			if g.OrderEntryBlockReason == "" {
 				g.OrderEntryBlockReason = "STRATEGY_TRADING_DISABLED"

@@ -18,6 +18,7 @@ import (
 
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/events"
+	"ti-relay-trader/internal/huaxin/testfixture"
 	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/terminalquery"
@@ -37,6 +38,7 @@ func TestHuaxinTrialIsolatedFirstQuery(t *testing.T) {
 		streams redisstream.Streams
 		verify  func(context.Context, string) error
 	}
+	senderFiles := make(map[string]string)
 	start := func(id string, counter bool) account {
 		profile := "p" + id
 		health := worker.NewProfileHealthState("test", profile)
@@ -47,6 +49,9 @@ func TestHuaxinTrialIsolatedFirstQuery(t *testing.T) {
 accounts:
   - {account_id: %q, environment: test, asset_class: securities, broker_id: huaxin, gateway_id: %q, redis_profile: %s, enabled: true, counter_trade_date: %t, daily_snapshots_enabled: %t}
 `, profile, srv.Listener.Addr().String(), url, dsn, id, id, profile, counter, !counter)
+		senderFiles[id] = testfixture.PrivateFile(t, strings.NewReplacer(
+			"test_receive_only: true, allow_first_asset_query: true", "test_receive_only: false",
+			"daily_snapshots_enabled: true", "trading_enabled: true").Replace(catalog))
 		r, e := config.DecodeAccountRoutes(strings.NewReader(catalog))
 		if e != nil {
 			t.Fatal(e)
@@ -224,6 +229,11 @@ accounts:
 	})
 	t.Run("standard_account_refresh", func(t *testing.T) {
 		checkSecuritiesRefresh(t, terminal(start("00000003", false)), anytime)
+	})
+	t.Run("unified_orders", func(t *testing.T) {
+		h := terminal(start("00000004", false))
+		h.senderFile = senderFiles[h.account]
+		checkSecuritiesOrders(t, h, anytime)
 	})
 	t.Run("indexed_query_replay", func(t *testing.T) {
 		checkIndexedQueryReplay(t, db, client, start("00000000", false).streams)

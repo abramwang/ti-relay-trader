@@ -1,5 +1,13 @@
 # 给 Chronos：按实盘证券接口接入华鑫普通仿真
 
+## 12月22日单笔交易统一
+
+**更新优先于下文按手工或策略区分报撤的旧安排。普通仿真尚未切换，先保持 dry-run。** 同一账户的手工、策略、SDK 报撤均走[原证券单笔接口](TRADING_API_SCHEMA.md#统一证券单笔报撤)，不接终端设置接口，无需升级 SDK 0.1.45。原账户授权、暂停、流量、幂等和回执按动作共用，策略标识用于追溯。
+
+1. 发布后仅核对指定普通仿真户。检查账户身份和环境、单户 `status` 的 `trading_enabled`、`orders.explicit_command_ids.v1`、`readiness` 的交易日、会话与动作状态。不依赖全站默认环境，不切换到其他户。
+2. `submit_order` / `cancel_order` 与实盘相同，保留预先生成的订单号、撤单号、幂等键、策略和篮子标识。以同户命令、订单和成交事实核对，发布成功不等于柜台成交；超时、状态不明、同键冲突均不得自动重发。
+3. 13:01 普通仿真已验非空委托和成交查询，但历史连续性仍有缺口。单笔报撤不代表 `accounts.current_baseline.v1`、C5 资源预留、批量或调仓执行已开放。未确认执行条件前继续只生成计划。
+
 ## 12月22日盘前调仓接线
 
 **最新约定，优先于下文历史验收记录。** Relay 已于北京时间 12 月 22 日 09:37 [部署并核验](RUNTIME_PROCESSES.md#12月22日盘前基线发布)。正式调仓计划优先用目标交易日的完整 `open`；不要求上一交易日存在 `close`，也不要求先算出历史净值。实盘和普通日盘仿真使用同一接口。Python 使用 [0.1.45 源码包](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.45.tar.gz)，SHA256 `0658dec3c10e82489f71be49c2566b6de647bd7ebc460644bd6e389b2b5192fc`。旧版仍可下载，其持仓基线接口只支持收盘数据。Go 直接用原 HTTP 客户端。
@@ -71,7 +79,7 @@ Relay 用正式包复核得到 30 行，均为本户、当日、`open`。这是�
 | --- | --- | --- |
 | 发现账户 | `GET /v1/accounts?environment=test&asset_class=securities` | 校验 `data.scope` 确认为 test、securities、profiled=true，在返回列表中精确匹配唯一 ACCOUNT。无参目录默认实盘，不用于找仿真户 |
 | 账户与能力 | `GET /v1/accounts/{account_id}/status`，不附查询参数 | 校验 `data.account` 的账户、环境、资产类别、broker_id、gateway_id、开关；检查 `data.status`、dependencies、version 和 capabilities。不能仅凭全站 `/v1/status` 的 production 或 `/v1/schema` 判断此户 |
-| 柜台准入 | `GET /v1/accounts/{account_id}/readiness` | 按动作核实本户有效心跳、柜台会话、交易日和准入；写前重新核验。登录、账户启用、人工交易权限、策略执行许可是不同条件 |
+| 柜台准入 | `GET /v1/accounts/{account_id}/readiness` | 按动作核实本户有效心跳、柜台会话、交易日和准入；写前重新核验。柜台登录不等于账户授权，单笔权限不等于整套调仓就绪 |
 | 资券、费用 | `GET /v1/accounts/{account_id}/asset?enrich=false`、同路径下 `positions?enrich=false`、`fees` | 读取账本，全页核对；观测时刻单独记录。GET 不触发柜台查询，费用缺失不是零 |
 | 委托、成交 | `GET /v1/orders`、`/v1/fills`、`/v1/history/orders`、`/v1/history/fills` | 查询参数显式带 `account_id` 和目标日期或日期范围。逐页续读，核对身份、数量和终态；不把第一页当全量 |
 | 申报与撤单 | `POST /v1/orders`、`POST /v1/orders/{gateway_order_id}/cancel` | 沿用实盘报文、`submit_order` 与 `cancel_order`。JSON 顶层传字符串 `account_id`。撤单绑定原单原户。首轮仅单笔；条件提交及资源预留验收前不调用 |

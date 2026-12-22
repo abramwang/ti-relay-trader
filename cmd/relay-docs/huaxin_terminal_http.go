@@ -12,7 +12,8 @@ import (
 )
 
 type hxView struct {
-	Account string `json:"account"`
+	UnifiedOrders bool   `json:"unified_orders,omitempty"`
+	Account       string `json:"account"`
 	traffic.State
 	Gateway          redisstream.HuaxinTerminalState `json:"gateway"`
 	HeartbeatMatched bool                            `json:"heartbeat_checkpoint_matched,omitempty"`
@@ -31,7 +32,7 @@ func (t *hxTerminal) snapshot(ctx context.Context) hxView {
 	h, gatewayErr := t.gateway(ctx, conn)
 	t.day = h.TradeDate
 	state, err := t.scope().Snapshot(ctx, t.db)
-	v := hxView{Account: t.account, State: state, Gateway: h, DayClosed: t.dayClosed()}
+	v := hxView{Account: t.account, State: state, Gateway: h, DayClosed: t.dayClosed(), UnifiedOrders: t.unifiedOrders}
 	if err != nil {
 		v.Problem = err.Error()
 		return v

@@ -303,13 +303,14 @@ test("stock orders use the selected exchange once and preserve leading zeros", a
     qtyInput: {value: "100"}, priceInput: {value: "10.12"}, submitOrderButton: {}
   };
   const ctx = context(["normalizeSymbol", "normalizeExchangeCode", "splitSecurityID", "currentSecurityID",
-    "setSymbolFromSecurityID", "submitOrder"], {
+    "setSymbolFromSecurityID", "sendSecurityOrder", "submitOrder"], {
+    byID: () => ({value: "limit"}), newOrderID: () => "unique-" + sent.length, AbortSignal,
     els, state: {side: "B"}, accountTradingEnabled: () => true, futuresMarketSelected: () => false,
     showToast() {}, pushLog() {}, updateRisk() {}, refreshNow() {}, formatTime() {},
     request: async (path, opts) => {
       assert.equal(path, "/v1/orders");
       sent.push([opts.body.symbol, opts.body.exchange]);
-      return {};
+      return {account_id:"fixture", action:"order.submit", order:opts.body, message_id:"m", stream_id:"1-0", idempotency_key:opts.body.idempotency_key};
     }
   });
   const submit = () => ctx.submitOrder({preventDefault() {}});
@@ -327,6 +328,40 @@ test("stock orders use the selected exchange once and preserve leading zeros", a
   assert.equal(els.symbolInput.value, "A2701.DCE");
   assert.equal(els.exchangeInput.value, "DCE");
   assert.equal(ctx.currentSecurityID(), "A2701.DCE");
+});
+test("paper and live securities use one order API, with no alternate write on failure", async () => {
+  for (const testLedger of [true, false]) {
+    const sent = [];
+    const ctx = context(["apiURL", "request", "sendSecurityOrder"], {
+      testLedger, selectedID:"fixture", state:{activeAccount:"fixture"}, scopedTerminal:true, terminalPrefix:"",
+      document:{body:{dataset:{standardReads:"true"}}}, controls:{unifiedOrders:()=>true}, AbortSignal,
+      fetch:async (path, init) => {
+        const body = JSON.parse(init.body);
+        sent.push({path,body});
+        return {ok:true,text:async()=>JSON.stringify({ok:true,data:{
+          account_id:"fixture", action:body.cancel_id?"order.cancel":"order.submit",
+          message_id:"m",stream_id:"5-0",order:body,idempotency_key:body.idempotency_key,cancel_id:body.cancel_id
+        }})};
+      }
+    });
+    const a = {action:"submit",id:"abc",order:{method:"limit", security:"000001.SZ",qty:"100",price:"11.02",side:"S"}};
+    await ctx.sendSecurityOrder("fixture",a);
+    await ctx.sendSecurityOrder("fixture",{action:"cancel",id:"def",target:"hx-abc"});
+    assert.deepEqual(sent.map(x=>x.path),["/v1/orders","/v1/orders/hx-abc/cancel"]);
+    assert.deepEqual(sent.map(x=>x.body.idempotency_key),["order:fixture:hx-abc","cancel:fixture:hx-def"]);
+    assert.equal(sent[0].body.trade_side,"S");
+    await assert.rejects(ctx.sendSecurityOrder("fixture",{...a,order:{...a.order,qty:"100.2"}}), /数量/);
+    if (testLedger) {
+      await assert.rejects(ctx.sendSecurityOrder("different",a), /不可执行/);
+      await assert.rejects(ctx.request("/v1/orders/batch",{method:"POST",body:{account_id:"fixture"}}), /不可执行/);
+      ctx.controls.unifiedOrders=()=>false;
+      await assert.rejects(ctx.sendSecurityOrder("fixture",a), /不可执行/);
+      ctx.controls.unifiedOrders=()=>true;
+    }
+    ctx.fetch=async path=>{sent.push({path});throw new Error("unknown");};
+    await assert.rejects(ctx.sendSecurityOrder("fixture",a), /unknown/);
+    assert.equal(sent.length,3);
+  }
 });
 test("manual futures submission cannot fall through to the stock endpoint", async () => {
   let writes = 0;

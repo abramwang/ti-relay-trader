@@ -19,6 +19,7 @@ import (
 // actual publishing connection has to repeat these checks inside WATCH.
 type HuaxinTerminalState struct {
 	Session                        string    `json:"session"`
+	Generation                     int64     `json:"connection_generation,omitempty"`
 	TradeDate                      string    `json:"trade_date,omitempty"`
 	CredentialVersion              int64     `json:"credential_version,omitempty"`
 	At                             time.Time `json:"at"`
@@ -86,16 +87,36 @@ func InspectHuaxinTerminal(ctx context.Context, conn *redis.Conn, cfg config.Con
 // submit/cancel permissions. Use the same heartbeat and identity checks as
 // the terminal and the same readiness evaluation as other securities profiles.
 func InspectHuaxinGateway(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (GatewayRuntimeStatus, error) {
+	_, g, err := inspectHuaxinGateway(ctx, conn, cfg, account, verify, false)
+	return g, err
+}
+
+// The sender and the receipt worker have separate configurations. Only
+// evaluate the trading account after the caller verified its sender binding.
+func InspectHuaxinOrderGateway(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (HuaxinTerminalState, GatewayRuntimeStatus, error) {
+	return inspectHuaxinGateway(ctx, conn, cfg, account, verify, true)
+}
+
+func inspectHuaxinGateway(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error, trading bool) (HuaxinTerminalState, GatewayRuntimeStatus, error) {
 	state, hb, err := inspectHuaxinHeartbeat(ctx, conn, cfg, account, verify)
 	if err != nil && state.Heartbeat != "stale" {
-		return GatewayRuntimeStatus{}, err
+		return state, GatewayRuntimeStatus{}, err
 	}
 	service := RuntimeObservability{cfg: cfg}
-	g := service.evaluateGateway(time.Now(), true, heartbeatProbeCommand{account: cfg.Accounts[0]}, ledger.GatewayIssue{}, hb, state.At)
+	a := cfg.Accounts[0]
+	a.TradingEnabled = trading
+	g := service.evaluateGateway(time.Now(), true, heartbeatProbeCommand{account: a}, ledger.GatewayIssue{}, hb, state.At)
 	if state.Heartbeat == "stale" {
 		g.Status, g.BrokerSessionState, g.OrderEntryBlockReason = "stale", "disconnected", "HEARTBEAT_STALE"
+		g.OrderEntryReady = false
 	}
-	return g, nil
+	if trading {
+		if g.OrderEntryReady && (!state.Submit || state.TradeDate == "" || !a.CounterTradeDate && state.TradeDate != timeutil.Now().Format(time.DateOnly)) {
+			g.OrderEntryReady, g.BrokerSessionState, g.OrderEntryBlockReason = false, "blocked", "OC_SESSION_NOT_READY"
+		}
+		state.Submit = g.OrderEntryReady
+	}
+	return state, g, nil
 }
 
 func inspectHuaxinHeartbeat(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (HuaxinTerminalState, heartbeatPayload, error) {
@@ -136,6 +157,7 @@ func inspectHuaxinHeartbeat(ctx context.Context, conn *redis.Conn, cfg config.Co
 	}
 	if state.Broker {
 		state.TradeDate = hb.tradeDate
+		state.Generation = hb.loginGeneration
 	}
 	ready = ready && state.TradeDate != ""
 	// Huaxin can stop order entry after a global rejection but still

@@ -8,6 +8,7 @@ import (
 
 	"ti-relay-trader/internal/api"
 	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/huaxin"
 	"ti-relay-trader/internal/orderflow"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/terminalquery"
@@ -40,7 +41,7 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 		}
 		h := c.paper
 		p := *s.readLedger
-		p.Refresh = nil
+		p.Refresh, p.Trading = nil, nil
 		a, ok := p.Config.AccountRoute(id)
 		if !ok || h.account != id || !h.receiver.TestReceiveOnly() || h.cache == nil || h.verify == nil ||
 			s.testQueryScopes[id] == "" || s.testQueryScopes[id] != terminalquery.Scope(h.receiver, id) {
@@ -65,6 +66,15 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 			p.Refresh = &api.SecuritiesRefresh{Account: id, Allow: c.allowsRefresh, Query: h.refreshAccount}
 			delete(requested, id)
 		}
+		if c.grant.UnifiedOrders {
+			if p.Refresh == nil || h.account != c.grant.Account || h.market == nil || h.db == nil {
+				return nil, errors.New("unified orders require the verified account, market and refresh binding")
+			}
+			if _, err := huaxin.Sender(h.senderFile, h.receiver); err != nil {
+				return nil, err
+			}
+			p.Trading = &api.SecuritiesTrading{Account: id, Orders: h}
+		}
 		p.Dependencies.Market = deps.Market
 		p.Dependencies.RedisPing = func(ctx context.Context) error { return h.cache.Ping(ctx).Err() }
 		p.Dependencies.WorkerPing = func(ctx context.Context) error {
@@ -73,6 +83,9 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 			return redisstream.CheckHuaxinReceiver(ctx, conn, h.receiver, id, h.verify)
 		}
 		p.Dependencies.AccountGateway = func(ctx context.Context, account string) (redisstream.GatewayRuntimeStatus, error) {
+			if c.grant.UnifiedOrders {
+				return h.orderReadiness(ctx, account)
+			}
 			conn := h.cache.Conn()
 			defer conn.Close()
 			return redisstream.InspectHuaxinGateway(ctx, conn, h.receiver, account, h.verify)
@@ -86,6 +99,10 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 	handler, err := api.NewWithSecuritiesReads(s.cfg, s.logger, deps, readers)
 	if err == nil {
 		s.standardReads = enabled
+		for id := range enabled {
+			c := s.controls["test/"+id]
+			c.paper.unifiedOrders = c.grant.UnifiedOrders
+		}
 	}
 	return handler, err
 }

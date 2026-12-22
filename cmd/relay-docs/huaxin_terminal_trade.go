@@ -87,6 +87,10 @@ func (t *hxTerminal) submitRequest(ctx context.Context, a hxAction) (trading.Sub
 }
 
 func (t *hxTerminal) gateway(ctx context.Context, conn *redis.Conn) (redisstream.HuaxinTerminalState, error) {
+	if t.unifiedOrders {
+		h, _, err := redisstream.InspectHuaxinOrderGateway(ctx, conn, t.receiver, t.account, t.verify)
+		return h, err
+	}
 	return redisstream.InspectHuaxinTerminal(ctx, conn, t.receiver, t.account, t.verify)
 }
 
@@ -138,6 +142,7 @@ func (t *hxTerminal) trade(ctx context.Context, a hxAction) (hxResponse, error) 
 			return hxResponse{}, errors.New("可撤委托已变化或没有可撤目标，未发送，请刷新后核对")
 		}
 	}
+	a.generation = h.Generation
 	return t.applyBatch(ctx, a, list, func(ctx context.Context, idx int, target hxTarget) hxResult {
 		return t.dispatch(ctx, sender, a, order, idx, target)
 	})
@@ -181,11 +186,34 @@ func (t *hxTerminal) applyBatch(ctx context.Context, a hxAction, list []hxTarget
 }
 
 func (t *hxTerminal) dispatch(ctx context.Context, sender config.Config, a hxAction, order trading.SubmitOrderRequest, idx int, target hxTarget) hxResult {
-	fail := func(msg string) hxResult { return hxResult{Target: target.ID, Status: "blocked", Message: msg} }
-	cancel := a.Action != "submit"
+	req := fmt.Sprintf("hx-%s-%d", a.ID, idx)
+	cmd := hxCommand{session: a.Session, generation: a.generation, request: req, target: target, order: order}
+	if a.Action != "submit" {
+		cmd.cancel = trading.CancelOrderRequest{AccountID: t.account, GatewayOrderID: target.ID, CancelID: req, IdempotencyKey: "cancel:" + t.account + ":" + req}
+	}
+	err := t.sendOrder(ctx, sender, &cmd)
+	result := hxResult{Target: target.ID, Status: "sent", Message: cmd.summary()}
+	if err != nil {
+		result.Status, result.Message = "blocked", err.Error()
+		if errors.Is(err, errHxChangedTarget) {
+			result.Status = "skipped"
+		} else if errors.Is(err, ledger.ErrSecuritiesCommandUncertain) {
+			result.Status, result.Message = "unknown", req+" · 发布未证实，请查原指令，禁止重复发送"
+		}
+	}
+	return result
+}
+
+var errHxChangedTarget = errors.New("委托状态变化或已有撤单，未发")
+
+// All single orders and every child of an emergency cancellation share
+// the same account lock, WATCH guard, registration, limits and receipts.
+func (t *hxTerminal) sendOrder(ctx context.Context, sender config.Config, cmd *hxCommand) error {
+	cancel := cmd.cancel.AccountID != ""
+	target := cmd.target
 	lock, err := t.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return fail("无法核对当日账本")
+		return fmt.Errorf("%w: 无法核对当日账本", traffic.ErrUnavailable)
 	}
 	defer lock.Rollback()
 	var held bool
@@ -194,24 +222,22 @@ func (t *hxTerminal) dispatch(ctx context.Context, sender config.Config, a hxAct
 		AND pg_try_advisory_xact_lock(hashtextextended('relay.securities-publisher:'||$2,0))`,
 		t.receiver.Database.ExpectedName, t.account).Scan(&held)
 	if err != nil || !held {
-		return fail("仿真发送通道占用或账本不匹配")
+		return fmt.Errorf("%w: 仿真发送通道占用或账本不匹配", traffic.ErrUnavailable)
 	}
-	req := fmt.Sprintf("hx-%s-%d", a.ID, idx)
-	cancelKey := "cancel:" + t.account + ":" + req
 	current := func() bool {
 		if !cancel {
 			return true
 		}
 		// Inside WATCH this same cancel is already in the write-ahead journal.
-		rows, err := t.targets(ctx, a.Session, target.ID, cancelKey)
+		rows, err := t.targets(ctx, cmd.session, target.ID, cmd.cancel.IdempotencyKey)
 		return err == nil && len(rows) == 1 && rows[0] == target
 	}
 	if !current() {
-		return hxResult{Target: target.ID, Status: "skipped", Message: "委托状态变化或已有撤单，未发"}
+		return errHxChangedTarget
 	}
 	guard := func(ctx context.Context, c *redis.Conn) error {
 		h, err := t.gateway(ctx, c)
-		if err != nil || h.Session != a.Session || (cancel && !h.Cancel) || (!cancel && !h.Submit) || t.day == "" || t.day != h.TradeDate ||
+		if err != nil || h.Session != cmd.session || h.Generation != cmd.generation || (cancel && !h.Cancel) || (!cancel && !h.Submit) || t.day == "" || t.day != h.TradeDate ||
 			!current() || lock.QueryRowContext(ctx, "SELECT true").Scan(&held) != nil || !held {
 			return ledger.ErrLedgerCaptureBinding
 		}
@@ -219,35 +245,37 @@ func (t *hxTerminal) dispatch(ctx context.Context, sender config.Config, a hxAct
 	}
 	pub, err := redisstream.OpenTestTrialPublisher(sender, guard)
 	if err != nil {
-		return fail("华鑫仿真发送通道未配置")
+		return orderflow.ErrMissingPublisher
 	}
 	defer pub.Close()
 	s, err := orderflow.New(orderflow.Options{Config: sender, Ledger: huaxin.Ledger{Repository: ledger.NewRepository(t.db)}, Publisher: pub, VerifiedCounterDay: t.day})
 	if err != nil || pub.Ready(ctx) != nil {
-		return fail("会话、命令流或撤单目标已变化，未发")
+		return fmt.Errorf("%w: 会话、命令流或撤单目标已变化，未发", traffic.ErrUnavailable)
 	}
-	var warning string
-	if t.note("交易", req+" · "+a.Action+" · "+target.ID+" · 准备发送") != nil {
-		return fail(errHxAudit.Error())
+	if t.note("交易", cmd.request+" · "+cmd.action()+" · "+target.ID+" · 准备发送") != nil {
+		return fmt.Errorf("%w: %v", traffic.ErrUnavailable, errHxAudit)
 	}
-	var message, entry string
 	if !cancel {
-		r, e := s.SubmitOrder(ctx, order, orderflow.SubmitOptions{RequestID: req})
-		err, message, entry, warning = e, r.MessageID, r.StreamID, r.TrafficWarning
+		cmd.submitted, err = s.SubmitOrder(ctx, cmd.order, orderflow.SubmitOptions{RequestID: cmd.request})
 	} else {
-		r, e := s.CancelOrder(ctx, trading.CancelOrderRequest{AccountID: t.account, GatewayOrderID: target.ID, CancelID: req, IdempotencyKey: cancelKey}, orderflow.CancelOptions{RequestID: req})
-		err, message, entry, warning = e, r.MessageID, r.StreamID, r.TrafficWarning
+		cmd.cancelled, err = s.CancelOrder(ctx, cmd.cancel, orderflow.CancelOptions{RequestID: cmd.request})
 	}
 	if errors.Is(err, traffic.ErrBlocked) || errors.Is(err, traffic.ErrUnavailable) {
-		t.note("监测", a.ID+" · "+err.Error())
-		return fail(err.Error())
+		t.note("监测", cmd.request+" · "+err.Error())
+		return err
 	}
+	if errors.Is(err, ledger.ErrSecuritiesCommandUncertain) || errors.Is(err, orderflow.ErrIdempotencyConflict) || errors.Is(err, orderflow.ErrDuplicateGatewayOrder) ||
+		errors.Is(err, trading.ErrInvalidSchema) || errors.Is(err, orderflow.ErrOrderTerminalNotCancelable) ||
+		errors.Is(err, orderflow.ErrOrderWithoutLeavesNotCancelable) {
+		return err
+	}
+	_, entry, warning := cmd.receipt()
 	if err != nil || entry == "" {
-		return hxResult{Target: target.ID, Status: "unknown", Message: req + " · 发布未证实，请查原指令，禁止重复发送"}
+		return ledger.ErrSecuritiesCommandUncertain
 	}
 	if v, err := t.scope().Snapshot(ctx, t.db); err == nil && v.Counts != nil {
 		c := v.Counts
-		t.note("监测", fmt.Sprintf("%s · 报单 %d，撤单 %d，单日申报 %d/%d，滚动 1 秒 %d/%d · %s", req, c.Orders, c.Cancels, c.Orders+c.Cancels, v.Limits.Daily, c.Second, v.Limits.Second, warning))
+		t.note("监测", fmt.Sprintf("%s · 报单 %d，撤单 %d，单日申报 %d/%d，滚动 1 秒 %d/%d · %s", cmd.request, c.Orders, c.Cancels, c.Orders+c.Cancels, v.Limits.Daily, c.Second, v.Limits.Second, warning))
 	}
-	return hxResult{Target: target.ID, Status: "sent", Message: strings.TrimSpace(warning + " 已发，待柜台回报 · " + message + " · " + entry)}
+	return nil
 }

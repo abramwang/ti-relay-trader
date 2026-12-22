@@ -1,5 +1,5 @@
 // Settings and permissions follow the selected account, never a browser credential.
-window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log, toast}) => {
+window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log, toast, sendSecurityOrder, newOrderID}) => {
   const el = id => document.getElementById(id);
   const dialog = el("trafficSettings"), paper = !!el("paperAccess");
   const prefix = document.body.dataset.terminalPrefix || "";
@@ -61,6 +61,13 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
   }
   async function request(action) {
     if (!current()) throw new Error("当前入口未开放该账户操作");
+    if (paper && view?.unified_orders && ["submit","cancel"].includes(action?.action)) {
+      const data = await sendSecurityOrder(id, action);
+      const state = data.replayed ? "原指令，未重复发送" : "已发，待柜台回报";
+      return {message: [data.traffic_warning, state].filter(Boolean).join(" · "), results: [{
+        target: data.order.gateway_order_id, status: "sent", message: data.message_id + " · " + data.stream_id
+      }]};
+    }
     const path = prefix + "/terminal-controls/v1/" + scope + "/" + encodeURIComponent(id);
     const res = await fetch(path, {
       method: action ? "POST" : "GET", mode: "same-origin", credentials: "omit", redirect: "error", cache: "no-store",
@@ -172,7 +179,7 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
   async function act(action, extra = {}) {
     if (busy || !view || !current()) return;
     const a = {action, day:view.day, session:view.gateway?.session || "", revision:view.revision,
-      id:Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,"0")).join(""), ...extra};
+      id:newOrderID(), ...extra};
     const seq = ++epoch;
     busy = true;
     sync();
@@ -235,6 +242,7 @@ window.createTradeControls = ({scope, account, ordersDay, changed, refresh, log,
   window.addEventListener("pagehide",()=>clearView());
   return {
     paper,
+    unifiedOrders:()=>paper && current() && !!view?.unified_orders,
     day:()=>current() && view?.day || "",
     ready:()=>paper && !busy && !!active() && !view.paused && view.gateway.submit,
     message:()=>{

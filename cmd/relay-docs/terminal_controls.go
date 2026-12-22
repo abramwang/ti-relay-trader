@@ -29,12 +29,13 @@ const controlsPrefix = "/terminal-controls/v1/"
 const controlAccountHeader = "X-Relay-Control-Account"
 
 type controlGrant struct {
-	Scope   string   `json:"scope"`
-	Account string   `json:"account"`
-	Origins []string `json:"origins"`
-	Routes  string   `json:"routes,omitempty"`
-	Profile string   `json:"profile,omitempty"`
-	Sender  string   `json:"sender,omitempty"`
+	Scope         string   `json:"scope"`
+	Account       string   `json:"account"`
+	Origins       []string `json:"origins"`
+	Routes        string   `json:"routes,omitempty"`
+	Profile       string   `json:"profile,omitempty"`
+	Sender        string   `json:"sender,omitempty"`
+	UnifiedOrders bool     `json:"unified_orders,omitempty"`
 }
 type accountControls struct {
 	grant controlGrant
@@ -156,7 +157,7 @@ func (s *portalServer) bindControls(mux *http.ServeMux, path string, deps api.De
 			c.paper.market = deps.Market
 			continue
 		}
-		if g.Routes != "" || g.Sender != "" || g.Profile != "" {
+		if g.Routes != "" || g.Sender != "" || g.Profile != "" || g.UnifiedOrders {
 			return nil, errControls
 		}
 		var src trafficSource
@@ -266,7 +267,11 @@ func (c *accountControls) serve(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		if c.paper != nil {
-			out.Encode(c.paper.snapshot(ctx))
+			view := c.paper.snapshot(ctx)
+			if c.grant.UnifiedOrders && !c.paper.unifiedOrders {
+				view.Problem = "统一交易服务未就绪"
+			}
+			out.Encode(view)
 			return
 		}
 		state, err := c.scope.Snapshot(ctx, c.db)
@@ -293,6 +298,10 @@ func (c *accountControls) serve(w http.ResponseWriter, r *http.Request) {
 	var result hxResponse
 	var err error
 	if h := c.paper; h != nil {
+		if c.grant.UnifiedOrders && (a.Action == "submit" || a.Action == "cancel" || a.Action == "cancel-all" && !h.unifiedOrders) {
+			fail(http.StatusForbidden, "此账户仅支持统一交易接口，请刷新终端")
+			return
+		}
 		result, err = h.act(ctx, a)
 		if err != nil {
 			h.mu.Lock()

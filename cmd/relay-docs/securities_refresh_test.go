@@ -45,11 +45,12 @@ func TestSecuritiesRefreshOrigin(t *testing.T) {
 	}
 }
 
-// Exercise the portal against the actual isolated receiver, not a fake
-// publisher. The two accounts share a database but never a stream.
-func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
-	ctx, db, cache, id := t.Context(), h.db, h.cache, h.account
-	streams := redisstream.NewStreams(h.receiver.Accounts[0].StreamPrefix)
+const testSecuritiesOrigin = "http://127.0.0.1:9092"
+
+// Exercise the portal against the actual isolated receiver. The two
+// accounts share a database but never a stream.
+func testSecuritiesPortal(t *testing.T, h, other *hxTerminal) *portalServer {
+	db := h.db
 	live := config.Default()
 	live.Service.Environment, live.Service.Mode, live.Database.ExpectedName = config.EnvironmentProduction, config.ModeDocs, "live"
 	cfg, err := terminalLedgerConfig(live, h.receiver)
@@ -62,16 +63,23 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const origin = "http://127.0.0.1:9092"
 	s := portalServer{cfg: live, controls: map[string]*accountControls{}, testQueryScopes: map[string]string{},
 		readLedger: &api.SecuritiesProfile{Config: cfg, Dependencies: api.Dependencies{Orders: orders, Settlements: repo,
 			DatabasePing: db.PingContext, AccountEvents: func(string) *events.Hub { return nil }, EventBridgePing: db.PingContext}}}
 	for _, a := range []*hxTerminal{h, other} {
 		s.controls["test/"+a.account] = &accountControls{paper: a, grant: controlGrant{
-			Scope: "test", Account: a.account, Profile: a.receiver.AccountProfile(), Origins: []string{origin},
+			Scope: "test", Account: a.account, Profile: a.receiver.AccountProfile(), Origins: []string{testSecuritiesOrigin},
 		}}
 		s.testQueryScopes[a.account] = terminalquery.Scope(a.receiver, a.account)
 	}
+	return &s
+}
+
+func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
+	ctx, db, cache, id := t.Context(), h.db, h.cache, h.account
+	streams := redisstream.NewStreams(h.receiver.Accounts[0].StreamPrefix)
+	repo := ledger.NewRepository(db)
+	s := testSecuritiesPortal(t, h, other)
 	readers := id + "," + other.account
 	for _, bad := range []string{id + ",", id + "," + id, " " + id, "unknown", other.account, readers} {
 		if _, e := s.securitiesAPI(api.Dependencies{}, readers, bad); e == nil {
@@ -84,7 +92,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	}
 	call := func(method, path, key, body string, code int) string {
 		t.Helper()
-		r := httptest.NewRequest(method, origin+path, strings.NewReader(body))
+		r := httptest.NewRequest(method, testSecuritiesOrigin+path, strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:7070"
 		if key != "" {
 			r.Header.Set("X-Request-ID", key)

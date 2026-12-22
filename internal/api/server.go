@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/url"
 	"slices"
@@ -76,10 +77,14 @@ const (
 	settlementValuationTimeout   = 30 * time.Second
 )
 
-type OrderService interface {
+type SingleOrderService interface {
 	SubmitOrder(ctx context.Context, req trading.SubmitOrderRequest, opts orderflow.SubmitOptions) (orderflow.SubmitOrderResult, error)
-	BatchSubmitOrders(ctx context.Context, req trading.BatchSubmitOrderRequest, opts orderflow.BatchSubmitOptions) (orderflow.BatchSubmitOrderResult, error)
 	CancelOrder(ctx context.Context, req trading.CancelOrderRequest, opts orderflow.CancelOptions) (orderflow.CancelOrderResult, error)
+}
+
+type OrderService interface {
+	SingleOrderService
+	BatchSubmitOrders(ctx context.Context, req trading.BatchSubmitOrderRequest, opts orderflow.BatchSubmitOptions) (orderflow.BatchSubmitOrderResult, error)
 	ListOrders(ctx context.Context, query trading.OrderQuery) (orderflow.ListOrdersResult, error)
 	ListFills(ctx context.Context, query trading.FillQuery) (orderflow.ListFillsResult, error)
 	GetAsset(ctx context.Context, accountID string) (orderflow.GetAssetResult, error)
@@ -226,6 +231,7 @@ func (err *performanceScopeConflict) Unwrap() error { return errPerformanceScope
 
 type Server struct {
 	readOnlyProfile bool
+	singleTrades    *SecuritiesTrading
 	refresh         *SecuritiesRefresh
 	futuresTerminal FuturesTerminalReader
 	futuresOrders   FuturesOrderService
@@ -2099,6 +2105,10 @@ func (s *Server) handleOrderPath(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/v1/orders/")
 	path = strings.Trim(path, "/")
 	if path == "batch" {
+		if s.readOnlyProfile {
+			httpx.WriteNotFound(w, r)
+			return
+		}
 		if r.Method != http.MethodPost {
 			httpx.WriteMethodNotAllowed(w, r, http.MethodPost)
 			return
@@ -2120,22 +2130,44 @@ func (s *Server) handleOrderPath(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteNotFound(w, r)
 }
 
+func (s *Server) singleOrderService() SingleOrderService {
+	if s.singleTrades != nil {
+		return s.singleTrades.Orders
+	}
+	return s.orders
+}
+
 func (s *Server) handleSubmitOrder(w http.ResponseWriter, r *http.Request) {
-	if s.orders == nil {
+	orders := s.singleOrderService()
+	if orders == nil {
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "order service is unavailable", nil)
 		return
 	}
 
 	defer r.Body.Close()
-	var req trading.SubmitOrderRequest
+	var input struct {
+		trading.SubmitOrderRequest
+		RawPrice json.RawMessage `json:"price"`
+	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil {
+	if err := decoder.Decode(&input); err != nil {
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid request body", err.Error())
 		return
 	}
-
-	result, err := s.orders.SubmitOrder(r.Context(), req, orderflow.SubmitOptions{
+	req := input.SubmitOrderRequest
+	// Never let rounding onto a valid tick change the caller's limit price.
+	if len(input.RawPrice) > 48 || json.Unmarshal(input.RawPrice, &req.Price) != nil || req.Price <= 0 {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid order price", nil)
+		return
+	}
+	raw, valid := new(big.Rat).SetString(string(input.RawPrice))
+	wire, _ := new(big.Rat).SetString(strconv.FormatFloat(req.Price, 'g', -1, 64))
+	if !valid || raw.Cmp(wire) != 0 {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "order price cannot be represented exactly", nil)
+		return
+	}
+	result, err := orders.SubmitOrder(r.Context(), req, orderflow.SubmitOptions{
 		RequestID: httpx.RequestID(r),
 	})
 	if err != nil {
@@ -2181,7 +2213,8 @@ func (s *Server) handleBatchSubmitOrders(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleCancelOrder(w http.ResponseWriter, r *http.Request, gatewayOrderID string) {
-	if s.orders == nil {
+	orders := s.singleOrderService()
+	if orders == nil {
 		httpx.WriteError(w, r, http.StatusServiceUnavailable, httpx.CodeUnavailable, "order service is unavailable", nil)
 		return
 	}
@@ -2209,7 +2242,7 @@ func (s *Server) handleCancelOrder(w http.ResponseWriter, r *http.Request, gatew
 		return
 	}
 
-	result, err := s.orders.CancelOrder(r.Context(), req, orderflow.CancelOptions{
+	result, err := orders.CancelOrder(r.Context(), req, orderflow.CancelOptions{
 		RequestID: httpx.RequestID(r),
 	})
 	if err != nil {

@@ -181,6 +181,31 @@ def check_refresh(bodies):
     assert len(transport.requests) == len(set(transport.requests)) == 11
 
 
+def check_single_order(action, response):
+    from relay_sdk import RelayClient
+
+    class Orders(Directory):
+        def open(self, request, *, timeout):
+            url = urlsplit(request.full_url)
+            assert request.get_method() == "POST" and not url.query
+            assert url.path == ("/v1/orders" if action == "submit" else "/v1/orders/sample/cancel")
+            self.requests.append(request.data)
+            return io.BytesIO(json.dumps(response).encode())
+
+    transport = Orders({})
+    client = RelayClient("http://relay.invalid", opener=transport, account_id="00000004")
+    if action == "submit":
+        receipt = client.submit_order(
+            symbol="515300", exchange="SH", side="B", offset_type="O", price=1.243, qty=100,
+            gateway_order_id="sample", client_order_id="client", strategy_id="strategy", idempotency_key="submit-key",
+        )
+    else:
+        receipt = client.cancel_order("sample", cancel_id="cancel1", idempotency_key="cancel-key")
+    assert receipt.account_id == client.account_id and receipt.message_id and receipt.stream_id and not receipt.replayed
+    assert len(transport.requests) == 1
+    sys.stdout.buffer.write(transport.requests[0])
+
+
 if __name__ == "__main__":
     sdk = sys.argv[1]
     with tempfile.TemporaryDirectory() as tmp:
@@ -190,5 +215,7 @@ if __name__ == "__main__":
             check_baseline(json.load(sys.stdin), sys.argv[2])
         elif sys.argv[2:] == ["refresh"]:
             check_refresh(json.load(sys.stdin))
+        elif sys.argv[2:] in (["submit"], ["cancel"]):
+            check_single_order(sys.argv[2], json.load(sys.stdin))
         else:
             check(sdk, json.load(sys.stdin))

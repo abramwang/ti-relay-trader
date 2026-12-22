@@ -30,14 +30,15 @@ import (
 )
 
 type hxAction struct {
-	ID       string   `json:"id"`
-	Day      string   `json:"day"`
-	Action   string   `json:"action"`
-	Session  string   `json:"session"`
-	Target   string   `json:"target"`
-	Order    hxTicket `json:"order"`
-	Revision int64    `json:"revision"`
-	Limits   hxLimits `json:"limits"`
+	generation int64    // Bound by the server, never supplied by a browser.
+	ID         string   `json:"id"`
+	Day        string   `json:"day"`
+	Action     string   `json:"action"`
+	Session    string   `json:"session"`
+	Target     string   `json:"target"`
+	Order      hxTicket `json:"order"`
+	Revision   int64    `json:"revision"`
+	Limits     hxLimits `json:"limits"`
 }
 
 type hxRecord struct {
@@ -66,6 +67,7 @@ type hxTerminal struct {
 	last                     map[string]string
 	limits                   hxLimits
 	paused                   bool
+	unifiedOrders            bool
 }
 
 var hxID = regexp.MustCompile(`^[0-9a-f]{32}$`)
