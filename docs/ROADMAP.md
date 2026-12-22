@@ -106,7 +106,7 @@
 [普通仿真调仓](CHRONOS_SIMULATION_REBALANCE_RESPONSE_20261222.md)可用完整 open，不要求昨日 close；[盘后日单收尾](TRADING_DAY_WORKFLOW.md#盘后委托自动完结)不替代基线。Relay 实现，Chronos 验收（旧编号 CB1-CB5）。
 
 - [9c589ef 已更新主站和普通仿真收件器](RUNTIME_PROCESSES.md#12月22日华鑫编号页同版核验)，[当日基线](RUNTIME_PROCESSES.md#12月22日普通仿真当前基线发布)及 [SDK 0.1.49](RUNTIME_PROCESSES.md#12月22日条件单账户绑定)已上线。待验新回包、固定 ID 复读与失效、[串行接续](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#条件单笔与原命令取回)。
-- [盘后只读核验](OC_HUAXIN_QUERY_EVIDENCE_20261222.md#盘后只读影子核验)：普通仿真 35 页同一登录，实盘两户仍为旧无编号页。[同版预留与取回](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#仿真转实盘只换账户绑定不换调仓逻辑)通过隔离回归，待部署。生产须另验 OC 编号来源、修订及命令登记迁移、收件切换与全入口预留，再按户授权。
+- [盘后只读核验](OC_HUAXIN_QUERY_EVIDENCE_20261222.md#盘后只读影子核验)：普通仿真 35 页同一登录，实盘两户仍为旧无编号页。[同版预留与取回](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#仿真转实盘只换账户绑定不换调仓逻辑)已通过隔离回归，[主站 3d98752 已发布](RUNTIME_PROCESSES.md#12月22日条件单预留绑定)，待普通仿真盘中验证。生产须另验 OC 编号来源、修订及命令登记迁移、收件切换与全入口预留，再按户授权。
 
 | 顺序 | 目标 | 交付边界 |
 | --- | --- | --- |
