@@ -1,0 +1,88 @@
+"""Explicit serial order conditions, separate from broker execution evidence."""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal, InvalidOperation
+from typing import Any, Mapping
+
+from .errors import RelayCommandOutcomeUnknownError
+from .models import CommandReceipt
+
+CAPABILITIES = ("orders.conditional_submit.v1", "orders.intent_lookup.v1")
+
+
+def check_key(value: Any) -> None:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}", value):
+        raise ValueError("explicit, stable account, order, basket and idempotency identities required")
+
+
+def _positive(value: Any) -> bool:
+    return type(value) is int and value > 0
+
+
+def _version(value: Any) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[1-9][0-9]{0,18}", value))
+
+
+def validate_condition(value: Mapping[str, Any]) -> dict[str, Any]:
+    fields = {"baseline_id", "ledger_revision", "policy_revision", "fee_rule_id", "fee_rule_version"}
+    if not isinstance(value, Mapping) or set(value) - {"parent_command_id"} != fields:
+        raise ValueError("invalid conditional fields")
+    check_key(value["baseline_id"])
+    if (not _version(value["ledger_revision"]) or not _positive(value["policy_revision"])
+            or not _positive(value["fee_rule_version"]) or not isinstance(value["fee_rule_id"], str)
+            or not value["fee_rule_id"].strip()
+            or value.get("parent_command_id") is not None and not _version(value["parent_command_id"])):
+        raise ValueError("invalid conditional revisions, fee or predecessor")
+    return {k: v for k, v in value.items() if v is not None}
+
+
+def conditional_receipt(data: Mapping[str, Any], account: str, key: str,
+                        submitted: Mapping[str, Any] | None = None) -> CommandReceipt:
+    def require(ok: Any) -> None:
+        if not ok:
+            raise RelayCommandOutcomeUnknownError(
+                "unverified conditional receipt; reconcile the original key without resubmitting",
+                code="CONDITIONAL_RECEIPT_INVALID", raw_response=data,
+            )
+
+    require(data.get("account_id") == account and data.get("idempotency_key") == key
+            and data.get("action") == "order.submit" and data.get("acceptance") == "accepted"
+            and data.get("stream_key") == f"relay:test:v1:huaxin:{account}:cmd.trade"
+            and _version(data.get("command_id")) and isinstance(data.get("message_id"), str)
+            and data["message_id"] and isinstance(data.get("replayed"), bool)
+            and _positive(data.get("connection_generation")) and data.get("counter_session_id"))
+    order, reservation = data.get("order"), data.get("reservation")
+    require(isinstance(order, Mapping) and isinstance(reservation, Mapping)
+            and order.get("account_id") == account and order.get("idempotency_key") == key
+            and order.get("trade_side") in ("B", "S") and _positive(order.get("qty"))
+            and order.get("gateway_order_id") and order.get("basket_id"))
+    try:
+        condition = validate_condition(data.get("condition"))
+        amount = Decimal(reservation["amount"])
+        fee = Decimal(reservation["estimated_fee"])
+    except (KeyError, TypeError, ValueError, InvalidOperation):
+        require(False)
+    require(amount.is_finite() and amount > 0 and fee.is_finite() and fee >= 0
+            and data.get("revision_before") == condition["ledger_revision"]
+            and _version(data.get("revision_after"))
+            and int(data["revision_after"]) > int(data["revision_before"]))
+    if submitted is not None:
+        require(condition == submitted["condition"] and
+                all(order.get(k) == v for k, v in submitted.items() if k != "condition"))
+    filled, state = data.get("cum_filled_qty"), reservation.get("state")
+    pub = data.get("publication")
+    require(pub in ("published", "registered_not_dispatched", "dispatch_unknown")
+            and state in ("held", "released", "unresolved") and (pub == "published" or state == "unresolved")
+            and (bool(data.get("stream_id")) == (pub == "published"))
+            and reservation.get("id") == "sr-" + data["command_id"]
+            and reservation.get("resource") == ("cash" if order["trade_side"] == "B" else "sellable_qty")
+            and (order["trade_side"] == "B" or amount == order["qty"])
+            and type(filled) is int and 0 <= filled <= order["qty"]
+            and reservation.get("remaining_qty") == (0 if state == "released" else order["qty"] - filled)
+            and (state != "released" or data.get("order_status") in ("filled", "cancelled", "rejected")))
+    observed = dict(order, order_qty=order["qty"], limit_price=order.get("price"),
+                    status=data.get("order_status"), cum_filled_qty=filled,
+                    is_terminal=state == "released", leaves_qty=reservation["remaining_qty"])
+    return CommandReceipt.from_dict(dict(data, order=observed))

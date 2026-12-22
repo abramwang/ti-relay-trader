@@ -24,6 +24,7 @@ type hxTicket struct {
 }
 
 type hxOrderRules struct {
+	kind string
 	tick string
 	lot  int64
 }

@@ -5,21 +5,21 @@
 **策略接入只使用官方 SDK 公开方法。** 仿真与实盘共用证券客户端；没有配套 SDK 的功能不要求 Chronos 先拼 HTTP、改请求头、调用私有方法或另写联测脚本。普通持仓随时读、按需刷，无有效期，不依赖四项组合核对，不需要人工预约。
 
 - 主站 `http://relay-trader.quantstage.com`，证券协议 `relay.trading.v1alpha1`。固定 `test / securities / huaxin / 00030484`，账户与网关都是字符串 `00030484`。不要选列表首户、改默认环境、转投 7×24 或生产账户。
-- **16:13 主站已发布 [relay-sdk 0.1.47](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.47.tar.gz)**（门户 `f871373`），[SHA256](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.47.tar.gz.sha256)：`d5e0db0a5bd84bfdf25d1d8293391367c9356fed2d52006cc38c73db24500bc9`。请 Chronos 从 16:07 回执中的常驻版 0.1.46 升到此版，按下方 SDK 示例接入；Relay 未代改 Chronos 程序。
-- [Chronos 16:07 回执](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222)中的空规则与离线状态均符合当时事实。**本次费率只从 12 月 23 日起生效**，请对新计划用目标日期查费率。盘后额度不可用，仍待柜台在线时核对。
+- 请从 [Chronos 16:35 常驻版](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222) 的 0.1.47 升到 [relay-sdk 0.1.48](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz)，[SHA256](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz.sha256)：`5e1188e48f0004617f3ad1d61e9b3e4eb2e6d1938952d133bd8de54e80438b30`。沿用原客户端，新增[条件单笔与原命令取回](#条件单笔与原命令取回)。先验门户和本户两处能力，缺一则留在只读。
+- 0.1.47 仍可读持仓、刷新组合和查预算。Chronos 已验证目标日 12 月 23 日的八条费率。请接通任务持久化、同一篮子串行子单、原键恢复和剩余量重算；不要求临时 HTTP 或单独测试脚本。
 
 | 事项 | 发布状态与读取方式 | 此轮验证 |
 | --- | --- | --- |
-| 单户、委托成交与原命令 | `8e70e03` 已含原统一读写；本轮用 0.1.46 | 核对单户能力及会话；已有消息号按原户回查，不发新单 |
+| 单户、委托成交与原命令 | `8e70e03` 已含原统一读写；兼容旧版客户端 | 核对单户能力及会话；已有消息号按原户回查，不发新单 |
 | 盘前基线 | `7f12604` 起、SDK 0.1.45，`positions.open_baseline.v1` | 双方已验 30 行，直接用于计划，不要求昨日 close |
 | 当前持仓 | 已上线，`get_positions_raw()`、`refresh_positions()` | 随时可读；需要新观测才刷新。0.1.47 增加显式请求号及等待结果方法 |
 | 执行前组合核对 | `get_current_account_baseline()` 和 `get_account_baseline()` 已发布；`refresh_account_baseline()` 已发布，待在线验收 | 主动采集由 SDK 串行执行，核对四个原命令号、固定版本、分页与最终有效性 |
 | 费率与报撤预算 | 按户费率 GET、`accounts.order_traffic.v1` 和 SDK 0.1.46 **已发布** | 空费率不是零，额度不可用也不阻断查看持仓 |
-| 条件单笔与预留 | **未发布**，拟用 `orders.conditional_submit.v1` | 再交同一报单接口的显式条件、原键取回及预留；无已发布 SDK 方法 |
+| 条件单笔与预留 | 0.1.48，`orders.conditional_submit.v1` + `orders.intent_lookup.v1` | 隔离联测通过；待 Chronos 接入，盘中核实委托、成交、对原单撤单及后续切片 |
 
 ## 12月23日调仓清单
 
-**目标是用当天真实底仓生成并复读新计划，完成不发单的执行前核对。整轮自动调仓还不能交付。** 12 月 22 日 15:50 复核：普通仿真已启用交易，常规持仓 30 条，当日 `open` 完整；OC 已按计划离线。明天的交易日、会话、底仓和额度都要重新核验，今天的结果不能沿用。以下时间为常规作业时间，不要求人工预约。
+**当日完整 open 即可生成计划。执行先验 C4，再验一笔和后续串行切片。** 12 月 22 日盘后普通仿真已按计划离线；新版本未发柜台委托。明天的柜台日、登录、底仓、行情和额度要重新核验。以下是正常作业时间，无需预约窗口。
 
 | 顺序 | 谁负责 | 通过条件与不足时的处理 |
 | --- | --- | --- |
@@ -32,14 +32,14 @@
 **三项需要提前处理：**
 
 - **预算已发布**：`00030484` 按 `effective_on="2026-12-23"` 应有 8 条；查 `2026-12-22` 仍为 0 条。按下方费率口径为明天的新计划估算，不重算今天。
-- **首笔撤单**：用户可将本户比例改为 100%，不阻断当前只读联测。Relay 未代改；16:16 复核仍为修订 5、80%。在线时用 `get_order_traffic` 读取实际 `policy_revision` 和 `limits.cancel_bp`。零申报时按[拟议保障规则](#首笔撤单保障)预留首单一次撤单需 1/1；未读到 10000 bp 前不假定可预留。达限可预警，不代表柜台必能撤成。
-- **策略范围**：Chronos 12 月 22 日网页计划为 49 只（29 买、20 卖），其中 48 只符合品种及整手，28 只需拆分，估算至少 359 笔；有一只科创板卖出暂不支持，另有一只可卖少 100 股。**这是上次计划，不是明日订单。** 用新目标、可卖量与行情重算；由策略方明确调整目标或保留差额，不静默跳过。
+- **首笔撤单**：用户已调至 100%，Relay 只读核实修订 6，10000 bp，未暂停。在线用 `get_order_traffic` 复读实际修订。零申报时第一笔可按 1/1 留出一次撤单预算，仍需核对当日和每秒上限、柜台状态及目标。
+- **沪深范围**：不单验科创板，取消股票主板代码前缀名单。请同步移除计划层的旧名单，按代码、交易所、证券品类、真实数量和价格规则核验。上一版计划 49 只、28 只需拆分，不能作为明日指令。按新目标重算可卖缺口和残量，不静默跳过。
 
 ### 回应 Chronos 15:35 的三个问题
 
 1. **执行前谁采集**：由发起核对的 Chronos 任务负责。先用 `get_current_account_baseline()` 核对已有证据；需新证据且有查询权限时，调用 0.1.47 的 `refresh_account_baseline()`。同户仅一个任务采集，重复点击复用进行中的任务。Relay 只识别最近连续四笔，逐笔串行不等于跨客户端锁住整组。其他端插入、结果不明或缺页时保留原键核对，不自动重发。
 2. **持仓刷新回执**：单独 `refresh_positions(request_id=key, trade_date=day)` 后保存 `receipt.message_id`，用 `wait_for_refresh(receipt)` 核实完成，再 `get_positions_raw()`。这三个公开方法足够，不另加返回回执的持仓列表类型；0.1.46 便捷读取仍只返回列表。Chronos 主动查询授权与交易权限分开。
-3. **分批执行期间的活动单**：当前 `get_order_traffic(expected_baseline=...)` 限无活动单。C5 需要在同一修订下核对活动单身份、剩余量和已占用的资金、可卖及撤单额度；已有预留不重复计算，按真实成交与终态结转。外部变更或未决先核对，不能只比活动单笔数或复用首笔前的预算。
+3. **分批执行**：同一时间只允许一个受保护子单。用原键查询占用，终态和成交核对后用新组合、新版本接续。同账户其他新单与无关撤单不可抢用这一份资源；不支持并发在途切片。
 
 ### SDK 0.1.47 接线示例
 
@@ -62,7 +62,7 @@ def review(client, day, run_key, save_receipt):
     return snapshot, traffic
 ```
 
-失败时按已保存的消息号调用 `get_command_status()` 核对。已有四个消息号时，可只读调用 `get_account_baseline(baseline_id=..., expected_query_ids=..., ...)`，传入四项资源名到原命令号的映射。不换键补发，不把额度或基线当预留。C5 也须随 SDK 发布才交给策略使用。
+失败时按已保存的消息号调用 `get_command_status()` 核对。已有四个消息号时，可只读调用 `get_account_baseline(baseline_id=..., expected_query_ids=..., ...)`，传入四项资源名到原命令号的映射。不换键补发，不把额度或基线当预留。
 
 ## 日常持仓与主动刷新
 
@@ -100,7 +100,7 @@ positions = client.get_positions_raw()  # 0.1.46 只读，自动全页；旧版�
 1. 12 月 22 日 16:15 依用户确认，仅对普通仿真户 `00030484` 登记独立预算 `huaxin-sim-budget-20261223-v1`，版本 1 至 8，生效日 **2026-12-23**。沿用四户一致的华鑫实盘样本预算参数，不复制实盘账户信息，不代表仿真柜台已核实收费。订单实际费用优先，不回填旧日、不重算净值。
 2. 用 SDK `client.get_fee_rules(expected_account=status.account, effective_on="2026-12-23")` 核对 `is_complete` 和 8 条唯一匹配项。沪深股票佣金 0.0001354，最低 0 为预算假设；仅沪市股票另计过户费 0.00001，股票卖出印花税 0.0005。沪深 ETF 二级买卖佣金 0.00005，每笔有成交委托最低 0.10 元。按成交金额比例、同单合并成交，拆单分别计最低值；其余费用参数为 0。仿真最低收费未核实，保留估算提示。无规则或多重匹配不视为免费。
 3. Relay 用发布包从主站读回 8 条完整规则（请求号 `relay-1797927376166894895-124`），按现有 Chronos `plan_fees` 代码独立调用查询、选配和直接委托估算（`relay-1797927381593060489-128`）。八种组合均为 `estimated`。这是合成金额的兼容测试，不是常驻服务部署、柜台收费或明日计划验收。
-4. `8e70e03` 的普通仿真只支持沪深主板股票（SH 600/601/603/605，SZ 000–003）和场内 ETF 的限价二级市场买卖，须有唯一匹配的 Meridian 元数据。股票按 100 股整数倍，ETF 用目录 round_lot，价格按目录 tick。**科创板卖出仍排除，即便整手**；将该腿单列为不支持，不把目标静默删除或视为已卖。后续另验品种、数量和余股规则后再扩围。
+4. 沪深股票和场内 ETF 限价二级交易按 Meridian 唯一证券元数据匹配。按 tick、round_lot 校验；旧股票目录缺每手字段才沿用 100 股，明确无效值拒绝。独立柜台规则仍由柜台裁决。本户原命令、委托和成交可关联的历史已成样本：上海最近 12 月 22 日，深圳最近 12 月 21 日；不代替新条件单链路在线验收。
 
 ## 12月22日盘前调仓接线
 
@@ -149,7 +149,7 @@ positions = client.get_positions_raw()  # 0.1.46 只读，自动全页；旧版�
 2. 解析一次 `GET /v1/accounts/00030484/baselines/current?trade_date=20261222`，交易日用实际目标日的八位数字。按固定 ID 复读 manifest、三类资源和最终 `validity`，不混用 ID。
 3. 有效期自首笔发出 **180 秒**，以 `valid_until` 为准。当前只保留最近解析的一份固定版本，换版或门户重启后旧 ID 可返回 404。固定页可读不等于仍有效。过期、未决、缺页、冲突、换会话、跨日或过期 409 时停止，保留原计划，不自动换 ID。未取得基线时绝不能视为空仓。
 4. 首版只证明本户当日普通现货范围：核实完整 open、盘前加成交与现持仓、盘前可卖减卖出、订单累计与逐笔成交、当次资金回包与同采集时点账本相符，实查现金可用等于余额。仅支持当日无活动委托、无未解释责任的组；不输出可执行的未知命令清单。当日未决、采样中或之后出现新交易均会阻断复核。历史缺口另列 `simulation_day.history_warnings`，不代表已核销。
-5. `missing_security_means_zero=true` 仅用于完整、有效、同范围持仓；冻结分项缺证保留 null，不能以持仓量减可卖量推冻结量。`reconciled_current` 不是资金逐笔费用核销、柜台原子快照或无限历史连续证明。`broker_atomic=false`、`execution_ready=false`。只验证读取与内存差额。
+5. `missing_security_means_zero=true` 仅用于完整、有效、同范围持仓；冻结分项缺证保留 null，不能以持仓量减可卖量推冻结量。`reconciled_current` 不是资金逐笔费用核销、柜台原子快照或无限历史连续证明。`broker_atomic=false`、`execution_ready=false`。该基线自身只证明读取结果，不授予执行权。条件单须另核账户和两项订单能力、当前预算、任务授权及资源；不把此位改成 true。
 
 组合核对使用 `client.get_current_account_baseline(...)` 与固定 ID 的 `client.get_account_baseline(...)`。它们的时效不传递到普通持仓接口。
 
@@ -176,17 +176,17 @@ positions = client.get_positions_raw()  # 0.1.46 只读，自动全页；旧版�
 
 ## 额度与条件执行计划
 
-**额度和费率读取已发布，柜台在线时的额度读数另验。条件提交和预留仍为草案。** 请按账户发现能力，不转用终端管理接口。详见[证券调仓只读预算](TRADING_API_SCHEMA.md#证券调仓只读预算)。
+**条件单笔为串行版本**；先核实 SDK 与账户能力，不转用终端管理接口。详见[证券调仓只读预算](TRADING_API_SCHEMA.md#证券调仓只读预算)。
 
 ### 全渠道实时额度
 
-- 14:15:48 设置更新至修订 **5**，Relay 已独立只读核实：未暂停，单日 20,000 笔，滚动 1 秒 20 笔，撤单比例 8000 bp（80%）。采集前 1 报、0 撤，当日活动订单 0。修订 4 仅作历史记录。不是实时额度 GET 或授权，不据此改设置。
+- 12 月 22 日用户更新后，Relay 只读核实修订 **6**：未暂停，单日 20,000 笔，滚动 1 秒 20 笔，撤单比例 10000 bp。此处仅为设置记录；不代替盘中实际剩余额度。
 - 新增 `GET /v1/accounts/{id}/order-traffic`，能力 `accounts.order_traffic.v1`。返回环境、账户、券商、网关、柜台日、会话与代次、`policy_revision`、`sampled_at`、`valid_until`、`paused`、`limits.{daily,second,cancel_bp}`、`counts.{orders,cancels,second}`、`publication_unknown`、`complete` 及原因。覆盖同户所有 Relay 已发布指令，不按调用来源分桶。批量按子项，拒绝前未发布的不计，已发布被柜台拒绝仍计。未决不能算余量。
 - 计划以相同基线 ID、账本修订和活跃订单集合核对撤单需求。可用撤单比例空间为 `max(0, floor(已报 × cancel_bp / 10000) − 已撤)`，再与全日及滚动秒余量取小；已有活动单每笔留一份撤单需求，未决不重复计。余量不足先延后，重新读取；不能把尚未发布的计划买单提前算进分母。暂停关新报、撤单单独判断。读取不锁额度，实际发布仍须账户级串行复核。
 
 ### 首笔撤单保障
 
-**拟按“本单发布后可覆盖一次撤单”原子预留，不能预支计划中的后续单。** 保的是 Relay 的申报预算，不保证撤成、撤单时柜台可用或瞬时一定有空位。当前普通单笔没有这项保障。以下是条件单笔的验收约束，不改现行阈值。
+**按“本单发布后可覆盖一次撤单”原子预留，不能预支计划中的后续单。** 保的是 Relay 的申报预算，不保证撤成、撤单时柜台可用或瞬时一定有空位。不带条件的普通单笔没有这项保障。以下是条件单笔的验收约束，不改现行阈值。
 
 令 N、C 为同户同柜台日已确认发布的新报与撤单数，R 为仍需保护的已有撤单名额。按原单身份合并活动委托和本地未释放预留，同一笔只占一份，不因部分成交重复计。已发布的撤单从预留转入 C；结果未知不重复占用也不释放，暂停新条件受理。拒撤已消耗一次申报，若仍可撤须重新评估保障，不自动重撤。
 
@@ -203,32 +203,35 @@ positions = client.get_positions_raw()  # 0.1.46 只读，自动全页；旧版�
 
 ### 条件单笔与原命令取回
 
-沿用 11 月 19 日合同第 20 节。拟在原 `POST /v1/orders` 显式请求条件模式，**两处发现专属能力、受支持客户端和执行授权缺一不可**。以下仅为字段片段，用虚构 ID，不能直接请求普通单笔。老客户端不自动降级或丢弃条件。
+两处都需有 `orders.conditional_submit.v1` 和 `orders.intent_lookup.v1`。SDK 0.1.48 在原 `submit_order` 校验能力，增加显式 `condition`。不另起执行端点，不在 OC 指令中加入这些条件。
 
-```json
-{
-  "idempotency_key": "example-only-01",
-  "condition": {
-    "baseline_id": "ab-example", "ledger_revision": "100", "policy_revision": 4,
-    "fee_rule_id": "example-rule", "fee_rule_version": 1, "parent_command_id": null
-  }
-}
+下例的 `intent` 是 Chronos 在发送前已保存的普通证券参数：包括原账户、六位代码、市场、买卖、数量、价格、`trade_date`（YYYY-MM-DD）、`gateway_order_id`、`basket_id` 和 `idempotency_key`。同一任务同日同篮子，子单各有固定新身份。传入当天唯一匹配的 `FeeRule`、同一版本的组合及额度；`save_before_send` 必须将条件与意图一起持久化，失败就抛错停止。
+
+```python
+def submit_child(client, intent, snapshot, traffic, rule, save_before_send, previous=None):
+    condition = {
+        "baseline_id": snapshot.baseline_id,
+        "ledger_revision": snapshot.manifest["ledger_revision"],
+        "policy_revision": traffic["policy_revision"],
+        "fee_rule_id": rule.rule_id,
+        "fee_rule_version": rule.version,
+    }
+    if previous is not None:
+        if previous.raw["reservation"]["state"] != "released":
+            raise RuntimeError("previous child is not reconciled")
+        condition["parent_command_id"] = previous.raw["command_id"]
+    save_before_send(intent, condition)
+    return client.submit_order(**intent, condition=condition)
+
+def observe_child(client, original_key):
+    return client.get_order_intent(idempotency_key=original_key)
 ```
 
-```json
-{
-  "command_id": "example-command", "message_id": "example-message",
-  "acceptance": "accepted", "publication": "pending", "replayed": false,
-  "revision_before": "100", "revision_after": "101",
-  "reservation": {"id": "example-reservation", "resource": "cash", "amount": "105.00", "state": "held"}
-}
-```
-
-1. 先按账户及原幂等键查原意图；同键同文返回原受理、版本、预留与已知结果，异文冲突。没有消息号时拟提供 `orders.intent_lookup.v1` 的按原键只读取回；**现有 command-status 只能查已知消息号，不替代原键取回**。HTTP 超时或 404 不证明未执行。
-2. 首次受理在同一账户事务内核验来源、版本、时效、费用、额度与剩余量，登记责任并预留。买入冻结含费现金；卖出对应证券的可卖股数，例如 `{"resource":"sellable_qty","security_id":"600000.SH","qty":100,"state":"held"}`。提交成功才取得首次发布资格；同版本竞争不得复用一份资源。
-3. 后续证据须关联命令、预留 ID、修订及真实结果。例如卖 100 成交 40 后仍占用余 60，撤余确认后才释放 60。按命令证明已含柜台冻结才去重。发布成功、撤单申请、结果未知均不释放。下一片须取当前版本并验证上一片责任链；外部插单、缺口或不可归属变更暂停并重核剩余量，不重定原目标。
-4. 验收覆盖同版本并发、响应丢失后原键取回、撤余、双向资源、外部变化、执行未知和后续切片。通过前不启动自动调仓，不将单笔能力扩展成原子批量。
+1. 保存 `receipt.raw` 和原命令号。受理时同一账户事务核对组合与修订、设置、唯一费率和资源；记录订单、预留及意图后才允许一次发布。买入占含费金额，卖出占可卖股数。金额和命令号以字符串返回，不能用修订加一推算下一版。
+2. 只读取回：`acceptance=accepted` 仅代表登记。检查 `publication`：`published` 有 Stream ID，不代表成交；`registered_not_dispatched`、`dispatch_unknown` 均停。超时、404 或 409 都不能换键补发。相同原键异文冲突，相同已受理请求可识别原命令；恢复任务用 GET，不重新 POST。
+3. `reservation` 包含 `id/resource/amount/estimated_fee/remaining_qty/state/cancel_budget`。amount 是原预留值，不当作实时可用余额。未决时为 unresolved；在途为 held，卖 100 成交 40 剩 60。拒撤、仅提交撤单、终态缺对应成交均不释放。终态且累计数量与成交一致才为 released。撤单使用原账户与委托，通过原 `cancel_order`，另存其独立键。
+4. 下一片先按真实委托与成交重算剩余量，重新取得有效组合和同修订额度，传入**同账户、柜台日、会话、连接代次、篮子最近一笔**的 command_id（非 message_id）。若去除上一片后委托成交账仍变动、上一笔未闭合或发生重连，停止原链并按事实复核，不换篮子绕过。串行首版不是原子批量，不允许同时放出多个在途子单。
 
 ## 请 Chronos 回传
 
-请分别验证常规读持仓、按需刷新后读持仓。只需接口版本、账户、读取时间、总行数、刷新命令 ID 和实际结果。失败时给 HTTP 状态、错误码及请求号，无需发余额、明细或凭据。执行核对与预留单独验收，不影响常规读取。
+先回常驻版本、SDK 版本、两处能力发现及父任务是否已接入串行提交和恢复。开盘后再回 open、执行前固定核对、首笔与第二片的原请求号、受理及终态、撤余和剩余量重算。缺项给实际错误码与请求号，不用发余额、明细或凭据。

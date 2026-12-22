@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"ti-relay-trader/internal/huaxin"
+	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/orderflow"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/trading"
@@ -25,6 +26,7 @@ type hxCommand struct {
 	cancel           trading.CancelOrderRequest
 	submitted        orderflow.SubmitOrderResult
 	cancelled        orderflow.CancelOrderResult
+	reservation      *ledger.ConditionalRegistration
 }
 
 var hxCommandID = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$`)
@@ -83,7 +85,7 @@ func (t *hxTerminal) orderReadiness(ctx context.Context, account string) (rediss
 }
 
 func (t *hxTerminal) SubmitOrder(ctx context.Context, req trading.SubmitOrderRequest, opts orderflow.SubmitOptions) (orderflow.SubmitOrderResult, error) {
-	cmd := hxCommand{request: opts.RequestID, order: req, target: hxTarget{ID: req.GatewayOrderID}}
+	cmd := hxCommand{request: opts.RequestID, order: req, target: hxTarget{ID: req.GatewayOrderID}, reservation: opts.Reservation}
 	err := t.executeSingle(ctx, &cmd, req.AccountID, req.GatewayOrderID, req.IdempotencyKey)
 	return cmd.submitted, err
 }
@@ -130,7 +132,11 @@ func (t *hxTerminal) executeSingle(ctx context.Context, cmd *hxCommand, account,
 		if v.Paused {
 			return fmt.Errorf("%w: 新报单已暂停", traffic.ErrBlocked)
 		}
-		if err := t.validateSingle(ctx, &cmd.order); err != nil {
+		if cmd.reservation != nil && (!t.conditional || cmd.reservation.Session != h.Session ||
+			cmd.reservation.Generation != h.Generation || cmd.reservation.Day != h.TradeDate) {
+			return ledger.ErrOrderCondition
+		}
+		if err := t.validateSingle(ctx, &cmd.order, cmd.reservation); err != nil {
 			return err
 		}
 	} else {
@@ -156,7 +162,7 @@ func (t *hxTerminal) executeSingle(ctx context.Context, cmd *hxCommand, account,
 	return nil
 }
 
-func (t *hxTerminal) validateSingle(ctx context.Context, req *trading.SubmitOrderRequest) error {
+func (t *hxTerminal) validateSingle(ctx context.Context, req *trading.SubmitOrderRequest, reservation *ledger.ConditionalRegistration) error {
 	if err := req.Validate(); err != nil {
 		return err
 	}
@@ -170,7 +176,13 @@ func (t *hxTerminal) validateSingle(ctx context.Context, req *trading.SubmitOrde
 	}
 	ticket := hxTicket{Security: req.Symbol + "." + string(req.Exchange), Side: string(req.TradeSide), Method: "limit",
 		Price: strconv.FormatFloat(req.Price, 'f', -1, 64), Qty: strconv.FormatInt(req.Qty, 10)}
-	if _, _, err := ticket.validate(func(security string) (hxOrderRules, error) { return t.orderRules(ctx, security) }); err != nil {
+	if _, _, err := ticket.validate(func(security string) (hxOrderRules, error) {
+		rules, err := t.orderRules(ctx, security)
+		if reservation != nil {
+			reservation.InstrumentType = rules.kind
+		}
+		return rules, err
+	}); err != nil {
 		return fmt.Errorf("%w: %v", trading.ErrInvalidSchema, err)
 	}
 	return nil

@@ -53,7 +53,10 @@ func TestHuaxinTerminalETF(t *testing.T) {
 		{"515300.SH", "SH", "etf", "P", "1.335", "100", 100, "方向错误"},
 		{"515300.SH", "SH", "etf", "R", "1.335", "100", 100, "方向错误"},
 		{"515300.SH", "SH", "fund", "B", "1.335", "100", 100, "不支持的证券品种"},
-		{"688001.SH", "SH", "stock", "B", "1.335", "100", 100, "不支持的证券品种"},
+		{"688001.SH", "SH", "stock", "S", "1.335", "100", 100, ""},
+		{"300001.SZ", "SZ", "stock", "B", "1.335", "100", 100, ""},
+		{"300001.SZ", "SZ", "stock", "B", "1.335", "100", 200, "200 的正整数倍"},
+		{"600000.SH", "SH", "stock", "S", "1.335", "100", 0, "未取得证券每手数量"},
 	} {
 		ticket := hxTicket{tc.id, tc.side, "limit", tc.price, tc.qty}
 		p, q, err := ticket.validate(func(id string) (hxOrderRules, error) {

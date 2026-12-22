@@ -92,7 +92,8 @@ type Options struct {
 }
 
 type SubmitOptions struct {
-	RequestID string
+	RequestID   string
+	Reservation *ledger.ConditionalRegistration
 }
 
 type BatchSubmitOptions struct {
@@ -228,6 +229,12 @@ func New(opts Options) (*Service, error) {
 }
 
 func (service *Service) SubmitOrder(ctx context.Context, req trading.SubmitOrderRequest, opts SubmitOptions) (SubmitOrderResult, error) {
+	if opts.Reservation != nil {
+		if _, ok := service.commandJournal.(*ledger.SecuritiesCommandStore); !ok || service.registeredProduction() ||
+			service.cfg.AccountProfile() == "" || service.verifiedCounterDay == "" || !explicitCommandIDs(req.IdempotencyKey, req.GatewayOrderID) {
+			return SubmitOrderResult{}, ErrTradingDisabled
+		}
+	}
 	if err := req.Validate(); err != nil {
 		return SubmitOrderResult{}, err
 	}
@@ -265,6 +272,9 @@ func (service *Service) SubmitOrder(ctx context.Context, req trading.SubmitOrder
 	if existing, replayed, err := service.preflightSubmitOrder(ctx, normalized); err != nil {
 		return SubmitOrderResult{}, err
 	} else if replayed {
+		if opts.Reservation != nil {
+			return SubmitOrderResult{}, ErrIdempotencyConflict
+		}
 		return service.replayedSubmitResult(ctx, existing, normalized.IdempotencyKey, requestID)
 	}
 
@@ -298,7 +308,9 @@ func (service *Service) SubmitOrder(ctx context.Context, req trading.SubmitOrder
 	if err := service.ledger.UpsertAccount(ctx, account); err != nil {
 		return SubmitOrderResult{}, err
 	}
-	if err := service.ledger.CreateOrder(ctx, order); err != nil {
+	if opts.Reservation != nil {
+		opts.Reservation.Order = order
+	} else if err := service.ledger.CreateOrder(ctx, order); err != nil {
 		if errors.Is(err, ledger.ErrOrderConflict) {
 			existing, replayed, preflightErr := service.preflightSubmitOrder(ctx, normalized)
 			if preflightErr != nil {
@@ -324,7 +336,7 @@ func (service *Service) SubmitOrder(ctx context.Context, req trading.SubmitOrder
 		normalized,
 		now,
 	)
-	published, err := service.publishTradeCommand(ctx, streamKey, envelope, normalized.AccountID, normalized.GatewayOrderID)
+	published, err := service.publishWithRegistration(ctx, streamKey, envelope, normalized.AccountID, normalized.GatewayOrderID, opts.Reservation)
 	if err != nil {
 		return SubmitOrderResult{}, err
 	}

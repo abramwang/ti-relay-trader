@@ -11,9 +11,17 @@
 | 报单 | `POST /v1/orders` | `account_id`、`gateway_order_id`、`idempotency_key`；调用方的 `client_order_id`、策略及篮子标签原样保留 |
 | 撤单 | `POST /v1/orders/{gateway_order_id}/cancel` | 原账户、原委托号、独立的 `cancel_id`、`idempotency_key`。正文带委托号时须与路径一致 |
 
-普通仿真首批为沪深主板股票、ETF 二级市场限价买卖。内网受信入口，只传 JSON、顶层字符串账户，不带选路参数。订单号和撤单号使用 1 至 128 位 ASCII 字母、数字、下划线、短横或点，不以点开头。SDK 0.1.45 原方法已满足。先查单户 `status` 的身份、`trading_enabled`、`orders.explicit_command_ids.v1` 和 `readiness`。服务端重核当日、会话、收件、阈值、暂停、最小价位、数量和可撤目标；若请求发出前登录代次发生变化，停止发送。正常暂停新报不影响有效撤单。
+普通仿真首批为沪深股票、ETF 二级市场限价买卖。内网受信入口，只传 JSON、顶层字符串账户，不带选路参数。订单号和撤单号使用 1 至 128 位 ASCII 字母、数字、下划线、短横或点，不以点开头。SDK 0.1.45 原方法已满足。先查单户 `status` 的身份、`trading_enabled`、`orders.explicit_command_ids.v1` 和 `readiness`。服务端重核当日、会话、收件、阈值、暂停、最小价位、数量和可撤目标；若请求发出前登录代次发生变化，停止发送。正常暂停新报不影响有效撤单。
 
 首次发布返回 202，已登记且可核实的相同命令可返回 200 和 `replayed=true`；同标识异内容冲突。回执是投递证据，不是成交或撤成。超时、409 或结果未知时按原身份核对命令、委托、成交和撤单尝试，禁止改号补发或改用另一入口。此项不声明普通仿真批量执行、当前账户基线、条件预留或自动调仓能力。
+
+### 证券条件单笔
+
+门户和单户必须同时声明 `orders.conditional_submit.v1`、`orders.intent_lookup.v1`。本版只对华鑫普通仿真启用。SDK 0.1.48 的[接入示例与响应字段](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#条件单笔与原命令取回)对应以下接口：
+
+- `POST /v1/orders` 使用原证券字段，显式传柜台日 YYYY-MM-DD、订单号、篮子和幂等键。顶层可选对象 `condition` 一经提供即强制核验，禁止为空或降级。含 `baseline_id`、`ledger_revision`（十进制字符串）、`policy_revision`（正整数）、`fee_rule_id`、`fee_rule_version`（正整数），续单另传前一条 `parent_command_id`（十进制字符串）。条件不进入柜台报文。
+- `GET /v1/accounts/{account}/order-intent` 只带一个 `Idempotency-Key` 原键请求头，不带查询参数。只读返回原受理、发布和当前占用。404 不能推断未执行，409 条件失效或键冲突均停止。回执中的 `order` 是原始委托参数，不是成交回报。
+- 同户串行，活动单保护含费资金或可卖量，并保留一次撤单的日限和比例预算，撤单当时仍核对秒限和目标。实时额度读取本身不是预留。
 
 **切换边界：** 发布时仅对已配置标准读取和刷新的普通仿真账户，在原内网账户配置显式置 `unified_orders=true`。核验原收件、独立发送配置及来源；该账户原 `terminal-controls` 单笔报撤直接拒绝，绑定失败也不回退。一键撤单按确认的目标逐笔进入同一发送流程。未切户仍按原配置，不同时启用新旧通道。回退先停止新发布，核对原登记、投递结果和未决责任，不重放命令。
 

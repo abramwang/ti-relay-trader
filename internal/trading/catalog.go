@@ -17,6 +17,8 @@ const (
 	CapabilityCurrentAccountBaseline = "accounts.current_baseline.v1"
 	CapabilityAccountFeeRules        = "accounts.fee_rules.v1"
 	CapabilityOrderTraffic           = "accounts.order_traffic.v1"
+	CapabilityConditionalSubmit      = "orders.conditional_submit.v1"
+	CapabilityIntentLookup           = "orders.intent_lookup.v1"
 	CapabilityFuturesPricePreview    = "futures.price_preview.v1"
 	CapabilityFuturesOrderPreview    = "futures.order_preview.v1"
 	CapabilityFuturesCommandHistory  = "futures.command_history.v1"

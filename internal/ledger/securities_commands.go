@@ -252,7 +252,7 @@ func (repo *Repository) TestSubmissionDays(ctx context.Context, account, stream,
 }
 
 func (s *SecuritiesCommandStore) Register(ctx context.Context, in SecuritiesCommandIntent) (SecuritiesCommandRecord, bool, error) {
-	return s.register(ctx, in, false)
+	return s.register(ctx, in, false, nil)
 }
 
 // Non-profile TEST senders must stop registering when the old cursors
@@ -261,10 +261,10 @@ func (s *SecuritiesCommandStore) RegisterLegacy(ctx context.Context, in Securiti
 	if s.environment != "test" {
 		return SecuritiesCommandRecord{}, false, ErrLedgerCaptureBinding
 	}
-	return s.register(ctx, in, true)
+	return s.register(ctx, in, true, nil)
 }
 
-func (s *SecuritiesCommandStore) register(ctx context.Context, in SecuritiesCommandIntent, legacy bool) (SecuritiesCommandRecord, bool, error) {
+func (s *SecuritiesCommandStore) register(ctx context.Context, in SecuritiesCommandIntent, legacy bool, reservation *ConditionalRegistration) (SecuritiesCommandRecord, bool, error) {
 	if in.Environment != s.environment {
 		return SecuritiesCommandRecord{}, false, ErrLedgerCaptureBinding
 	}
@@ -284,6 +284,11 @@ func (s *SecuritiesCommandStore) register(ctx context.Context, in SecuritiesComm
 	}
 	if err = s.check(ctx, tx); err != nil {
 		return SecuritiesCommandRecord{}, false, err
+	}
+	if reservation != nil {
+		if err = reservation.prepare(ctx, tx, in); err != nil {
+			return SecuritiesCommandRecord{}, false, err
+		}
 	}
 	columns, values := "", ""
 	args := []any{in.Environment, in.AccountID, in.StreamKey, in.Action, in.MessageID, in.IdempotencyKey, in.Body, body, intent}
@@ -319,7 +324,18 @@ func (s *SecuritiesCommandStore) register(ctx context.Context, in SecuritiesComm
 	if aliases != 0 {
 		return r, false, ErrSecuritiesCommandConflict
 	}
+	if reservation != nil {
+		if !created {
+			return r, false, ErrSecuritiesCommandConflict
+		}
+		if err = reservation.save(ctx, tx, r); err != nil {
+			return r, false, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
+		if reservation != nil {
+			return r, false, ErrSecuritiesCommandUncertain
+		}
 		return r, false, err
 	}
 	return r, created, nil

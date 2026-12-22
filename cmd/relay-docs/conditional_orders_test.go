@@ -1,0 +1,207 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/orderflow"
+	"ti-relay-trader/internal/redisstream"
+	"ti-relay-trader/internal/trading"
+	"ti-relay-trader/internal/traffic"
+)
+
+// Same isolated portal and publisher as the ordinary SDK test. The proof is
+// supplied directly here; the API separately tests fixed snapshot selection.
+func checkConditionalOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
+	ctx, id := t.Context(), h.account
+	if !h.conditional {
+		t.Fatal("no conditional binding")
+	}
+	if _, err := h.db.ExecContext(ctx, `INSERT INTO performance_fee_rules
+ (rule_id,account_id,version,status,effective_from,market,instrument_type,business_type,trade_side,commission_rate,minimum_commission)
+ VALUES ('buy',$1,1,'active',current_date-2,'SH','etf','S','B',0.00005,0.1),
+ ('sell',$1,2,'active',current_date-2,'SH','etf','S','S',0.00005,0.1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	scope := h.scope()
+	settings, err := scope.Snapshot(ctx, h.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Policy.Limits = traffic.Limits{Daily: 20, Second: 20, CancelBP: 10000}
+	if err := scope.Save(ctx, h.db, settings.Policy); err != nil {
+		t.Fatal(err)
+	}
+	stream := redisstream.NewStreams(h.receiver.Accounts[0].StreamPrefix).CmdTrade
+	proof := func() *ledger.ConditionalRegistration {
+		conn := h.cache.Conn()
+		defer conn.Close()
+		v, err := redisstream.ReadHuaxinOrderTraffic(ctx, h.db, conn, h.receiver, id, h.verify)
+		if err != nil || !v.Complete {
+			t.Fatal(v, err)
+		}
+		return &ledger.ConditionalRegistration{Account: id, Session: v.Session, Generation: v.Generation, Day: v.TradeDate, CashAvailable: "800", Sellable: 100,
+			Revision: v.Revision, ValidUntil: time.Now().Add(30 * time.Second), Condition: ledger.OrderCondition{BaselineID: "ab-example", LedgerRevision: v.Revision.AccountRevision,
+				PolicyRevision: v.PolicyRevision, FeeRuleID: "buy", FeeRuleVersion: 1}}
+	}
+	order := trading.SubmitOrderRequest{AccountID: id, Symbol: "515300", Exchange: "SH", TradeSide: "B", OffsetType: "O", BusinessType: "S", TradeDate: h.day,
+		GatewayOrderID: "one", ClientOrderID: "one", IdempotencyKey: "intent-one", BasketID: "plan", Qty: 100, Price: 1.243}
+	send := func(o trading.SubmitOrderRequest, p *ledger.ConditionalRegistration, accept bool) {
+		t.Helper()
+		_, err := h.SubmitOrder(ctx, o, orderflow.SubmitOptions{RequestID: "q-" + o.GatewayOrderID, Reservation: p})
+		if (err == nil) != accept {
+			t.Fatalf("send %s want %v: %v", o.GatewayOrderID, accept, err)
+		}
+	}
+	call := func(key string, body any, code int) ledger.ConditionalReceipt {
+		t.Helper()
+		method, path, b := "GET", "/v1/accounts/"+id+"/order-intent", []byte(nil)
+		if body != nil {
+			method, path = "POST", "/v1/orders"
+			b, _ = json.Marshal(body)
+		}
+		r := httptest.NewRequest(method, testSecuritiesOrigin+path, strings.NewReader(string(b)))
+		if body == nil {
+			r.Header.Set("Idempotency-Key", key)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		r.RemoteAddr = "127.0.0.1:9091"
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		var out struct{ Data ledger.ConditionalReceipt }
+		if w.Code != code || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatal(code, w.Code, w.Body.String())
+		}
+		return out.Data
+	}
+	p := proof()
+	bad := *p
+	bad.CashAvailable = "124.30"
+	send(order, &bad, false)
+	bad = *p
+	bad.Condition.PolicyRevision++
+	send(order, &bad, false)
+	bad = *p
+	bad.Condition.FeeRuleID = "sell"
+	send(order, &bad, false)
+	call(order.IdempotencyKey, nil, 404)
+	input := struct {
+		trading.SubmitOrderRequest
+		Condition ledger.OrderCondition `json:"condition"`
+	}{order, p.Condition}
+	call("", input, 409) // no fixed snapshot
+	outcomes := make(chan error, 2)
+	for range 2 {
+		candidate := *p
+		go func() {
+			_, err := h.SubmitOrder(ctx, order, orderflow.SubmitOptions{RequestID: "race", Reservation: &candidate})
+			outcomes <- err
+		}()
+	}
+	if x, y := <-outcomes, <-outcomes; (x == nil) == (y == nil) {
+		t.Fatal("concurrent acceptance", x, y)
+	}
+	a := call(order.IdempotencyKey, nil, 200)
+	if a.Publication != "published" || a.Reservation.State != "held" || strings.TrimRight(a.Reservation.Amount, "0") != "124.4" || a.RevisionAfter == a.RevisionBefore {
+		t.Fatal(a)
+	}
+	if b := call("", input, 200); !b.Replayed || b.CommandID != a.CommandID {
+		t.Fatal(b)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = "127.0.0.1:9092"
+		handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	probe := exec.CommandContext(ctx, "python3", "-B", "-I", "-S", "-c", `
+import sys, urllib.request
+sys.path.insert(0, "../../sdk/python")
+from relay_sdk import RelayClient
+c=RelayClient(sys.argv[1], account_id=sys.argv[2], opener=urllib.request.build_opener(urllib.request.ProxyHandler({})))
+a=c.get_order_intent(idempotency_key="intent-one")
+b=c.submit_order(symbol="515300",exchange="SH",trade_side="B",price=1.243,qty=100,offset_type="O",
+                 trade_date=sys.argv[3],gateway_order_id="one",idempotency_key="intent-one",
+                 basket_id="plan",condition=a.raw["condition"])
+assert b.replayed and a.message_id == b.message_id and a.raw["reservation"] == b.raw["reservation"]
+`, srv.URL, id, h.day)
+	if output, err := probe.CombinedOutput(); err != nil {
+		t.Fatal(err, string(output))
+	}
+	input.Condition.PolicyRevision++
+	call("", input, 409)
+	input.Condition = p.Condition
+	input.Qty = 200
+	call("", input, 409)
+	second := order
+	second.GatewayOrderID, second.ClientOrderID, second.IdempotencyKey = "two", "two", "intent-two"
+	send(second, nil, false)
+	send(second, p, false)
+	if _, err := h.db.ExecContext(ctx, `UPDATE orders SET status='working',cum_filled_qty=40,leaves_qty=60 WHERE account_id=$1 AND gateway_order_id='one'`, id); err != nil {
+		t.Fatal(err)
+	}
+	if b := call(order.IdempotencyKey, nil, 200); b.Reservation.State != "held" || b.Reservation.RemainingQty != 60 {
+		t.Fatal(b)
+	}
+	if _, err := h.db.ExecContext(ctx, `UPDATE orders SET status='cancelled',is_terminal=true,leaves_qty=0,cancelled_qty=60 WHERE account_id=$1 AND gateway_order_id='one'`, id); err != nil {
+		t.Fatal(err)
+	}
+	if b := call(order.IdempotencyKey, nil, 200); b.Reservation.State != "held" {
+		t.Fatal("release before fill", b)
+	}
+	if _, err := h.db.ExecContext(ctx, `INSERT INTO fills(account_id,fill_id,gateway_order_id,symbol,exchange,trade_side,price,qty,trade_date)
+ VALUES ($1,'part-1','one','515300','SH','B',1.243,40,$2)`, id, h.day); err != nil {
+		t.Fatal(err)
+	}
+	if b := call(order.IdempotencyKey, nil, 200); b.Reservation.State != "released" {
+		t.Fatal(b)
+	}
+	send(second, p, false)
+	p2 := proof()
+	second.TradeSide = "S"
+	p2.Condition.FeeRuleID, p2.Condition.FeeRuleVersion = "sell", 2
+	send(second, p2, false)
+	p2.Condition.ParentCommandID = a.CommandID
+	p2.Generation++
+	send(second, p2, false)
+	p2.Generation--
+	p2.Sellable = 99
+	send(second, p2, false)
+	p2.Sellable = 100
+	send(second, p2, true)
+	if b := call(second.IdempotencyKey, nil, 200); b.Reservation.Resource != "sellable_qty" || b.Reservation.Amount != "100" {
+		t.Fatal(b)
+	}
+	if _, err := h.db.ExecContext(ctx, `UPDATE orders SET status='cancelled',is_terminal=true,leaves_qty=0,cancelled_qty=100 WHERE account_id=$1 AND gateway_order_id='two'`, id); err != nil {
+		t.Fatal(err)
+	}
+	repo := ledger.NewRepository(h.db)
+	outside, err := repo.GetOrder(ctx, id, "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside.GatewayOrderID, outside.ClientOrderID, outside.IdempotencyKey = "foreign", "outside", "outside"
+	outside.OriginMessageID, outside.BasketID = "foreign-source", ""
+	if err := repo.CreateOrder(ctx, outside); err != nil {
+		t.Fatal(err)
+	}
+	p3 := proof()
+	p3.Condition.ParentCommandID = call(second.IdempotencyKey, nil, 200).CommandID
+	third := order
+	third.GatewayOrderID, third.IdempotencyKey = "three", "intent-three"
+	send(third, p3, false)
+	rows, err := h.cache.XRange(ctx, stream, "-", "+").Result()
+	if err != nil || len(rows) != 2 {
+		t.Fatal(err, len(rows))
+	}
+	for _, row := range rows {
+		if strings.Contains(row.Values["body"].(string), "condition") {
+			t.Fatal("Relay condition leaked to OC")
+		}
+	}
+}

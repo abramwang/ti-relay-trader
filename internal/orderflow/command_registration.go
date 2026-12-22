@@ -107,6 +107,13 @@ func (s *Service) publishAndArchive(ctx context.Context, stream string, envelope
 }
 
 func (s *Service) publishTradeCommand(ctx context.Context, stream string, envelope redisstream.CommandEnvelope, account, gatewayOrder string) (redisstream.CommandPublishResult, error) {
+	return s.publishWithRegistration(ctx, stream, envelope, account, gatewayOrder, nil)
+}
+
+func (s *Service) publishWithRegistration(ctx context.Context, stream string, envelope redisstream.CommandEnvelope, account, gatewayOrder string, reservation *ledger.ConditionalRegistration) (redisstream.CommandPublishResult, error) {
+	if reservation != nil && s.commandJournal == nil {
+		return redisstream.CommandPublishResult{}, ErrTradingDisabled
+	}
 	if s.commandJournal == nil {
 		return s.publishAndArchive(ctx, stream, envelope, redisstream.SuffixCmdTrade, account, gatewayOrder)
 	}
@@ -116,7 +123,15 @@ func (s *Service) publishTradeCommand(ctx context.Context, stream string, envelo
 	}
 	in := ledger.SecuritiesCommandIntent{Environment: string(s.cfg.Service.Environment), AccountID: account, StreamKey: stream, Action: envelope.Action, MessageID: envelope.MessageID, IdempotencyKey: envelope.IdempotencyKey, Body: string(body)}
 	register := s.commandJournal.Register
-	if store, ok := s.commandJournal.(*ledger.SecuritiesCommandStore); ok && s.cfg.AccountProfile() == "" {
+	if reservation != nil {
+		store, ok := s.commandJournal.(*ledger.SecuritiesCommandStore)
+		if !ok {
+			return redisstream.CommandPublishResult{}, ErrTradingDisabled
+		}
+		register = func(ctx context.Context, i ledger.SecuritiesCommandIntent) (ledger.SecuritiesCommandRecord, bool, error) {
+			return store.RegisterConditional(ctx, i, reservation)
+		}
+	} else if store, ok := s.commandJournal.(*ledger.SecuritiesCommandStore); ok && s.cfg.AccountProfile() == "" {
 		register = store.RegisterLegacy
 	}
 	r, created, err := register(ctx, in)

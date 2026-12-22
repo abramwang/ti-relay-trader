@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.48
+
+- Optional `submit_order(condition=...)` for serial, single-account Huaxin
+  simulation orders. Verify both advertised capabilities before submitting.
+  An explicit basket, gateway order ID, date and idempotency key are required.
+- `get_order_intent(idempotency_key=...)` retrieves the accepted command and
+  reservation by original key. Check receipt.raw for publication and resource
+  state. Never switch to an unconditional submission after an error.
+
 ## 0.1.47
 
 - Add optional keyword-only `request_id` and `trade_date` to the five

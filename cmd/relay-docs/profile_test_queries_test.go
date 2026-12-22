@@ -233,7 +233,12 @@ accounts:
 	t.Run("unified_orders", func(t *testing.T) {
 		h := terminal(start("00000004", false))
 		h.senderFile = senderFiles[h.account]
-		checkSecuritiesOrders(t, h, anytime)
+		checkSecuritiesOrders(t, h, anytime, false)
+	})
+	t.Run("conditional_orders", func(t *testing.T) {
+		h := terminal(start("00000005", false))
+		h.senderFile = senderFiles[h.account]
+		checkSecuritiesOrders(t, h, anytime, true)
 	})
 	t.Run("indexed_query_replay", func(t *testing.T) {
 		checkIndexedQueryReplay(t, db, client, start("00000000", false).streams)

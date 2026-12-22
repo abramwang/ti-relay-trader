@@ -2153,7 +2153,8 @@ func (s *Server) handleSubmitOrder(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	var input struct {
 		trading.SubmitOrderRequest
-		RawPrice json.RawMessage `json:"price"`
+		Condition json.RawMessage `json:"condition"`
+		RawPrice  json.RawMessage `json:"price"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -2171,6 +2172,10 @@ func (s *Server) handleSubmitOrder(w http.ResponseWriter, r *http.Request) {
 	wire, _ := new(big.Rat).SetString(strconv.FormatFloat(req.Price, 'g', -1, 64))
 	if !valid || raw.Cmp(wire) != 0 {
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "order price cannot be represented exactly", nil)
+		return
+	}
+	if input.Condition != nil {
+		s.submitConditional(w, r, req, input.Condition)
 		return
 	}
 	result, err := orders.SubmitOrder(r.Context(), req, orderflow.SubmitOptions{
@@ -5446,6 +5451,10 @@ func openReconciliationBreakCount(items []ledger.ReconciliationBreak) int {
 
 func (s *Server) writeOrderError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, ledger.ErrCurrentBaselineStale), errors.Is(err, ledger.ErrOrderCondition):
+		httpx.WriteError(w, r, http.StatusConflict, "ORDER_CONDITION_FAILED", err.Error(), nil)
+	case errors.Is(err, ledger.ErrSecuritiesCommandConflict):
+		httpx.WriteError(w, r, http.StatusConflict, httpx.CodeIdempotencyConflict, "different original intent", nil)
 	case errors.Is(err, trading.ErrInvalidSchema):
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid order request", err.Error())
 	case errors.Is(err, ledger.ErrInvalidLedgerInput):

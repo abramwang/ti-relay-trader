@@ -13,8 +13,25 @@ python -m pip install -e sdk/python
 Internal package install:
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.47.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz"
 ```
+
+## Conditional securities orders (0.1.48)
+
+Use the existing `submit_order` only after verifying both the portal and account
+capabilities `orders.conditional_submit.v1` and `orders.intent_lookup.v1`.
+Persist the intent, including explicit `gateway_order_id`, `basket_id`,
+`idempotency_key` and ISO `trade_date` before sending. The optional `condition`
+mapping contains `baseline_id`, decimal string `ledger_revision`, integer
+`policy_revision`, `fee_rule_id` and integer `fee_rule_version`. For the next
+serial child, supply the prior receipt's `raw["command_id"]` as the string
+`parent_command_id` and recheck positions, cash and revisions.
+
+Read `get_order_intent(idempotency_key=key)` for the original command and
+current hold. Neither acceptance nor publication proves execution. Stop on
+an unknown result, a missing record, a changed session or a mismatched book.
+Never retry as an ordinary order. This release enables serial use for the
+ordinary Huaxin simulation account only, not atomic batches.
 
 ## Account-scoped reads (0.1.44)
 

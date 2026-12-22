@@ -1,0 +1,118 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"time"
+
+	"ti-relay-trader/internal/config"
+	"ti-relay-trader/internal/httpx"
+	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/orderflow"
+	"ti-relay-trader/internal/trading"
+)
+
+var conditionalID = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$`)
+
+func (s *Server) conditionalEnabled(id string) bool {
+	return s.readOnlyProfile && s.cfg.Service.Environment == config.EnvironmentTest && s.simulationBaseline != nil &&
+		s.singleTrades != nil && s.singleTrades.Account == id && s.singleTrades.Traffic != nil && s.singleTrades.Lookup != nil && s.feeReader() != nil
+}
+
+func (s *Server) handleOrderIntent(w http.ResponseWriter, r *http.Request) {
+	account := r.PathValue("account")
+	if !s.conditionalEnabled(account) {
+		httpx.WriteNotFound(w, r)
+		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if len(r.Header.Values("Idempotency-Key")) != 1 || !conditionalID.MatchString(key) || r.URL.RawQuery != "" {
+		httpx.WriteError(w, r, 400, httpx.CodeBadRequest, "one original Idempotency-Key header required", nil)
+		return
+	}
+	receipt, err := s.singleTrades.Lookup(r.Context(), account, key)
+	if errors.Is(err, ledger.ErrSecuritiesCommandNotFound) {
+		httpx.WriteNotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.writeOrderError(w, r, err)
+		return
+	}
+	httpx.WriteOK(w, r, 200, receipt)
+}
+
+func (s *Server) submitConditional(w http.ResponseWriter, r *http.Request, req trading.SubmitOrderRequest, raw json.RawMessage) {
+	if !s.conditionalEnabled(req.AccountID) {
+		s.writeOrderError(w, r, orderflow.ErrTradingDisabled)
+		return
+	}
+	var c ledger.OrderCondition
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&c) != nil || !conditionalID.MatchString(req.IdempotencyKey) || !conditionalID.MatchString(req.BasketID) ||
+		!conditionalID.MatchString(req.GatewayOrderID) || !conditionalID.MatchString(c.BaselineID) ||
+		c.LedgerRevision == "" || c.PolicyRevision < 1 || c.FeeRuleID == "" || c.FeeRuleVersion < 1 || req.TradeDate == "" {
+		httpx.WriteError(w, r, 400, httpx.CodeBadRequest, "invalid order condition or missing explicit order, basket, date or idempotency key", nil)
+		return
+	}
+	if req.ClientOrderID == "" {
+		req.ClientOrderID = req.GatewayOrderID
+	}
+	day, err := time.Parse(time.DateOnly, req.TradeDate)
+	if err != nil {
+		s.writeOrderError(w, r, trading.ErrInvalidSchema)
+		return
+	}
+	lookup := s.singleTrades.Lookup
+	existing, err := lookup(r.Context(), req.AccountID, req.IdempotencyKey)
+	if err == nil {
+		if existing.Order != req || existing.Condition != c {
+			s.writeOrderError(w, r, orderflow.ErrIdempotencyConflict)
+			return
+		}
+		existing.Replayed = true
+		httpx.WriteOK(w, r, 200, existing)
+		return
+	}
+	if !errors.Is(err, ledger.ErrSecuritiesCommandNotFound) {
+		s.writeOrderError(w, r, err)
+		return
+	}
+
+	reader := s.simulationBaseline
+	reader.mu.Lock()
+	fixed := reader.fixed
+	if fixed == nil || fixed.Manifest.BaselineID != c.BaselineID || fixed.Manifest.Scope.TradeDate != day.Format("20060102") {
+		reader.mu.Unlock()
+		s.writeOrderError(w, r, ledger.ErrOrderCondition)
+		return
+	}
+	latest, err := s.simulationWindow(r.Context(), req.AccountID)
+	reader.mu.Unlock()
+	if err != nil || !fixed.Matches(latest) {
+		s.writeOrderError(w, r, ledger.ErrCurrentBaselineStale)
+		return
+	}
+	proof, err := fixed.Reservation(c, req, time.Now())
+	if err != nil {
+		s.writeOrderError(w, r, err)
+		return
+	}
+	// The sender checks session and the store locks and compares the revision
+	// again inside the draft/registration transaction, after the market lookup.
+	result, err := s.singleTrades.Orders.SubmitOrder(r.Context(), req, orderflow.SubmitOptions{RequestID: httpx.RequestID(r), Reservation: proof})
+	if err != nil {
+		s.writeOrderError(w, r, err)
+		return
+	}
+	accepted, err := lookup(r.Context(), req.AccountID, req.IdempotencyKey)
+	if err != nil || accepted.MessageID != result.MessageID || accepted.Order != req || accepted.Condition != c {
+		s.writeOrderError(w, r, ledger.ErrSecuritiesCommandUncertain)
+		return
+	}
+	httpx.WriteOK(w, r, http.StatusAccepted, accepted)
+}

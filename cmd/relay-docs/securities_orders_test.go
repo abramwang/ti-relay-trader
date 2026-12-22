@@ -22,7 +22,7 @@ import (
 	"ti-relay-trader/internal/traffic"
 )
 
-func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal) {
+func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, conditional bool) {
 	ctx, id := t.Context(), h.account
 	s := testSecuritiesPortal(t, h, other)
 	c := s.controls["test/"+id]
@@ -114,6 +114,11 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal) {
 	call(budget, "", "", 503) // no anchored reply yet
 	call(budget+"?day=20261222", "", "", 400)
 	call("/v1/accounts/"+other.account+"/order-traffic", "", "", 404)
+	if conditional {
+		put(streams.Reply, fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"reply","message_id":"asset-%s","origin_message_id":"asset-query-serial","request_id":"asset","produced_at":%q,"action":"account.asset.query","result_type":"asset_page","status":"completed","chunk":{"is_last":true},"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},"payload":{"account":{"account_id":%q,"cash_total":800,"cash_available":800,"net_asset":800}}}`, id, time.Now().Format(time.RFC3339Nano), id, id, id))
+		checkConditionalOrders(t, h, handler)
+		return
+	}
 	fees := "/v1/performance/fee-rules?account_id="
 	call(fees+id+"&account_id="+other.account, "", "", 400)
 	call(fees+id+"&env=production", "", "", 400)

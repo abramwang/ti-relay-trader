@@ -8,6 +8,7 @@ import (
 
 	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/redisstream"
+	"ti-relay-trader/internal/trading"
 )
 
 func windowFixture(t *testing.T) redisstream.TestBaselineSources {
@@ -40,6 +41,24 @@ func TestSimulationWindowEvidence(t *testing.T) {
 		return v
 	}
 	w := build()
+	condition := ledger.OrderCondition{BaselineID: w.Manifest.BaselineID, LedgerRevision: "8"}
+	req := trading.SubmitOrderRequest{AccountID: "00030484", TradeDate: "2026-11-19", TradeSide: "S", Symbol: "000001", Exchange: "SZ"}
+	proof, err := w.Reservation(condition, req, now)
+	if err != nil || proof.Sellable != 0 || proof.CashAvailable == "" || proof.Generation != 1 {
+		t.Fatal(proof, err)
+	}
+	if _, err := w.Reservation(condition, req, now.Add(3*time.Minute)); err == nil {
+		t.Fatal("expired admission")
+	}
+	req.Symbol = "000002"
+	if _, err := w.Reservation(condition, req, now); err == nil {
+		t.Fatal("foreign sellable accepted")
+	}
+	req.TradeSide = "B"
+	condition.LedgerRevision = "9"
+	if _, err := w.Reservation(condition, req, now); err == nil {
+		t.Fatal("different admission revision")
+	}
 	if w.Manifest.ExecutionReady || w.Manifest.Completeness != "complete" || !w.Manifest.MissingSecurityMeansZero || w.Manifest.Review.NotionalMatched {
 		t.Fatal("unexpected scope or cash reconciliation")
 	}

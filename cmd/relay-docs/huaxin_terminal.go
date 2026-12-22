@@ -68,6 +68,7 @@ type hxTerminal struct {
 	limits                   hxLimits
 	paused                   bool
 	unifiedOrders            bool
+	conditional              bool
 }
 
 var hxID = regexp.MustCompile(`^[0-9a-f]{32}$`)

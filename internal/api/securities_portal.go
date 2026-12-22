@@ -12,6 +12,7 @@ import (
 
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/httpx"
+	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/trading"
 )
@@ -22,6 +23,7 @@ type SecuritiesTrading struct {
 	Account string
 	Orders  SingleOrderService
 	Traffic func(context.Context, string) (redisstream.HuaxinOrderTraffic, error)
+	Lookup  func(context.Context, string, string) (ledger.ConditionalReceipt, error)
 }
 
 func (s *Server) handleOrderTraffic(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +56,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 	servers := []*Server{live}
 	accounts := map[string]*Server{}
 	hasWindows, hasFeeRules, hasTraffic := false, live.feeReader() != nil, false
+	hasConditional := false
 	for _, a := range cfg.Accounts {
 		accounts[a.AccountID] = live
 	}
@@ -101,6 +104,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 			hasWindows = true
 		}
 		accounts[a.AccountID] = s
+		hasConditional = hasConditional || s.conditionalEnabled(a.AccountID)
 		servers = append(servers, s)
 	}
 	mux := http.NewServeMux()
@@ -168,6 +172,9 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 			if hasTraffic {
 				catalog.Capabilities = append(catalog.Capabilities, trading.CapabilityOrderTraffic)
 			}
+			if hasConditional {
+				catalog.Capabilities = append(catalog.Capabilities, trading.CapabilityConditionalSubmit, trading.CapabilityIntentLookup)
+			}
 			httpx.WriteOK(w, r, http.StatusOK, catalog)
 		})
 	}
@@ -177,6 +184,9 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 	if hasWindows {
 		bind("GET /v1/accounts/{account}/baselines/{baseline}", (*Server).handleSimulationBaseline)
 		bind("GET /v1/accounts/{account}/baselines/{baseline}/{resource}", (*Server).handleSimulationBaseline)
+	}
+	if hasConditional {
+		bind("GET /v1/accounts/{account}/order-intent", (*Server).handleOrderIntent)
 	}
 	// An unsupported account operation cannot
 	// fall through to the production store. Keep the existing production

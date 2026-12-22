@@ -66,10 +66,11 @@ from .account_baseline import (
     QUERY_ACTIONS, read_account_baseline,
 )
 from .order_traffic import check_scope, validate_traffic
+from .conditional import CAPABILITIES as CONDITIONAL_CAPABILITIES, validate_condition, conditional_receipt, check_key
 
 
 TERMINAL_STATUSES = {"filled", "cancelled", "rejected"}
-SDK_VERSION = "0.1.47"
+SDK_VERSION = "0.1.48"
 _REFRESH_ACTIONS = {**QUERY_ACTIONS, "fees": "fee.list.query"}
 _REFRESH_RESULTS = {
     "account.asset.query": "asset_page", "account.positions.query": "position_page",
@@ -2676,6 +2677,15 @@ class RelayClient:
 
         return self._request("GET", "/v1/meridian/market/etf-pcf-status")
 
+    def get_order_intent(self, *, idempotency_key: str, account_id: str | None = None) -> CommandReceipt:
+        """Read an accepted conditional order, including unresolved publication. A 404 is not permission to resend."""
+        account = self._resolve_account(account_id)
+        check_key(account)
+        check_key(idempotency_key)
+        data = self._request("GET", f"/v1/accounts/{parse.quote(account, safe='')}/order-intent",
+                             headers={"Idempotency-Key": idempotency_key})
+        return conditional_receipt(data, account, idempotency_key)
+
     def submit_order(
         self,
         *,
@@ -2697,8 +2707,22 @@ class RelayClient:
         basket_id: str | None = None,
         parent_order_id: str | None = None,
         t0_order_group_id: str | None = None,
+        condition: Mapping[str, Any] | None = None,
     ) -> CommandReceipt:
         account_id = self._resolve_account(account_id)
+        if condition is not None:
+            for key in (account_id, gateway_order_id, basket_id, idempotency_key):
+                check_key(key)
+            condition = validate_condition(condition)
+            if not trade_date or canonical_date(trade_date) != trade_date:
+                raise ValueError("conditional order needs explicit YYYY-MM-DD trade_date")
+            self.require_capabilities(*CONDITIONAL_CAPABILITIES)
+            selected = self.get_account_status(account_id, expected_environment="test",
+                                               required_capabilities=CONDITIONAL_CAPABILITIES)
+            if (selected.status != "ok" or selected.account.broker_id != "huaxin"
+                    or selected.account.gateway_id != account_id or not selected.account.enabled
+                    or not selected.account.trading_enabled):
+                raise RelayError("conditional trading unavailable", code="ACCOUNT_SCOPE_MISMATCH")
         gateway_order_id = gateway_order_id or self._new_id("gw", account_id)
         client_order_id = client_order_id or gateway_order_id
         idempotency_key = idempotency_key or f"order:{account_id}:{gateway_order_id}"
@@ -2721,7 +2745,11 @@ class RelayClient:
             "parent_order_id": parent_order_id,
             "t0_order_group_id": t0_order_group_id,
         }
+        if condition is not None:
+            payload["condition"] = condition
         data = self._request("POST", "/v1/orders", json_body=payload)
+        if condition is not None:
+            return conditional_receipt(data, account_id, idempotency_key, payload)
         return _require_write_receipt_action(CommandReceipt.from_dict(data), "order.submit")
 
     def submit_orders(

@@ -205,6 +205,9 @@ func (s *Server) handleProfileAccountStatus(w http.ResponseWriter, r *http.Reque
 	if s.singleTrades != nil && s.singleTrades.Traffic != nil {
 		capabilities = append(capabilities, trading.CapabilityOrderTraffic)
 	}
+	if s.conditionalEnabled(account.AccountID) {
+		capabilities = append(capabilities, trading.CapabilityConditionalSubmit, trading.CapabilityIntentLookup)
+	}
 	httpx.WriteOK(w, r, http.StatusOK, map[string]any{
 		"account": s.securitiesAccountView(account, ""), "status": status, "dependencies": deps,
 		"version": trading.SchemaVersion, "capabilities": capabilities,

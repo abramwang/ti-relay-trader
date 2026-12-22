@@ -9,6 +9,7 @@ import (
 	"ti-relay-trader/internal/api"
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/huaxin"
+	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/orderflow"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/terminalquery"
@@ -83,6 +84,16 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 					defer conn.Close()
 					return redisstream.ReadHuaxinOrderTraffic(ctx, h.db, conn, h.receiver, account, h.verify)
 				},
+			}
+			if err := h.db.QueryRow(`SELECT to_regclass('securities_reservations') IS NOT NULL`).Scan(&h.conditional); err != nil {
+				return nil, err
+			}
+			if h.conditional {
+				store, err := ledger.NewRepository(h.db).SecuritiesCommandStore(h.receiver.Database.ExpectedName)
+				if err != nil {
+					return nil, err
+				}
+				p.Trading.Lookup = store.LookupConditional
 			}
 		}
 		p.Dependencies.Market = deps.Market

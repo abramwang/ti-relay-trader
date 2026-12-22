@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -21,8 +20,6 @@ import (
 	"ti-relay-trader/internal/trading"
 	"ti-relay-trader/internal/traffic"
 )
-
-var hxMainBoard = regexp.MustCompile(`^(60[0135][0-9]{3}\.SH|00[0-3][0-9]{3}\.SZ)$`)
 
 func (t *hxTerminal) orderRules(ctx context.Context, security string) (hxOrderRules, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -49,7 +46,7 @@ func hxReadOrderRules(raw []byte, security string) (hxOrderRules, error) {
 			Exchange string      `json:"exchange"`
 			Type     string      `json:"instrument_type"`
 			Tick     json.Number `json:"price_tick"`
-			Lot      int64       `json:"round_lot"`
+			Lot      *int64      `json:"round_lot"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(raw, &result) != nil || result.Error != nil || result.Meta.Schema != "metadata_instrument.v2" {
@@ -60,17 +57,20 @@ func hxReadOrderRules(raw []byte, security string) (hxOrderRules, error) {
 	}
 	row := result.Rows[0]
 	_, exchange, _ := strings.Cut(security, ".")
-	if row.Exchange != "" && row.Exchange != exchange {
+	if !hxSecurity.MatchString(security) || row.Exchange != "" && row.Exchange != exchange {
 		return hxOrderRules{}, errors.New("Meridian 证券市场与代码后缀不一致")
 	}
-	switch {
-	case row.Type == "stock" && hxMainBoard.MatchString(security):
-		return hxOrderRules{tick: row.Tick.String(), lot: 100}, nil
-	case row.Type == "etf":
-		return hxOrderRules{tick: row.Tick.String(), lot: row.Lot}, nil
-	default:
-		return hxOrderRules{}, fmt.Errorf("不支持的证券品种 %s：华鑫仿真仅支持沪深主板股票和场内 ETF 二级市场买卖", security)
+	if row.Type != "stock" && row.Type != "etf" {
+		return hxOrderRules{}, fmt.Errorf("不支持的证券品种 %s：华鑫仿真仅支持沪深股票和场内 ETF 二级市场买卖", security)
 	}
+	rules := hxOrderRules{tick: row.Tick.String(), kind: row.Type}
+	if row.Lot != nil {
+		rules.lot = *row.Lot
+	} else if row.Type == "stock" {
+		// Older stock catalog responses omitted the lot size.
+		rules.lot = 100
+	}
+	return rules, nil
 }
 
 func (t *hxTerminal) submitRequest(ctx context.Context, a hxAction) (trading.SubmitOrderRequest, error) {
@@ -224,6 +224,11 @@ func (t *hxTerminal) sendOrder(ctx context.Context, sender config.Config, cmd *h
 	if err != nil || !held {
 		return fmt.Errorf("%w: 仿真发送通道占用或账本不匹配", traffic.ErrUnavailable)
 	}
+	if t.conditional {
+		if err := ledger.CheckReservedOrder(ctx, lock, t.account, cmd.cancel.GatewayOrderID); err != nil {
+			return err
+		}
+	}
 	current := func() bool {
 		if !cancel {
 			return true
@@ -256,11 +261,11 @@ func (t *hxTerminal) sendOrder(ctx context.Context, sender config.Config, cmd *h
 		return fmt.Errorf("%w: %v", traffic.ErrUnavailable, errHxAudit)
 	}
 	if !cancel {
-		cmd.submitted, err = s.SubmitOrder(ctx, cmd.order, orderflow.SubmitOptions{RequestID: cmd.request})
+		cmd.submitted, err = s.SubmitOrder(ctx, cmd.order, orderflow.SubmitOptions{RequestID: cmd.request, Reservation: cmd.reservation})
 	} else {
 		cmd.cancelled, err = s.CancelOrder(ctx, cmd.cancel, orderflow.CancelOptions{RequestID: cmd.request})
 	}
-	if errors.Is(err, traffic.ErrBlocked) || errors.Is(err, traffic.ErrUnavailable) {
+	if errors.Is(err, traffic.ErrBlocked) || errors.Is(err, traffic.ErrUnavailable) || errors.Is(err, ledger.ErrOrderCondition) || errors.Is(err, ledger.ErrCurrentBaselineStale) {
 		t.note("监测", cmd.request+" · "+err.Error())
 		return err
 	}
