@@ -28,6 +28,11 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "huaxin-query-review":
+		if err := runHuaxinQueryReview(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "securities-snapshot":
 		if err := runSecuritiesSnapshot(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -746,6 +751,7 @@ func loadConfig(path string) (*config.Config, error) {
 func usage() {
 	_, _ = fmt.Fprintln(os.Stderr, `relayctl commands:
   account-routes-check  Validate routing offline (-config FILE or -production-config FILE -test-config FILE; no connections or changes)
+  huaxin-query-review  Read ordinary Huaxin archived page evidence (-config FILE [-profile NAME] -account ID -trade-date YYYY-MM-DD; PostgreSQL read only)
   performance-scope-check  Compare API account scope to the catalog ledger read-only (-config FILE -account ID -expect-scope SHA256)
   account-handoff-check Compare existing securities receipts read-only (-config FILE -profile NAME -legacy-config FILE [-verify-history])
   test-receipts-prepare Review TEST intake or bind existing receipts (-config FILE -profile NAME -legacy-config FILE [-bind-digest SHA256])
