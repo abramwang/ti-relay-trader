@@ -66,8 +66,8 @@ func inspectArchivedQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg c
 	}
 	r.Pages = len(status.Replies)
 	r.replays = status.ReplayedPages
-	if status.IndexConflict {
-		r.block("page_index_conflict")
+	if status.QueryPageProblem != "" {
+		r.block(status.QueryPageProblem)
 		return true
 	}
 	if len(status.Replies) == 0 {

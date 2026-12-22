@@ -134,7 +134,7 @@ type CommandStatus struct {
 	ReplyCount         int                  `json:"reply_count"`
 	TerminalCount      int                  `json:"terminal_count"`
 	ReplayedPages      int                  `json:"-"`
-	IndexConflict      bool                 `json:"-"`
+	QueryPageProblem   string               `json:"-"`
 	Replies            []CommandReplyStatus `json:"replies"`
 	CancelAttempts     []OrderCancelAttempt `json:"cancel_attempts,omitempty"`
 }
@@ -2452,7 +2452,7 @@ func (repo *Repository) readCommandStatus(ctx context.Context, originMessageID s
 				sequence.first.Action != reply.Action || sequence.first.Routing.Account != reply.AccountID ||
 				reply.StreamKey != "relay:test:v1:huaxin:"+sequence.first.Routing.Gateway+":reply" ||
 				len(result.Replies) > 0 && result.Replies[0].StreamKey != reply.StreamKey {
-				result.IndexConflict = true
+				result.QueryPageProblem = "page_index_conflict"
 			} else if replayed {
 				result.ReplayedPages++
 				continue
@@ -2470,7 +2470,10 @@ func (repo *Repository) readCommandStatus(ctx context.Context, originMessageID s
 	if err := rows.Close(); err != nil {
 		return CommandStatus{}, err
 	}
-	if indexed && !legacy && !result.IndexConflict {
+	if indexed && legacy {
+		result.QueryPageProblem = "page_index_conflict"
+	}
+	if indexed && result.QueryPageProblem == "" {
 		reader, ok := repo.exec.(currentBaselineReader)
 		if !ok {
 			return CommandStatus{}, ErrLedgerCaptureBinding
@@ -2480,7 +2483,7 @@ func (repo *Repository) readCommandStatus(ctx context.Context, originMessageID s
 			return CommandStatus{}, err
 		}
 		if sent.IsZero() {
-			result.IndexConflict = true
+			result.QueryPageProblem = "reply_command_unverified"
 		} else if pages != nil {
 			for i := range *pages {
 				(*pages)[i].SentAt = sent
@@ -2511,9 +2514,9 @@ func (repo *Repository) readCommandStatus(ctx context.Context, originMessageID s
 	}
 
 	result = summarizeCommandStatus(result)
-	if result.IndexConflict || indexed && legacy {
+	if result.QueryPageProblem != "" {
 		result.State, result.Success, result.Recovered = "invalid", false, false
-		result.IndexConflict, result.Contradictory = true, true
+		result.Contradictory = true
 	}
 	return result, nil
 }

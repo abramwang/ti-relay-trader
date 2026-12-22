@@ -205,6 +205,16 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 			"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},
 			"status":"completed","chunk":{"is_last":true},"payload":%s}`, "r-"+p.MessageID, p.MessageID, p.RequestID, p.Action, item.page, time.Now().Format(time.RFC3339Nano), id, id, item.payload)
 		if item.kind != "fills" {
+			// Relay correlates by request ID. Huaxin's indexed replies can
+			// instead correlate by the originating command's message ID.
+			correlation := cmd.MessageID
+			if item.kind == "positions" {
+				correlation = cmd.CorrelationID
+			}
+			if cmd.CorrelationID != cmd.RequestID || cmd.CorrelationID == cmd.MessageID {
+				t.Fatal("fixture must distinguish request from command")
+			}
+			reply = strings.Replace(reply, `"origin_message_id":`, fmt.Sprintf(`"correlation_id":%q,"idempotency_key":%q,"origin_message_id":`, correlation, cmd.IdempotencyKey), 1)
 			reply = strings.Replace(reply, `"protocol":`, fmt.Sprintf(`"counter_session_id":%q,"connection_generation":4,"trade_date":%q,"protocol":`, "s"+id, today), 1)
 			reply = strings.Replace(reply, `"chunk":{`, `"chunk":{"index":0,`, 1)
 		}
@@ -220,6 +230,12 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		bodies[status] = json.RawMessage(result)
 		if !strings.Contains(result, `"success":true`) || !strings.Contains(result, `"terminal":true`) {
 			t.Fatal("completed reply missing", result)
+		}
+		if item.kind == "asset" {
+			asset, err := repo.GetLatestAsset(ctx, id)
+			if err != nil || asset.AccountID != id || asset.CashAvailable != 701 {
+				t.Fatal("numbered asset reply not projected", err)
+			}
 		}
 		call("GET", "/v1/command-status/"+p.MessageID+"?account_id="+other.account, "", "", 404)
 	}

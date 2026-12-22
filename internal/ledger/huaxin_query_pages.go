@@ -169,7 +169,13 @@ func (s HuaxinQueryPages) commandTime(ctx context.Context, db currentBaselineRea
 	if !unique || ValidateCurrentBaselineSourceJSON([]byte(raw)) != nil || json.Unmarshal([]byte(raw), &cmd) != nil ||
 		cmd.Protocol != "relay.stream.v1" || cmd.Type != "command" || cmd.ID != k.Origin || cmd.Request != k.Request ||
 		cmd.Action != k.Action || cmd.Payload.Account != k.Routing.Account ||
-		k.Correlation != "" && cmd.Correlation != k.Correlation || k.Idempotency != "" && cmd.Idempotency != k.Idempotency {
+		k.Idempotency != "" && cmd.Idempotency != k.Idempotency {
+		return time.Time{}, nil
+	}
+	// Relay's account queries correlate by request ID; Huaxin may reply
+	// with the original command ID instead. Both IDs were verified above.
+	if k.Correlation != "" && k.Correlation != cmd.Correlation &&
+		!(cmd.Correlation == cmd.Request && k.Correlation == cmd.ID) {
 		return time.Time{}, nil
 	}
 	return cmd.Sent, nil
@@ -186,7 +192,7 @@ func (repo *Repository) TestQueryProjection(ctx context.Context, origin, stream,
 	if err != nil {
 		return nil, false, err
 	}
-	if status.IndexConflict {
+	if status.QueryPageProblem != "" {
 		return nil, false, ErrLedgerCaptureConflict
 	}
 	if len(pages) == 0 {

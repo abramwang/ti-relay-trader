@@ -280,6 +280,29 @@ func checkIndexedQueryReplay(t *testing.T, db *sql.DB, client *redis.Client, str
 	positions(0)
 	receive(streams.Reply, lines[4])
 	positions(2)
+	// A correct page number and origin do not excuse a foreign correlation,
+	// request or intent. An invalid empty page must not erase positions.
+	for i, field := range []string{"correlation_id", "request_id", "idempotency_key"} {
+		origin := "foreign-" + field
+		command := strings.ReplaceAll(lines[7], "example-positions-b", origin)
+		archive(fmt.Sprintf("%d-0", 5+i), command)
+		var reply map[string]any
+		if err := json.Unmarshal([]byte(lines[8]), &reply); err != nil {
+			t.Fatal(err)
+		}
+		reply["origin_message_id"], reply["message_id"] = origin, "reply-"+origin
+		reply["correlation_id"], reply["request_id"], reply["idempotency_key"] = origin, origin+"-request", origin+"-intent"
+		reply[field] = "another-query"
+		body, err := json.Marshal(reply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receive(streams.Reply, string(body))
+		if s, err := repo.GetCommandStatus(ctx, origin); err != nil || s.Success || !s.Contradictory || s.QueryPageProblem != "reply_command_unverified" {
+			t.Fatal("foreign query identity accepted", field, s, err)
+		}
+		positions(2)
+	}
 	receive(streams.HB, lines[5])
 	receive(streams.HB, lines[6])
 	receive(streams.Reply, lines[8])
@@ -306,7 +329,7 @@ func checkIndexedQueryReplay(t *testing.T, db *sql.DB, client *redis.Client, str
 		receive(streams.Reply, strings.ReplaceAll(lines[i], "example-positions-a", "example-positions-gap"))
 	}
 	positions(0)
-	if s, err := repo.GetCommandStatus(ctx, "example-positions-gap"); err != nil || s.Success || !s.Contradictory {
+	if s, err := repo.GetCommandStatus(ctx, "example-positions-gap"); err != nil || s.Success || !s.Contradictory || s.QueryPageProblem != "page_index_conflict" {
 		t.Fatal("gap accepted", s, err)
 	}
 	for _, line := range lines[2:5] {
