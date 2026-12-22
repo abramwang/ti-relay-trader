@@ -2,11 +2,11 @@
 
 ## 下载与校验
 
-从当前服务下载 [relay-sdk 0.1.49](/sdk/relay-sdk-0.1.49.tar.gz) 和 [SHA256 文件](/sdk/relay-sdk-0.1.49.tar.gz.sha256)。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
+从当前服务下载 [relay-sdk 0.1.50](/sdk/relay-sdk-0.1.50.tar.gz) 和 [SHA256 文件](/sdk/relay-sdk-0.1.50.tar.gz.sha256)。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
 
 ```bash
-sha256sum -c relay-sdk-0.1.49.tar.gz.sha256
-python -m pip install ./relay-sdk-0.1.49.tar.gz
+sha256sum -c relay-sdk-0.1.50.tar.gz.sha256
+python -m pip install ./relay-sdk-0.1.50.tar.gz
 ```
 
 ## 条件单与原键查询
@@ -20,6 +20,18 @@ original = client.get_order_intent(**scope, idempotency_key=intent["idempotency_
 ```
 
 `intent` 不重复放入绑定字段。预期环境只接受 `test` 或 `production`，省略仍限仿真。只在门户和单户都声明条件单与原键查询能力时提交，不因传参开通实盘。取回失败、路由不符或结果未知时核查原键，不换键重发。
+
+若门户及单户都声明 `orders.cancel_intent_lookup.v1`，可只读取回原条件单的一次撤单发布记录：
+
+```python
+publication = client.get_cancel_intent(
+    **scope, idempotency_key=attempt_key, cancel_id=attempt_id,
+    gateway_order_id=intent["gateway_order_id"], trade_date=intent["trade_date"],
+    submit_command_id=original.raw["command_id"],
+)
+```
+
+使用发出撤单前保存的原键和撤单编号。发布成功不代表撤成，查不到也不能推断未执行。按原报单重新核对委托、成交和预留，不自动重撤。
 
 ## 查询持仓
 

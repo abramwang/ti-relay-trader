@@ -20,10 +20,11 @@ import (
 // SecuritiesTrading binds a verified single-account sender. Neither a reader
 // nor a refresh grant can enable order entry by itself.
 type SecuritiesTrading struct {
-	Account string
-	Orders  SingleOrderService
-	Traffic func(context.Context, string) (redisstream.HuaxinOrderTraffic, error)
-	Lookup  func(context.Context, string, string) (ledger.ConditionalReceipt, error)
+	Account      string
+	Orders       SingleOrderService
+	Traffic      func(context.Context, string) (redisstream.HuaxinOrderTraffic, error)
+	Lookup       func(context.Context, string, string) (ledger.ConditionalReceipt, error)
+	LookupCancel func(context.Context, string, string) (ledger.CancelPublication, error)
 }
 
 func (s *Server) handleOrderTraffic(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +57,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 	servers := []*Server{live}
 	accounts := map[string]*Server{}
 	hasWindows, hasFeeRules, hasTraffic := false, live.feeReader() != nil, false
-	hasConditional := false
+	hasConditional, hasCancelLookup := false, false
 	for _, a := range cfg.Accounts {
 		accounts[a.AccountID] = live
 	}
@@ -105,6 +106,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 		}
 		accounts[a.AccountID] = s
 		hasConditional = hasConditional || s.conditionalEnabled(a.AccountID)
+		hasCancelLookup = hasCancelLookup || s.conditionalEnabled(a.AccountID) && s.singleTrades.LookupCancel != nil
 		servers = append(servers, s)
 	}
 	mux := http.NewServeMux()
@@ -174,6 +176,9 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 			}
 			if hasConditional {
 				catalog.Capabilities = append(catalog.Capabilities, trading.CapabilityConditionalSubmit, trading.CapabilityIntentLookup)
+			}
+			if hasCancelLookup {
+				catalog.Capabilities = append(catalog.Capabilities, trading.CapabilityCancelIntentLookup)
 			}
 			httpx.WriteOK(w, r, http.StatusOK, catalog)
 		})

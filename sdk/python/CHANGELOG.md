@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.50
+
+- Add read-only `get_cancel_intent` for a conditional child's original
+  cancellation publication. Checks scope, day, submission and attempt.
+
 ## 0.1.49
 
 - Bind conditional submission and original-key lookup to the caller's

@@ -5,8 +5,8 @@
 **策略接入只使用官方 SDK 公开方法。** 仿真与实盘共用证券客户端；没有配套 SDK 的功能不要求 Chronos 先拼 HTTP、改请求头、调用私有方法或另写联测脚本。普通持仓随时读、按需刷，无有效期，不依赖四项组合核对，不需要人工预约。
 
 - 主站 `http://relay-trader.quantstage.com`，证券协议 `relay.trading.v1alpha1`。固定 `test / securities / huaxin / 00030484`，账户与网关都是字符串 `00030484`。不要选列表首户、改默认环境、转投 7×24 或生产账户。
-- **[Chronos 19:47 验收](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222)**：SDK 环境绑定通过。开发版 `e58fab5` 已将预期环境随原单保存，条件提交和恢复共用原绑定。主站只读核对普通仿真能力，双环境正反例均为离线测试。无需重复协议验收或提前刷新。
-- **常驻待更新**：回执时仍为 `2af8ac3` / 0.1.48，发送关闭。请 Chronos 部署含 `e58fab5` 的版本和 [relay-sdk 0.1.49](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.49.tar.gz)（[SHA256](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.49.tar.gz.sha256)：`b4e6cad30d69f5131a4eb89e0be18b94487d1a05ced16549c7a5725c7454d552`），核对运行版本及单户能力，再按[调仓清单](#12月23日调仓清单)验 C4、C5 和费用待核销时的续片。更新 SDK 不等于启用发送。
+- **[Chronos 21:15 回执](http://chronos-strategy.quantstage.com/docs/SIMULATION-WEB-REBALANCE-20261222)**：常驻 `0640c6b` / SDK 0.1.49 已有账户绑定、C4/C5 和费用待核销续片预算，仍为 dry-run。未启用网页实际发送，未验完整调仓。
+- **Chronos 接下来**：确认策略版本、单户风控参数与启动权限，接准备执行器、启动读取器、网页手动启动到 Python 执行进程，验证权威涨跌停和报撤时段。若采用历史信号，先核对 `3e055f4` 及 v56 上线状态。按[清单](#12月23日调仓清单)先验当日计划、C4、Direct 单笔，再验 TWAP；另接[撤单发布恢复](#撤单发布凭证恢复)。
 - **范围**：本次不开放实盘条件单，不以生产合成回执代替真实接收、并发、预留及逐户授权验收。不得降级为无条件委托。
 
 | 事项 | 发布状态与读取方式 | 此轮验证 |
@@ -22,7 +22,7 @@
 
 **本条优先于下方历史说明。** 华鑫普通人民币现货的仿真验收对象就是未来生产使用的代码。账户绑定提供账户、期望环境、券商/网关、凭据和授权；费率、阈值、交易日、会话、可用资金与可卖量按该户实际证据取得。不能改账户类型套用另一套基线、换入口或降级无条件报单。7×24、期货、融资及特殊资金业务不据此取得同等能力。
 
-**联测版本**：Relay 门户 `b736401` 沿用 `80980bc` 的日内基线。SDK 0.1.48 已离线复读两种环境的 current 和固定 ID 全页，0.1.49 增加[条件提交和原键取回](#条件单笔与原命令取回)的双环境合成验收。当前基线、条件提交及原键取回须核验门户和单户；主动刷新 `accounts.query_refresh.v1` 只看指定账户。
+**联测版本**：Relay 门户 `3d98752` 沿用 `80980bc` 的日内基线。SDK 0.1.48 已离线复读两种环境的 current 和固定 ID 全页，0.1.49 增加[条件提交和原键取回](#条件单笔与原命令取回)的双环境合成验收。当前基线、条件提交及原键取回须核验门户和单户；主动刷新 `accounts.query_refresh.v1` 只看指定账户。
 
 **同版执行与恢复的验收口径**
 
@@ -72,6 +72,25 @@
 2. 若需主动查费，**先查费，后取四项**。主动查询及回报会改变修订，且最近四笔须是同一组连续的委托、成交、资金、持仓。夹入或追加查费后不能沿用旧固定基线，重取完整四项及额度。只读费用 GET 不改变修订。普通持仓不受这个组合要求限制。
 3. 在前单终态及成交之后，核验同户同日同登录代次新四项、固定版本全页与最终有效性；核对前单及成交均在内、盘前加成交与当前持仓及可卖相符、资金为成交后的柜台可用。要求 `reconciled_current`、`consistency.fill_coverage.cash_source=counter_available_after_fills`。据此用**新柜台可用数**校验下一片，别再扣一次上笔成交与预留；下笔仍按自身费率预算。暂估与待核销另记。此证据不是逐笔扣款归因，`fee_reconciliation_verified=false`、`broker_atomic=false`、`execution_ready=false` 不得改写为真。
 4. 用新固定版查额度并按下文条件单提交，下一片的 `parent_command_id` 取前一片回执的 `command_id`。仅费用待核销可与资券核对分开；未知执行、预留未释放、外部变动未解释、账实不符、重连或修订变化则停止续片，查原单、重建当次证据。不跨会话续用旧版本。若 Chronos 仍要求逐单实费结清才续片，应保持暂停，不能用此口径伪造结清。
+
+## 撤单发布凭证恢复
+
+**候选，未部署。** Relay 主站及单户均声明 `orders.cancel_intent_lookup.v1` 后，使用官方 SDK 0.1.50（归档 SHA256 `bf38071570a8b830301eac8da99f999b23f9ab05df58aab2c17151da81159939`）。现有 0.1.49 的提交和报单原键取回不变。仅本项恢复需要升级；不新增写入口、权限或 OC 字段。
+
+Chronos 的 `task_serial_session.py` 在 `cancel_order` 返回后暂存 `self.publications`。如进程中断、回执未保存，使用已持久化、未决且尚无发布消息号的原尝试。只查原键，不调用第二次 `cancel_order`。示意中的 `binding` 是原提交绑定，`command_id` 来自原条件报单，`key` 是原子单的 `gateway_order_id`：
+
+```python
+publication = client.get_cancel_intent(
+    account_id=binding.account_id, expected_environment=binding.environment,
+    idempotency_key=attempt.attempt_id, cancel_id=attempt.attempt_id,
+    gateway_order_id=key, trade_date=original["trade_date"],
+    submit_command_id=view["state"]["command_id"],
+)
+```
+
+- 再核对当前任务、子单及撤单尝试仍未变，传 `publication.raw` 给原 `cancel_receipt(..., "published", ...)`，沿用宿主落盘和去重。若已有发布消息号，直接核对原尝试；不因通知重复再创建撤单。不要在持有任务锁时等网络。
+- 返回的是**撤单发布**，不是撤成。订单对象只标明原目标；撤单的 `message_id` 用于拒撤关联，`command_id` 是撤单命令号，不可当作下一片的父命令。查不到、超时、身份不符或发布未确认都保留未决，不新发、不换键。
+- 重新读取原报单、委托、成交、资源预留和新四项，按真实终态决定能否续片。隔离测试已覆盖部分成交、撤余发布、原键复读、成交迟到才释放；不是在线柜台或 Chronos 进程恢复验收。
 
 ## 12月23日调仓清单
 

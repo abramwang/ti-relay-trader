@@ -67,11 +67,12 @@ from .account_baseline import (
 )
 from .order_traffic import check_scope, validate_traffic
 from .conditional import (CAPABILITIES as CONDITIONAL_CAPABILITIES, ENVIRONMENT_HEADER, check_key,
-                          conditional_environment, conditional_receipt, validate_condition)
+                          cancel_publication, check_submit_command_id, conditional_environment,
+                          conditional_receipt, validate_condition)
 
 
 TERMINAL_STATUSES = {"filled", "cancelled", "rejected"}
-SDK_VERSION = "0.1.49"
+SDK_VERSION = "0.1.50"
 _REFRESH_ACTIONS = {**QUERY_ACTIONS, "fees": "fee.list.query"}
 _REFRESH_RESULTS = {
     "account.asset.query": "asset_page", "account.positions.query": "position_page",
@@ -2688,6 +2689,24 @@ class RelayClient:
         data = self._request("GET", f"/v1/accounts/{parse.quote(account, safe='')}/order-intent",
                              headers={"Idempotency-Key": idempotency_key, ENVIRONMENT_HEADER: environment})
         return conditional_receipt(data, account, idempotency_key, expected_environment=environment)
+
+    def get_cancel_intent(self, *, idempotency_key: str, cancel_id: str, gateway_order_id: str,
+                          trade_date: str, submit_command_id: str, account_id: str | None = None,
+                          expected_environment: str | None = None) -> CommandReceipt:
+        """Recover only a published cancellation of a conditional child. Never retry or infer cancellation."""
+        account = self._resolve_account(account_id)
+        for value in (account, idempotency_key, cancel_id, gateway_order_id):
+            check_key(value)
+        check_submit_command_id(submit_command_id)
+        if not isinstance(trade_date, str) or date.fromisoformat(trade_date).isoformat() != trade_date:
+            raise ValueError("original trade_date must be YYYY-MM-DD")
+        environment = conditional_environment(expected_environment)
+        data = self._request("GET", f"/v1/accounts/{parse.quote(account, safe='')}/order-intent",
+                             query={"action": "order.cancel"},
+                             headers={"Idempotency-Key": idempotency_key, ENVIRONMENT_HEADER: environment})
+        return cancel_publication(data, account=account, key=idempotency_key, cancel_id=cancel_id,
+                                  gateway_order_id=gateway_order_id, trade_date=trade_date,
+                                  submit_command_id=submit_command_id, expected_environment=environment)
 
     def submit_order(
         self,

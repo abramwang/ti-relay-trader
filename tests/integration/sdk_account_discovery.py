@@ -187,7 +187,7 @@ def check_day(samples):
 def check_refresh(bodies, sdk):
     from relay_sdk import RelayClient
 
-    explicit_key = sdk in ("0.1.47", "0.1.48", "0.1.49")
+    explicit_key = sdk in ("0.1.47", "0.1.48", "0.1.49", "0.1.50")
 
     class Refresh(Directory):
         def open(self, request, *, timeout):
@@ -219,7 +219,7 @@ def check_refresh(bodies, sdk):
         assert transport.requests[11:] == [
             path + "/refresh", f"/v1/command-status/{msg}?account_id={client.account_id}", path + "?enrich=false&limit=500",
         ]
-    if sdk in ("0.1.48", "0.1.49"):
+    if sdk in ("0.1.48", "0.1.49", "0.1.50"):
         path = next(k for k in bodies if "/fees?" in k)
         day = dict(parse_qsl(urlsplit(path).query))["trade_date"]
         page, = client.iter_order_fee_pages(trade_date=day, gateway_order_id="sample-filled")

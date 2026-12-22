@@ -42,26 +42,100 @@ type ConditionalReceipt struct {
 	} `json:"reservation"`
 }
 
-func (s *SecuritiesCommandStore) LookupConditional(ctx context.Context, account, key string) (ConditionalReceipt, error) {
-	var v ConditionalReceipt
+func (s *SecuritiesCommandStore) lookupIntent(ctx context.Context, tx *sql.Tx, account, key, action string) (SecuritiesCommandRecord, error) {
+	var empty SecuritiesCommandRecord
 	if !validBaselineText(account) || !validBaselineText(key) {
-		return v, ErrLedgerCaptureBinding
+		return empty, ErrLedgerCaptureBinding
 	}
+	if err := s.check(ctx, tx); err != nil {
+		return empty, err
+	}
+	stream := s.conditionalStream(account)
+	if s.environment == "production" {
+		if err := s.matchProductionRoute(ctx, tx, account, stream); err != nil {
+			return empty, err
+		}
+	}
+	r, err := scanSecuritiesCommand(tx.QueryRowContext(ctx, securitiesCommandSelect+`WHERE i.account_id=$1 AND i.environment=$3 AND i.action=$4 AND i.idempotency_key=$2`, account, key, s.environment, action))
+	if err == nil && r.StreamKey != stream {
+		return empty, ErrCurrentBaselineCorrupt
+	}
+	return r, err
+}
+
+// CancelPublication proves the dispatch of one cancellation, never its outcome.
+type CancelPublication struct {
+	Action          string `json:"action"`
+	AccountID       string `json:"account_id"`
+	CancelID        string `json:"cancel_id"`
+	IdempotencyKey  string `json:"idempotency_key"`
+	RequestID       string `json:"request_id"`
+	CommandID       string `json:"command_id"`
+	SubmitCommandID string `json:"submit_command_id"`
+	MessageID       string `json:"message_id"`
+	StreamKey       string `json:"stream_key"`
+	StreamID        string `json:"stream_id"`
+	Publication     string `json:"publication"`
+	Replayed        bool   `json:"replayed"`
+	Order           struct {
+		AccountID      string `json:"account_id"`
+		GatewayOrderID string `json:"gateway_order_id"`
+		TradeDate      string `json:"trade_date"`
+	} `json:"order"`
+}
+
+func (s *SecuritiesCommandStore) LookupCancel(ctx context.Context, account, key string) (CancelPublication, error) {
+	var v CancelPublication
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return v, err
 	}
 	defer tx.Rollback()
-	if err = s.check(ctx, tx); err != nil {
+	r, err := s.lookupIntent(ctx, tx, account, key, "order.cancel")
+	if err != nil {
 		return v, err
 	}
-	stream := s.conditionalStream(account)
-	if s.environment == "production" {
-		if err = s.matchProductionRoute(ctx, tx, account, stream); err != nil {
-			return v, err
-		}
+	if r.State != "published" {
+		return v, ErrSecuritiesCommandUncertain
 	}
-	r, err := scanSecuritiesCommand(tx.QueryRowContext(ctx, securitiesCommandSelect+`WHERE i.account_id=$1 AND i.environment=$3 AND i.action='order.submit' AND i.idempotency_key=$2`, account, key, s.environment))
+	var wire struct {
+		Payload   trading.CancelOrderRequest `json:"payload"`
+		RequestID string                     `json:"request_id"`
+	}
+	if json.Unmarshal([]byte(r.Body), &wire) != nil || wire.Payload.AccountID != account || wire.Payload.IdempotencyKey != key ||
+		!validBaselineText(wire.RequestID) || !validBaselineText(wire.Payload.CancelID) || !validBaselineText(wire.Payload.GatewayOrderID) {
+		return v, ErrCurrentBaselineCorrupt
+	}
+	// The cancel wire has no date. Bind it to exactly one earlier conditional
+	// order and the original command archive, not the current login or day.
+	err = tx.QueryRowContext(ctx, `SELECT min(r.command_id)::text,min(r.trade_date)::text`+reservationJoin+`
+ JOIN raw_stream_messages m ON m.account_id=r.account_id AND m.gateway_order_id=r.gateway_order_id
+ WHERE r.account_id=$1 AND r.gateway_order_id=$2 AND r.command_id<$3::bigint
+ AND i.environment=$4 AND i.stream_key=$5 AND i.action='order.submit' AND p.stream_id IS NOT NULL
+ AND o.gateway_order_id IS NOT NULL AND m.stream_key=$5 AND m.stream_id=$6 AND m.body_text=$7
+ AND m.action='order.cancel' AND m.direction='in' AND m.stream_role='cmd.trade'
+ HAVING count(*)=1`, account, wire.Payload.GatewayOrderID, r.ID, r.Environment, r.StreamKey, *r.StreamID, r.Body).Scan(&v.SubmitCommandID, &v.Order.TradeDate)
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, ErrSecuritiesCommandUncertain
+	}
+	if err != nil {
+		return v, err
+	}
+	v.Action, v.AccountID, v.CancelID, v.IdempotencyKey = r.Action, account, wire.Payload.CancelID, key
+	v.RequestID, v.CommandID, v.MessageID = wire.RequestID, r.ID, r.MessageID
+	v.StreamKey, v.StreamID, v.Publication, v.Replayed = r.StreamKey, *r.StreamID, r.State, true
+	v.Order.AccountID, v.Order.GatewayOrderID = account, wire.Payload.GatewayOrderID
+	return v, tx.Commit()
+}
+
+func (s *SecuritiesCommandStore) LookupConditional(ctx context.Context, account, key string) (ConditionalReceipt, error) {
+	var v ConditionalReceipt
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return v, err
+	}
+	defer tx.Rollback()
+	r, err := s.lookupIntent(ctx, tx, account, key, "order.submit")
 	if err != nil {
 		return v, err
 	}
@@ -69,7 +143,7 @@ func (s *SecuritiesCommandStore) LookupConditional(ctx context.Context, account,
 		Payload   trading.SubmitOrderRequest `json:"payload"`
 		RequestID string                     `json:"request_id"`
 	}
-	if r.StreamKey != stream || json.Unmarshal([]byte(r.Body), &wire) != nil || wire.Payload.AccountID != account || wire.Payload.IdempotencyKey != key {
+	if json.Unmarshal([]byte(r.Body), &wire) != nil || wire.Payload.AccountID != account || wire.Payload.IdempotencyKey != key {
 		return v, ErrCurrentBaselineCorrupt
 	}
 	v.AccountID, v.CommandID, v.MessageID, v.StreamID, v.Publication, v.Order = account, r.ID, r.MessageID, r.StreamID, r.State, wire.Payload

@@ -19,6 +19,7 @@ const (
 	CapabilityOrderTraffic           = "accounts.order_traffic.v1"
 	CapabilityConditionalSubmit      = "orders.conditional_submit.v1"
 	CapabilityIntentLookup           = "orders.intent_lookup.v1"
+	CapabilityCancelIntentLookup     = "orders.cancel_intent_lookup.v1"
 	CapabilityFuturesPricePreview    = "futures.price_preview.v1"
 	CapabilityFuturesOrderPreview    = "futures.order_preview.v1"
 	CapabilityFuturesCommandHistory  = "futures.command_history.v1"

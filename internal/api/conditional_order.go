@@ -64,8 +64,34 @@ func (s *Server) handleOrderIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.Header.Get("Idempotency-Key")
-	if len(r.Header.Values("Idempotency-Key")) != 1 || !conditionalID.MatchString(key) || r.URL.RawQuery != "" {
+	if len(r.Header.Values("Idempotency-Key")) != 1 || !conditionalID.MatchString(key) {
 		httpx.WriteError(w, r, 400, httpx.CodeBadRequest, "one original Idempotency-Key header required", nil)
+		return
+	}
+	if r.URL.RawQuery != "" && r.URL.RawQuery != "action=order.cancel" {
+		httpx.WriteError(w, r, 400, httpx.CodeBadRequest, "only action=order.cancel is supported", nil)
+		return
+	}
+	if r.URL.RawQuery == "action=order.cancel" {
+		if s.singleTrades.LookupCancel == nil {
+			httpx.WriteNotFound(w, r)
+			return
+		}
+		c, err := s.singleTrades.LookupCancel(r.Context(), account, key)
+		if errors.Is(err, ledger.ErrSecuritiesCommandNotFound) {
+			httpx.WriteNotFound(w, r)
+			return
+		}
+		if err != nil {
+			s.writeOrderError(w, r, err)
+			return
+		}
+		if c.Action != "order.cancel" || c.AccountID != account || c.Order.AccountID != account ||
+			c.IdempotencyKey != key || c.StreamKey != stream || c.Publication != "published" || c.StreamID == "" {
+			s.writeOrderError(w, r, ledger.ErrSecuritiesCommandUncertain)
+			return
+		}
+		httpx.WriteOK(w, r, 200, c)
 		return
 	}
 	receipt, err := s.singleTrades.Lookup(r.Context(), account, key)

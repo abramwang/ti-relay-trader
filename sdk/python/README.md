@@ -13,10 +13,10 @@ python -m pip install -e sdk/python
 Internal package install:
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.49.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.50.tar.gz"
 ```
 
-## Conditional securities orders (0.1.49)
+## Conditional securities orders
 
 Bind both operations to the same **configured** account and environment:
 
@@ -31,6 +31,23 @@ intent before sending. Use that scope for recovery even after switching
 accounts. Only `test` and `production` are valid. Omitting the environment
 keeps the TEST-only behavior. It is an assertion, not an authorization or
 route selector. Never infer the environment from a receipt.
+
+With `orders.cancel_intent_lookup.v1` (SDK 0.1.50), recover a cancellation
+of a conditional order after restart using its previously saved attempt:
+
+```python
+publication = client.get_cancel_intent(
+    **scope, idempotency_key=attempt_key, cancel_id=attempt_id,
+    gateway_order_id=intent["gateway_order_id"], trade_date=intent["trade_date"],
+    submit_command_id=original.raw["command_id"],
+)
+```
+
+This is a GET only. The nested order identifies the target, not its state.
+The publication proves neither broker acceptance nor cancellation. On error
+(including 404), reconcile without retrying the write. Read the reservation
+and broker order/fills before continuing; never use the cancel command ID as
+the predecessor for a later slice.
 
 Use the existing `submit_order` only after verifying both the portal and account
 capabilities `orders.conditional_submit.v1` and `orders.intent_lookup.v1`.

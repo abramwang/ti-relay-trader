@@ -29,6 +29,11 @@ class SerialOrders(unittest.TestCase):
         meta = dict(version="relay.trading.v1alpha1", capabilities=self.capabilities)
         if request.full_url.endswith("/schema"):
             data = meta
+        elif request.full_url.endswith("/order-intent?action=order.cancel"):
+            self.assertEqual(request.get_method(), "GET")
+            self.assertEqual(request.get_header("Idempotency-key"), "attempt-key")
+            self.assertEqual(request.get_header("X-relay-expected-environment"), self.env)
+            data = self.publication
         elif request.full_url.endswith("/status"):
             deps = {k: dict(configured=True, status="ok") for k in ("database", "redis", "worker", "event_bridge")}
             data = dict(meta, status="ok", account=self.account, dependencies=deps)
@@ -51,6 +56,34 @@ class SerialOrders(unittest.TestCase):
             self.assertEqual(request.get_header("Idempotency-key"), "key-1")
             data = self.result
         return BytesIO(json.dumps(dict(ok=True, data=data)).encode())
+
+    def test_cancel_recovery_requires_original_child_and_published_attempt(self):
+        args = dict(idempotency_key="attempt-key", cancel_id="attempt", submit_command_id="7",
+                    gateway_order_id="order-1", trade_date="2026-12-23")
+        order = dict(account_id="00012345", gateway_order_id="order-1", trade_date="2026-12-23")
+        for self.env, route in (("test", "test"), ("production", "prod")):
+            original = dict(account_id="00012345", action="order.cancel", cancel_id="attempt",
+                            submit_command_id="7", command_id="8", message_id="msg-8", request_id="req-8",
+                            stream_key=f"relay:{route}:v1:huaxin:00012345:cmd.trade", stream_id="12-0",
+                            publication="published", replayed=True, idempotency_key="attempt-key", order=order)
+            self.publication = original
+            got = self.client.get_cancel_intent(**args, expected_environment=self.env)
+            self.assertEqual(got.raw, original)
+            for field, wrong in (("stream_id", "0-0"), ("stream_id", "not-an-id"), ("action", "order.submit"),
+                                 ("idempotency_key", "other"), ("cancel_id", "wrong"), ("message_id", "attempt"),
+                                 ("submit_command_id", "6"), ("command_id", "7"), ("replayed", False),
+                                 ("publication", "dispatch_unknown"), ("account_id", "wrong"), ("stream_key", "wrong"),
+                                 ("order", dict(order, gateway_order_id="other")), ("order", dict(order, trade_date="2026-12-22"))):
+                self.publication = dict(original, **{field: wrong})
+                with self.assertRaises(RelayError) as err:
+                    self.client.get_cancel_intent(**args, expected_environment=self.env)
+                self.assertEqual(err.exception.code, "CANCEL_PUBLICATION_INVALID")
+        self.assertTrue(all(method == "GET" and data is None for method, _, data in self.calls))
+        self.calls.clear()
+        for field, wrong in (("submit_command_id", "007"), ("cancel_id", ""), ("trade_date", "20261223")):
+            with self.assertRaises(ValueError):
+                self.client.get_cancel_intent(**dict(args, **{field: wrong}))
+        self.assertFalse(self.calls)
 
     def test_submit_and_lookup(self):
         receipt = self.client.submit_order(**self.params)

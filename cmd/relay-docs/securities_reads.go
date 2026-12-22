@@ -94,6 +94,7 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 					return nil, err
 				}
 				p.Trading.Lookup = store.LookupConditional
+				p.Trading.LookupCancel = store.LookupCancel
 			}
 		}
 		p.Dependencies.Market = deps.Market

@@ -23,6 +23,7 @@ SDK 0.1.49 在 `submit_order(condition=...)` 和 `get_order_intent(...)` 接收�
 
 - `POST /v1/orders` 使用原证券字段，显式传柜台日 YYYY-MM-DD、订单号、篮子和幂等键。顶层可选对象 `condition` 一经提供即强制核验，禁止为空或降级。含 `baseline_id`、`ledger_revision`（十进制字符串）、`policy_revision`（正整数）、`fee_rule_id`、`fee_rule_version`（正整数），续单另传前一条 `parent_command_id`（十进制字符串）。条件不进入柜台报文。
 - `GET /v1/accounts/{account}/order-intent` 只带一个 `Idempotency-Key` 原键请求头，不带查询参数。只读返回原受理、发布和当前占用。404 不能推断未执行，409 条件失效或键冲突均停止。回执中的 `order` 是原始委托参数，不是成交回报。
+- 撤单恢复候选：门户和单户都声明 `orders.cancel_intent_lookup.v1` 后用 SDK 0.1.50 `get_cancel_intent`。同一 GET 仅加 `?action=order.cancel`，用**原撤单**的单个 `Idempotency-Key` 和原账户环境断言。只返回同户、同路由、唯一先行条件单且有发布记录及原文的撤单。`command_id` 是撤单命令号，`submit_command_id` 是原报单命令号，`order` 仅含 `account_id/gateway_order_id/trade_date`，`publication=published` 和 `replayed=true` 不表示撤成。无登记 404、已登记但发布未证 409，均不自动重发。
 - 同户串行，活动单保护含费资金或可卖量，并保留一次撤单的日限和比例预算，撤单当时仍核对秒限和目标。实时额度读取本身不是预留。
 
 **切换边界：** 发布时仅对已配置标准读取和刷新的普通仿真账户，在原内网账户配置显式置 `unified_orders=true`。核验原收件、独立发送配置及来源；该账户原 `terminal-controls` 单笔报撤直接拒绝，绑定失败也不回退。一键撤单按确认的目标逐笔进入同一发送流程。未切户仍按原配置，不同时启用新旧通道。回退先停止新发布，核对原登记、投递结果和未决责任，不重放命令。

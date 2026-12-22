@@ -36,6 +36,37 @@ def _version(value: Any) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"[1-9][0-9]{0,18}", value))
 
 
+def check_submit_command_id(value: Any) -> None:
+    if not _version(value):
+        raise ValueError("original Relay submit command_id required")
+
+
+def cancel_publication(data: Mapping[str, Any], *, account: str, key: str, cancel_id: str,
+                       gateway_order_id: str, trade_date: str, submit_command_id: str,
+                       expected_environment: str) -> CommandReceipt:
+    order = data.get("order")
+    stream_id = data.get("stream_id")
+    message = data.get("message_id")
+    if not (data.get("action") == "order.cancel" and data.get("account_id") == account
+            and data.get("cancel_id") == cancel_id and data.get("idempotency_key") == key
+            and data.get("publication") == "published" and data.get("replayed") is True
+            and data.get("submit_command_id") == submit_command_id and _version(submit_command_id)
+            and _version(data.get("command_id")) and int(data["command_id"]) > int(submit_command_id)
+            and isinstance(message, str) and message.strip() and message not in (cancel_id, submit_command_id)
+            and isinstance(data.get("request_id"), str) and data["request_id"].strip()
+            and data.get("stream_key") == f"relay:{_STREAM_ENV[expected_environment]}:v1:huaxin:{account}:cmd.trade"
+            and isinstance(stream_id, str) and stream_id != "0-0"
+            and re.fullmatch(r"(?:0|[1-9][0-9]{0,19})-(?:0|[1-9][0-9]{0,19})", stream_id)
+            and all(int(part) < 2**64 for part in stream_id.split("-"))
+            and isinstance(order, Mapping) and order.get("account_id") == account
+            and order.get("gateway_order_id") == gateway_order_id and order.get("trade_date") == trade_date):
+        raise RelayCommandOutcomeUnknownError(
+            "unverified cancel publication; reconcile the original attempt without resending",
+            code="CANCEL_PUBLICATION_INVALID", raw_response=data,
+        )
+    return CommandReceipt.from_dict(data)
+
+
 def validate_condition(value: Mapping[str, Any]) -> dict[str, Any]:
     fields = {"baseline_id", "ledger_revision", "policy_revision", "fee_rule_id", "fee_rule_version"}
     if not isinstance(value, Mapping) or set(value) - {"parent_command_id"} != fields:

@@ -140,7 +140,44 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 					side == "S" && (receipt.Reservation.Resource != "sellable_qty" || receipt.Reservation.Amount != "100") {
 					t.Fatal(receipt, err)
 				}
+				// Deliberately reuse the submit key in the separate cancel action.
+				if _, e := store.LookupCancel(ctx, id, key); !errors.Is(e, ErrSecuritiesCommandNotFound) {
+					t.Fatal("submit satisfied cancel lookup", e)
+				}
+				cancel := trading.CancelOrderRequest{AccountID: id, GatewayOrderID: o.GatewayOrderID, CancelID: "attempt-" + side, IdempotencyKey: key}
+				raw, err = json.Marshal(map[string]any{"protocol": "relay.stream.v1", "message_type": "command", "action": "order.cancel", "sent_at": now,
+					"message_id": "cancel-" + side, "request_id": "cancel-req-" + side, "idempotency_key": key, "payload": cancel})
+				if err != nil {
+					t.Fatal(err)
+				}
+				in.Action, in.MessageID, in.Body = "order.cancel", "cancel-"+side, string(raw)
+				c, created, err := store.Register(ctx, in)
+				if err != nil || !created {
+					t.Fatal("cancel registration", err)
+				}
+				for _, claim := range []bool{false, true} {
+					if claim {
+						if err := store.Claim(ctx, c); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if _, e := store.LookupCancel(ctx, id, key); !errors.Is(e, ErrSecuritiesCommandUncertain) {
+						t.Fatal("unconfirmed cancel treated as published", claim, e)
+					}
+				}
+				if err := store.Complete(ctx, c, c.ID+"-0"); err != nil {
+					t.Fatal(err)
+				}
+				pub, err := store.LookupCancel(ctx, id, key)
+				if err != nil || pub.CommandID != c.ID || pub.MessageID != c.MessageID || pub.StreamKey != stream ||
+					pub.SubmitCommandID != record.ID || pub.Order.TradeDate != day || pub.Order.GatewayOrderID != o.GatewayOrderID ||
+					pub.CancelID != cancel.CancelID || pub.Publication != "published" || !pub.Replayed {
+					t.Fatal(pub, err)
+				}
 				execRevision(t, ctx, db, `UPDATE orders SET status='cancelled',is_terminal=true,leaves_qty=0,cancelled_qty=order_qty WHERE account_id=$1 AND gateway_order_id=$2`, id, o.GatewayOrderID)
+				if next, err := store.LookupCancel(ctx, id, key); err != nil || next != pub {
+					t.Fatal("original publication changed", next, err)
+				}
 				receipt, err = store.LookupConditional(ctx, id, key)
 				if err != nil || receipt.Reservation.State != "released" {
 					t.Fatal(receipt, err)

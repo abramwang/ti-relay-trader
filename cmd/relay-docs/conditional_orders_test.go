@@ -149,9 +149,31 @@ assert b.replayed and a.message_id == b.message_id and a.raw["reservation"] == b
 	second.GatewayOrderID, second.ClientOrderID, second.IdempotencyKey = "two", "two", "intent-two"
 	send(second, nil, false)
 	send(second, p, false)
-	if _, err := h.db.ExecContext(ctx, `UPDATE orders SET status='working',cum_filled_qty=40,leaves_qty=60 WHERE account_id=$1 AND gateway_order_id='one'`, id); err != nil {
+	if _, err := h.db.ExecContext(ctx, `UPDATE orders SET status='working',gateway_status='working',cum_filled_qty=40,leaves_qty=60,
+ adapter_context=jsonb_build_object('counter_session_id',$2::text) WHERE account_id=$1 AND gateway_order_id='one'`, id, a.CounterSessionID); err != nil {
 		t.Fatal(err)
 	}
+	cancelLookup := func(query string, status int, keys ...string) {
+		t.Helper()
+		r := httptest.NewRequest("GET", testSecuritiesOrigin+"/v1/accounts/"+id+"/order-intent?"+query, nil)
+		for _, key := range keys {
+			r.Header.Add("Idempotency-Key", key)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	cancelLookup("action=order.cancel", 404, order.IdempotencyKey)
+	cancelLookup("action=order.cancel&action=order.submit", 400, "attempt")
+	cancelLookup("action=order.cancel", 400, "attempt", "attempt")
+	cancelled, err := h.CancelOrder(ctx, trading.CancelOrderRequest{AccountID: id, GatewayOrderID: "one", CancelID: "attempt", IdempotencyKey: "attempt"}, orderflow.CancelOptions{RequestID: "cancel-request"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call("attempt", nil, 404)
+	cancelLookup("action=order.cancel", 200, "attempt")
 	if b := call(order.IdempotencyKey, nil, 200); b.Reservation.State != "held" || b.Reservation.RemainingQty != 60 {
 		t.Fatal(b)
 	}
@@ -165,8 +187,21 @@ assert b.replayed and a.message_id == b.message_id and a.raw["reservation"] == b
  VALUES ($1,'part-1','one','515300','SH','B',1.243,40,$2)`, id, h.day); err != nil {
 		t.Fatal(err)
 	}
-	if b := call(order.IdempotencyKey, nil, 200); b.Reservation.State != "released" {
+	if b := call(order.IdempotencyKey, nil, 200); b.Reservation.State != "released" || b.Reservation.CancelBudget != "consumed" {
 		t.Fatal(b)
+	}
+	recoverCancel := exec.CommandContext(ctx, "python3", "-B", "-I", "-S", "-c", `
+import sys, urllib.request
+sys.path.insert(0, "../../sdk/python")
+from relay_sdk import RelayClient
+c=RelayClient(sys.argv[1], account_id=sys.argv[2], opener=urllib.request.build_opener(urllib.request.ProxyHandler({})))
+pub=c.get_cancel_intent(idempotency_key="attempt",cancel_id="attempt",gateway_order_id="one",
+                        trade_date=sys.argv[3],submit_command_id=sys.argv[4],expected_environment="test")
+assert pub.message_id==sys.argv[5] and pub.stream_id==sys.argv[6] and pub.request_id=="cancel-request"
+assert pub.replayed and pub.raw["publication"]=="published" and "status" not in pub.raw["order"]
+`, srv.URL, id, h.day, a.CommandID, cancelled.MessageID, cancelled.StreamID)
+	if output, err := recoverCancel.CombinedOutput(); err != nil {
+		t.Fatal(err, string(output))
 	}
 	send(second, p, false)
 	second.TradeSide = "S"
@@ -242,7 +277,7 @@ assert b.replayed and a.message_id == b.message_id and a.raw["reservation"] == b
 	p4.Condition.ParentCommandID = last.CommandID
 	send(fourth, p4, false)
 	rows, err := h.cache.XRange(ctx, stream, "-", "+").Result()
-	if err != nil || len(rows) != 3 {
+	if err != nil || len(rows) != 4 {
 		t.Fatal(err, len(rows))
 	}
 	for _, row := range rows {
