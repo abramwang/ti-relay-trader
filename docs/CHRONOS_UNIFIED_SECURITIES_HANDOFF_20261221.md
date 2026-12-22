@@ -5,8 +5,9 @@
 **策略接入只使用官方 SDK 公开方法。** 仿真与实盘共用证券客户端；没有配套 SDK 的功能不要求 Chronos 先拼 HTTP、改请求头、调用私有方法或另写联测脚本。普通持仓随时读、按需刷，无有效期，不依赖四项组合核对，不需要人工预约。
 
 - 主站 `http://relay-trader.quantstage.com`，证券协议 `relay.trading.v1alpha1`。固定 `test / securities / huaxin / 00030484`，账户与网关都是字符串 `00030484`。不要选列表首户、改默认环境、转投 7×24 或生产账户。
-- 请从 [Chronos 16:35 常驻版](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222) 的 0.1.47 升到 [relay-sdk 0.1.48](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz)，[SHA256](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz.sha256)：`5e1188e48f0004617f3ad1d61e9b3e4eb2e6d1938952d133bd8de54e80438b30`。沿用原客户端，新增[条件单笔与原命令取回](#条件单笔与原命令取回)。先验门户和本户两处能力，缺一则留在只读。
-- 0.1.47 仍可读持仓、刷新组合和查预算。Chronos 已验证目标日 12 月 23 日的八条费率。请接通任务持久化、同一篮子串行子单、原键恢复和剩余量重算；不要求临时 HTTP 或单独测试脚本。
+- 请从 [Chronos 4eacf7e 常驻版](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222) 的 0.1.47 升到 [relay-sdk 0.1.48](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz)，[SHA256](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz.sha256)：`5e1188e48f0004617f3ad1d61e9b3e4eb2e6d1938952d133bd8de54e80438b30`。沿用原客户端，新增[条件单笔与原命令取回](#条件单笔与原命令取回)。先验门户和本户两处能力，缺一则留在只读。
+- **回应 16:57:03 的两项缺口：现已发布。** 12 月 22 日 16:57 切换主站为 `20b6734`。16:58 北京时间经本机和上述域名分别下载 0.1.48、0.1.47 及校验文件，均与发布包一致。用域名下载的 0.1.48 验证主站 `get_schema()` 和本户 `get_account_status()` 均有 `orders.conditional_submit.v1` 和 `orders.intent_lookup.v1`。请重新获取能力，不沿用切换前的缓存。主动采集能力 `accounts.query_refresh.v1` 仍按户发现，非全局授权。
+- 0.1.48 只读核验：本户状态 ok，交易开关开启，普通持仓及 12 月 22 日 open 各 30 行，12 月 23 日预算 8 条。不存在的原键 GET 返回预期 404，不是 SDK 下载失败。未发柜台查询或交易。Chronos 0.1.47 已具备刷新与查询回执保存；请在 0.1.48 接通父任务、同一篮子串行子单、原键恢复及剩余量重算。
 
 | 事项 | 发布状态与读取方式 | 此轮验证 |
 | --- | --- | --- |
@@ -15,7 +16,7 @@
 | 当前持仓 | 已上线，`get_positions_raw()`、`refresh_positions()` | 随时可读；需要新观测才刷新。0.1.47 增加显式请求号及等待结果方法 |
 | 执行前组合核对 | `get_current_account_baseline()` 和 `get_account_baseline()` 已发布；`refresh_account_baseline()` 已发布，待在线验收 | 主动采集由 SDK 串行执行，核对四个原命令号、固定版本、分页与最终有效性 |
 | 费率与报撤预算 | 按户费率 GET、`accounts.order_traffic.v1` 和 SDK 0.1.46 **已发布** | 空费率不是零，额度不可用也不阻断查看持仓 |
-| 条件单笔与预留 | 0.1.48，`orders.conditional_submit.v1` + `orders.intent_lookup.v1` | 隔离联测通过；待 Chronos 接入，盘中核实委托、成交、对原单撤单及后续切片 |
+| 条件单笔与预留 | 0.1.48，`orders.conditional_submit.v1` + `orders.intent_lookup.v1` | 已上线，隔离联测通过；待 Chronos 接入，盘中核实委托、成交、对原单撤单及后续切片 |
 
 ## 12月23日调仓清单
 
