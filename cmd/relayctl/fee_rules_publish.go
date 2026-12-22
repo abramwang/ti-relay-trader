@@ -80,6 +80,13 @@ func runFeeRulesPublish(args []string) error {
 		return err
 	}
 	defer tx.Rollback()
+	var database string
+	if err := tx.QueryRowContext(ctx, "SELECT current_database()").Scan(&database); err != nil {
+		return err
+	}
+	if database != cfg.Database.ExpectedName || (*expectedEnv == "test" && !strings.HasSuffix(database, "_test")) {
+		return fmt.Errorf("fee budget target database mismatch")
+	}
 	items, err := publishFeeRules(ctx, tx, rules, *persist)
 	if err != nil {
 		return err
@@ -100,6 +107,9 @@ func runFeeRulesPublish(args []string) error {
 func buildFeeRulePublication(p feeRulePublication, cfg *config.Config, expectedEnv, digest string) ([]ledger.FeeRule, error) {
 	if p.Environment != expectedEnv || string(cfg.Service.Environment) != expectedEnv {
 		return nil, fmt.Errorf("publication/config/expected environment mismatch")
+	}
+	if p.Evidence["simulation_reference_only"] == true && cfg.Service.Environment != config.EnvironmentTest {
+		return nil, fmt.Errorf("simulation reference fees cannot be published to production")
 	}
 	date, err := time.ParseInLocation("2006-01-02", p.EffectiveFrom, timeutil.Location())
 	if err != nil || p.PublicationID == "" || p.ConfirmedBy == "" || len(p.AccountIDs) == 0 {
@@ -160,7 +170,8 @@ func buildFeeRulePublication(p feeRulePublication, cfg *config.Config, expectedE
 			rule.RawPayload["publication_id"] = p.PublicationID
 			rule.RawPayload["publication_sha256"] = digest
 			rule.RawPayload["confirmed_by"] = p.ConfirmedBy
-			rule.RawPayload["minimum_commission_verified"] = rule.InstrumentType == "etf"
+			// The ETF minimum was observed on the source profile, not the simulation counter.
+			rule.RawPayload["minimum_commission_verified"] = rule.InstrumentType == "etf" && p.Evidence["simulation_reference_only"] != true
 			rules = append(rules, rule)
 		}
 	}

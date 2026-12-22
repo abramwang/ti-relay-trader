@@ -1,0 +1,42 @@
+{
+  "publication_id": "huaxin-sim-budget-20261223-v1",
+  "environment": "test",
+  "effective_from": "2026-12-23",
+  "confirmed_by": "user-confirmation-20261222",
+  "account_ids": ["00030484"],
+  "evidence": {
+    "authority": "sample_verified_budget",
+    "approved_on": "2026-12-22",
+    "timezone": "Asia/Shanghai",
+    "not_broker_settlement_rule": true,
+    "charging_basis": "order",
+    "currency": "CNY",
+    "rate_unit": "turnover_ratio",
+    "profile_version": 1,
+    "actual_fee_precedence": true,
+    "simulation_reference_only": true,
+    "reference_environment": "production",
+    "reference_publication_id": "huaxin-budget-20261011-v1",
+    "reference_publication_sha256": "5c929f07c483097d4678a8cc60b3128d324a450c63278c79a3602fda2250f427",
+    "source": "Huaxin shared SH/SZ secondary order fee budget, not simulation account fee observations",
+    "shared_profile_basis": "User approved the existing Huaxin sample budget as a simulation estimate only. No broker terms verified for this account.",
+    "commission_inclusivity": "Use observed BrokerageFee as the whole commission budget; do not add handling/regulatory fees again; broker inclusion contract unverified",
+    "rounding": {"budget_total_decimals":6,"budget_method":"roundMoney_math.Round","broker_component_rounding":"unverified","broker_cent_rounding":"unverified"},
+    "minimum_application": "Only when commission_rate>0, once per account/trade_date/gateway_order_id across fills; separate orders receive separate minimums",
+    "fixed_fee_application": "Once per order with positive executed turnover; no charge for unfilled cancellation",
+    "stock_minimum_assumption": "Published minimum_commission=0 is a budget assumption, not a verified zero-minimum broker contract",
+    "unverified_boundaries": ["simulation rates, minimums and fee rounding", "cancel-replace treatment"],
+    "excluded_scope": ["ETF primary subscription/redemption","ETF T0 15bp friction model","reverse repo","futures","BSE","disabled accounts"],
+    "historical_recalculation": false
+  },
+  "templates": [
+    {"name": "Huaxin simulation budget SH stock buy", "market": "SH", "instrument_type": "stock", "business_type": "S", "trade_side": "B", "commission_rate": 0.0001354, "minimum_commission": 0, "stamp_duty_rate": 0, "transfer_fee_rate": 0.00001, "handling_fee_rate": 0, "other_rate": 0, "fixed_fee": 0},
+    {"name": "Huaxin simulation budget SH stock sell", "market": "SH", "instrument_type": "stock", "business_type": "S", "trade_side": "S", "commission_rate": 0.0001354, "minimum_commission": 0, "stamp_duty_rate": 0.0005, "transfer_fee_rate": 0.00001, "handling_fee_rate": 0, "other_rate": 0, "fixed_fee": 0},
+    {"name": "Huaxin simulation budget SZ stock buy", "market": "SZ", "instrument_type": "stock", "business_type": "S", "trade_side": "B", "commission_rate": 0.0001354, "minimum_commission": 0, "stamp_duty_rate": 0, "transfer_fee_rate": 0, "handling_fee_rate": 0, "other_rate": 0, "fixed_fee": 0},
+    {"name": "Huaxin simulation budget SZ stock sell", "market": "SZ", "instrument_type": "stock", "business_type": "S", "trade_side": "S", "commission_rate": 0.0001354, "minimum_commission": 0, "stamp_duty_rate": 0.0005, "transfer_fee_rate": 0, "handling_fee_rate": 0, "other_rate": 0, "fixed_fee": 0},
+    {"name": "Huaxin simulation budget SH ETF buy", "market": "SH", "instrument_type": "etf", "business_type": "S", "trade_side": "B", "commission_rate": 0.00005, "minimum_commission": 0.1, "stamp_duty_rate": 0, "transfer_fee_rate": 0, "handling_fee_rate": 0, "other_rate": 0, "fixed_fee": 0},
+    {"name": "Huaxin simulation budget SH ETF sell", "market": "SH", "instrument_type": "etf", "business_type": "S", "trade_side": "S", "commission_rate": 0.00005, "minimum_commission": 0.1, "stamp_duty_rate": 0, "transfer_fee_rate": 0, "handling_fee_rate": 0, "other_rate": 0, "fixed_fee": 0},
+    {"name": "Huaxin simulation budget SZ ETF buy", "market": "SZ", "instrument_type": "etf", "business_type": "S", "trade_side": "B", "commission_rate": 0.00005, "minimum_commission": 0.1, "stamp_duty_rate": 0, "transfer_fee_rate": 0, "handling_fee_rate": 0, "other_rate": 0, "fixed_fee": 0},
+    {"name": "Huaxin simulation budget SZ ETF sell", "market": "SZ", "instrument_type": "etf", "business_type": "S", "trade_side": "S", "commission_rate": 0.00005, "minimum_commission": 0.1, "stamp_duty_rate": 0, "transfer_fee_rate": 0, "handling_fee_rate": 0, "other_rate": 0, "fixed_fee": 0}
+  ]
+}

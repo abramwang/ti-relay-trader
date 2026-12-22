@@ -1,6 +1,6 @@
 # relay Python SDK 当前实现
 
-账户接入：`2026-12-22`。当前主站公开安装包为 `0.1.46`，已启用普通仿真单户读取，见[调用方兼容性与切换条件](SDK_ACCOUNT_MIGRATION_20261215.md)。[Chronos 统一接入](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md)沿用实盘证券客户端与方法，不新增仿真 SDK。文中示例账号不代表当前主站已接管该户。
+账户接入：`2026-12-22`。当前主站公开安装包为 `0.1.47`，已启用普通仿真单户读取，见[调用方兼容性与切换条件](SDK_ACCOUNT_MIGRATION_20261215.md)。[Chronos 统一接入](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md)沿用实盘证券客户端与方法，不新增仿真 SDK。文中示例账号不代表当前主站已接管该户。
 
 ## 目标
 
@@ -16,7 +16,7 @@ SDK 的定位：
 
 ## 当前状态
 
-源码包位于 `sdk/python/relay_sdk`，源码版本 `0.1.47`（候选，待部署）。新增[当日盘前基线](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日盘前调仓接线)，不要求昨日收盘持仓。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
+源码包位于 `sdk/python/relay_sdk`，源码版本 `0.1.47`（已发布）。新增[当日盘前基线](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日盘前调仓接线)，不要求昨日收盘持仓。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
 
 0.1.44 `client.list_accounts()` 返回的 `Account` 包含 `environment`、`asset_class` 和可选 `performance_enabled`。旧服务未提供时分别为空字符串、空字符串和 None。账户目录不是下单授权，筛选不会更改后续请求的账户。
 
@@ -50,7 +50,7 @@ catalog = client.list_accounts(environment="all")  # 显式列出所有证券账
 13. `scripts/build-python-sdk.py` 打包脚本。
 14. SDK 发布检查脚本：`scripts/check-python-sdk-release.py`。
 15. `record_settlement_snapshot()`，用于收盘任务固化 close 资产/持仓快照和 reconciliation run。
-16. 9092 `/sdk/relay-sdk-0.1.46.tar.gz` 和 `.sha256` 下载入口。
+16. 9092 `/sdk/relay-sdk-0.1.47.tar.gz` 和 `.sha256` 下载入口。
 17. `AccountReadiness` 暴露 OC 托管凭据的非敏感状态、版本、Key ID、来源和账户身份；SDK 不提供凭据写入能力。
 17. `record_job_run()` 支持显式 `target_trade_date`、`timezone`、`duration_ms` 参数，并兼容 `status="completed"` 到 `succeeded`。
 18. `get_performance_daily()`、`get_performance_series()`、`get_performance_series_csv()`、`get_performance_contributions()`、`get_trade_quality()`、`preview_cost_ledger()`、`rebuild_cost_ledger()`、`preview_economic_nav()`、`rebuild_economic_nav()`、`preview_economic_nav_reconciliation()`、`rebuild_economic_nav_reconciliation()`、`confirm_nav_reconciliation()`、`block_nav_reconciliation()`、`list_economic_nav()`、`list_nav_reconciliations()`、`list_reconciliation_breaks()` 和 `get_meridian_bars()`，覆盖 P8 新增 HTTP 能力；绩效序列支持 `benchmark_security_id` 基准对照，贡献接口按证券和策略返回只读归因结果，交易质量接口按日或区间返回成交率、撤单率、拒单率、拒单原因覆盖和真正的账本异常。`trade_quality.v5` 不把有完整原因的业务拒单或 ETF 申赎独立执行记录计为普通成交异常。
@@ -113,15 +113,15 @@ python -m pip install "http://meridian-data.quantstage.com/sdk/meridian-data-sdk
 relay SDK 当前命令：
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.46.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.47.tar.gz"
 ```
 
 校验文件：
 
 ```bash
-curl -O http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.46.tar.gz
-curl -O http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.46.tar.gz.sha256
-sha256sum -c relay-sdk-0.1.46.tar.gz.sha256
+curl -O http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.47.tar.gz
+curl -O http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.47.tar.gz.sha256
+sha256sum -c relay-sdk-0.1.47.tar.gz.sha256
 ```
 
 本机工作区 editable 安装：
@@ -294,7 +294,7 @@ receipt = client.submit_orders(
 
 ### 查询刷新
 
-**0.1.47 候选**：`refresh_asset`、`refresh_positions`、`refresh_orders`、`refresh_fills`、`refresh_fees` 保持原调用方式，新增仅关键字参数 `request_id` 和 `trade_date`。请求号 1..128 位 ASCII 字符，首位字母或数字，后续可加 `_.:-`，禁用保留前缀 `hx-`。日期为柜台当日 `YYYYMMDD` 或 `YYYY-MM-DD`。显式请求号必须由回执原样返回；同键同文恢复语义以本户服务能力为准，不因 SDK 支持而假定所有柜台可重发。
+**0.1.47 已发布**：`refresh_asset`、`refresh_positions`、`refresh_orders`、`refresh_fills`、`refresh_fees` 保持原调用方式，新增仅关键字参数 `request_id` 和 `trade_date`。请求号 1..128 位 ASCII 字符，首位字母或数字，后续可加 `_.:-`，禁用保留前缀 `hx-`。日期为柜台当日 `YYYYMMDD` 或 `YYYY-MM-DD`。显式请求号必须由回执原样返回；同键同文恢复语义以本户服务能力为准，不因 SDK 支持而假定所有柜台可重发。
 
 ```python
 def read_new_positions(client, day, key, save):

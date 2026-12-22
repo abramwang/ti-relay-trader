@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -29,6 +32,45 @@ func feePublicationFixture(t *testing.T) (feeRulePublication, *config.Config) {
 		cfg.Accounts = append(cfg.Accounts, config.AccountRouteConfig{AccountID: id, Enabled: true, BrokerID: "huaxin"})
 	}
 	return p, &cfg
+}
+
+func TestSimulationFeeBudgetMatchesPinnedHuaxinProfile(t *testing.T) {
+	ref, cfg := feePublicationFixture(t)
+	raw, err := os.ReadFile("../../testdata/performance/huaxin_fee_budget_20261011.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile("../../testdata/performance/huaxin_simulation_fee_budget_20261223.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sim feeRulePublication
+	if err := json.Unmarshal(body, &sim); err != nil {
+		t.Fatal(err)
+	}
+	if sim.Evidence["reference_publication_id"] != ref.PublicationID ||
+		sim.Evidence["reference_publication_sha256"] != fmt.Sprintf("%x", sha256.Sum256(raw)) ||
+		sim.Evidence["account_sample_coverage"] != nil || sim.Evidence["simulation_reference_only"] != true ||
+		sim.Evidence["actual_fee_precedence"] != true || sim.EffectiveFrom != "2026-12-23" ||
+		len(sim.AccountIDs) != 1 || sim.AccountIDs[0] != "00030484" {
+		t.Fatal("simulation approval, source or account changed")
+	}
+	cfg.Accounts = []config.AccountRouteConfig{{AccountID: sim.AccountIDs[0], Enabled: true, BrokerID: "huaxin"}}
+	cfg.Service.Environment = config.EnvironmentTest
+	rules, err := buildFeeRulePublication(sim, cfg, "test", "digest")
+	if err != nil || len(rules) != 8 {
+		t.Fatalf("simulation: rules=%d err=%v", len(rules), err)
+	}
+	for i, template := range sim.Templates {
+		template.Name = ref.Templates[i].Name
+		if !reflect.DeepEqual(template, ref.Templates[i]) || rules[i].RawPayload["minimum_commission_verified"] != false {
+			t.Fatalf("unexpected simulation rate or verification at %d", i)
+		}
+	}
+	sim.Environment, cfg.Service.Environment = "production", config.EnvironmentProduction
+	if _, err := buildFeeRulePublication(sim, cfg, "production", "digest"); err == nil {
+		t.Fatal("simulation rate profile accepted as production")
+	}
 }
 
 func TestFeePublicationUsesIsolatedPostgresTransaction(t *testing.T) {
