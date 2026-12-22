@@ -173,14 +173,53 @@ assert b.replayed and a.message_id == b.message_id and a.raw["reservation"] == b
 	p2.Sellable = 99
 	send(second, p2, false)
 	p2.Sellable = 100
+	// The first child has a terminal partial fill but no actual fee yet.
 	send(second, p2, true)
 	if b := call(second.IdempotencyKey, nil, 200); b.Reservation.Resource != "sellable_qty" || b.Reservation.Amount != "100" {
 		t.Fatal(b)
 	}
-	if _, err := h.db.ExecContext(ctx, `UPDATE orders SET status='cancelled',is_terminal=true,leaves_qty=0,cancelled_qty=100 WHERE account_id=$1 AND gateway_order_id='two'`, id); err != nil {
+	cancelUnfilled := func(child trading.SubmitOrderRequest) ledger.ConditionalReceipt {
+		t.Helper()
+		if _, err := h.db.ExecContext(ctx, `UPDATE orders SET status='cancelled',is_terminal=true,leaves_qty=0,cancelled_qty=order_qty
+ WHERE account_id=$1 AND gateway_order_id=$2 AND cum_filled_qty=0`, id, child.GatewayOrderID); err != nil {
+			t.Fatal(err)
+		}
+		receipt := call(child.IdempotencyKey, nil, 200)
+		if receipt.Reservation.State != "released" {
+			t.Fatal("cancelled child still owns resources", receipt)
+		}
+		return receipt
+	}
+	parent := cancelUnfilled(second)
+	repo := ledger.NewRepository(h.db)
+	third := order
+	third.GatewayOrderID, third.ClientOrderID, third.IdempotencyKey = "three", "three", "intent-three"
+	stale := proof()
+	stale.Condition.ParentCommandID = parent.CommandID
+	// A late fee changes the revision, but not the closed order/fill book.
+	if err := repo.UpsertOrderFeeRecord(ctx, ledger.OrderFeeRecord{
+		AccountID: id, TradeDate: h.day, GatewayOrderID: order.GatewayOrderID, FeeRecordID: "fee-one",
+		Symbol: order.Symbol, Exchange: string(order.Exchange), TradeSide: string(order.TradeSide), BusinessType: string(order.BusinessType),
+		TotalFee: 0.15, FeeAsOf: time.Now(), FeeSource: "broker_order_fund_detail", FeeComplete: true, AssociationComplete: true,
+	}); err != nil {
 		t.Fatal(err)
 	}
-	repo := ledger.NewRepository(h.db)
+	send(third, stale, false)
+	p3 := proof()
+	if p3.Revision.AccountRevision == stale.Revision.AccountRevision {
+		t.Fatal("late order fee did not invalidate the old revision")
+	}
+	p3.Condition.ParentCommandID = parent.CommandID
+	p3.CashAvailable = "124.39"
+	send(third, p3, false)
+	// The refreshed balance already includes prior activity: reserve 124.30
+	// plus this child's 0.10, not the prior actual or estimated fee again.
+	p3.CashAvailable = "124.40"
+	send(third, p3, true)
+	last := cancelUnfilled(third)
+	if strings.TrimRight(last.Reservation.Amount, "0") != "124.4" {
+		t.Fatal("unexpected reservation after fee reconciliation", last)
+	}
 	outside, err := repo.GetOrder(ctx, id, "two")
 	if err != nil {
 		t.Fatal(err)
@@ -190,13 +229,13 @@ assert b.replayed and a.message_id == b.message_id and a.raw["reservation"] == b
 	if err := repo.CreateOrder(ctx, outside); err != nil {
 		t.Fatal(err)
 	}
-	p3 := proof()
-	p3.Condition.ParentCommandID = call(second.IdempotencyKey, nil, 200).CommandID
-	third := order
-	third.GatewayOrderID, third.IdempotencyKey = "three", "intent-three"
-	send(third, p3, false)
+	p4 := proof()
+	p4.Condition.ParentCommandID = last.CommandID
+	fourth := order
+	fourth.GatewayOrderID, fourth.ClientOrderID, fourth.IdempotencyKey = "four", "four", "intent-four"
+	send(fourth, p4, false)
 	rows, err := h.cache.XRange(ctx, stream, "-", "+").Result()
-	if err != nil || len(rows) != 2 {
+	if err != nil || len(rows) != 3 {
 		t.Fatal(err, len(rows))
 	}
 	for _, row := range rows {
