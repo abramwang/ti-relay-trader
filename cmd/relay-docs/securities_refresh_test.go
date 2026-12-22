@@ -119,7 +119,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		t.Fatal(busy)
 	}
 	today := timeutil.Now().Format("20060102")
-	pulse := func(day string) {
+	pulseSession := func(day, session string) string {
 		m := cache.XRevRangeN(ctx, streams.HB, "+", "-", 1).Val()[0]
 		var wire map[string]any
 		if err := json.Unmarshal([]byte(m.Values["body"].(string)), &wire); err != nil {
@@ -127,6 +127,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		}
 		wire["produced_at"], wire["trade_date"], wire["message_id"] = time.Now().Format(time.RFC3339Nano), day, "pulse-"+day
 		wire["payload"].(map[string]any)["trade_date"] = day
+		wire["payload"].(map[string]any)["counter_session_id"] = session
 		body, _ := json.Marshal(wire)
 		entry, e := cache.XAdd(ctx, &redis.XAddArgs{Stream: streams.HB, Values: map[string]any{"body": string(body)}}).Result()
 		if e != nil {
@@ -136,7 +137,9 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 			cp, e := repo.GetStreamCheckpoint(ctx, streams.HB)
 			return e == nil && cp.LastStreamID == entry
 		})
+		return entry
 	}
+	pulse := func(day string) { pulseSession(day, "s"+id) }
 	yesterday := timeutil.Now().AddDate(0, 0, -1).Format("20060102")
 	pulse(yesterday)
 	if body := call("POST", base+"asset/refresh", "hold", "", 503); !strings.Contains(body, "snapshot_day_or_account_unverified") {
@@ -238,6 +241,28 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	if len(current.Problems) != 0 || current.HeartbeatID == "" || len(current.Unobserved) != 2 {
 		t.Fatal("unexpected evidence", current, current.Commands)
 	}
+	// The first worker proof runs after opening the repeatable-read snapshot.
+	// Commit a new heartbeat while that view is pinned, without a timer race.
+	for _, session := range []string{"s" + id, "replacement"} {
+		var advanced string
+		r, err := redisstream.ReviewTestBaselineSources(ctx, h.receiver, id, func(ctx context.Context, proof string) error {
+			if advanced == "" {
+				advanced = pulseSession(today, session)
+			}
+			return h.verify(ctx, proof)
+		})
+		if err != nil || advanced == "" || !r.HeartbeatRechecked || *r.Commands != *current.Commands || r.Obligations.ReplyCursor != current.Obligations.ReplyCursor {
+			t.Fatal("changed command snapshot during heartbeat check", err)
+		}
+		if session == "replacement" {
+			if r.HeartbeatID != "" || !strings.Contains(strings.Join(r.Problems, ","), "session_changed") {
+				t.Fatal("different session accepted", r)
+			}
+		} else if r.HeartbeatID != advanced || len(r.Problems) != 0 || r.TradeDate != current.TradeDate {
+			t.Fatal("fully received heartbeat reported as lagging", r.Problems, r.HeartbeatID, advanced)
+		}
+	}
+	pulse(today)
 	if _, err := redisstream.ReviewTestBaselineSources(ctx, other.receiver, other.account, other.verify); err == nil {
 		t.Fatal("7x24 admitted to daily baseline")
 	}

@@ -19,6 +19,7 @@ type TestBaselineSources struct {
 	History            []ProfileHistory                        `json:"history"`
 	Unobserved         []string                                `json:"unobserved_outputs"`
 	HeartbeatID        string                                  `json:"heartbeat_entry_id,omitempty"`
+	HeartbeatRechecked bool                                    `json:"heartbeat_rechecked,omitempty"`
 	TradeDate          string                                  `json:"trade_date,omitempty"`
 	SourceSHA256       string                                  `json:"source_sha256"`
 	Problems           []string                                `json:"problems"`
@@ -96,7 +97,13 @@ func ReviewTestBaselineSources(ctx context.Context, cfg config.Config, account s
 	// latest identity, freshness and receipt using the standard query rules.
 	var hb TestQueryReport
 	guard := querySessionGuard{snapshotDay: timeutil.Now().Format(time.DateOnly)}
-	if problem := hb.verifyIntake(ctx, cfg, q, conn, binding, guard, &queryBoundary{}); problem != "" {
+	var observed queryBoundary
+	problem := hb.verifyIntake(ctx, cfg, q, conn, binding, guard, &observed)
+	if problem == "hb_not_caught_up" {
+		result.HeartbeatRechecked = true
+		hb, problem = recheckBaselineHeartbeat(ctx, cfg, q, conn, binding, guard, observed)
+	}
+	if problem != "" {
 		result.Problems = append(result.Problems, problem)
 	} else {
 		result.HeartbeatID, result.TradeDate = hb.HeartbeatID, hb.counterDay
@@ -115,6 +122,41 @@ func ReviewTestBaselineSources(ctx context.Context, cfg config.Config, account s
 		return TestBaselineSources{}, ledger.ErrLedgerCaptureBinding
 	}
 	return result, nil
+}
+
+// The history scan can outlast a heartbeat interval. Only recheck the exact
+// Redis head observed by verifyIntake, never the orders or command inventory.
+func recheckBaselineHeartbeat(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, conn *redis.Conn, binding string, guard querySessionGuard, observed queryBoundary) (TestQueryReport, string) {
+	a := cfg.Accounts[0]
+	b, err := q.Boundary(ctx, a.StreamPrefix+":"+SuffixHB)
+	if err != nil || b.ArchiveID == "" {
+		return TestQueryReport{}, "hb_checkpoint_unverified"
+	}
+	// The original checkpoint and its Redis bytes were anchored before
+	// hb_not_caught_up. Never borrow a replacement session's readiness.
+	rows := []redis.XMessage{{ID: b.ArchiveID, Values: map[string]any{"body": b.Body}}}
+	old, _, err := profileHeartbeat(cfg, a, rows, time.Now())
+	if err != nil || old.CounterSessionID == "" || old.ManagedAccountID != a.AccountID || old.tradeDate != guard.snapshotDay {
+		return TestQueryReport{}, "hb_checkpoint_unverified"
+	}
+	guard.session = old.CounterSessionID
+	fresh, _, nextBinding, closeReview, err := openTestReceiptReview(ctx, cfg, a.AccountID)
+	if err != nil {
+		return TestQueryReport{}, "hb_checkpoint_unverified"
+	}
+	defer closeReview()
+	if nextBinding != binding || !q.SameLedger(fresh.ProfileReview) {
+		return TestQueryReport{}, "receiver_binding_changed"
+	}
+	var hb TestQueryReport
+	var current queryBoundary
+	if problem := hb.verifyIntake(ctx, cfg, fresh, conn, binding, guard, &current); problem != "" {
+		return TestQueryReport{}, problem
+	}
+	if current != observed || timeutil.Now().Format(time.DateOnly) != guard.snapshotDay {
+		return TestQueryReport{}, "query_boundary_changed"
+	}
+	return hb, ""
 }
 
 func baselineHistoryBoundary(ctx context.Context, conn *redis.Conn, cfg config.Config, key string, command bool) ProfileHistory {

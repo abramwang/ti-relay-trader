@@ -92,6 +92,8 @@ relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$A
 - `history` 按流列出两条命令流、reply/event/dlq 原文比对结果。历史被移除、PG 归档与 Redis 不同、位点不符、命令组未排空、存在过期时间等列入 `problems`，打印报告后非零退出。没有可对照记录的可选输出列入 `unobserved_outputs`，不能解释为历史从无订单或异常。
 - 心跳按最新原文、柜台日及查询就绪规则单独检查。15:30 后普通 OC 计划停止，旧心跳可出现 `gateway_not_query_ready`；保留历史比对结果，等下一窗口复核，不据此重启或更换来源。无差异也不等于全历史连续、所有写入路径已覆盖或获得执行授权。
 
+**12 月 22 日在线复查增量（源码待部署）：** 逐条比对期间，Redis 可能出现已入账、但首次 PG 只读快照还看不见的新心跳。仅在原检查返回 `hb_not_caught_up` 时另开一次只读视图核对原先看到的 Redis 尾条，报告 `heartbeat_rechecked=true` 表示尝试过复核，不表示成功。须匹配原账本、来源绑定、同户、会话、柜台日、回执位点、心跳 ID 及摘要；真实落后、核对时再次推进或身份变化仍保留问题。报撤、查询和回报历史仍用首次快照，不重发指令。
+
 ## 分组绩效读取
 
 仅用于隔离核验，按逻辑账户逐户操作。在分组接口调用 `client.get_performance_scope(account_id=account_id)` 取得 `scope_sha256`。使用待核对的分组清单在本机比对同一户：
