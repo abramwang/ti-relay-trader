@@ -50,7 +50,7 @@
 
 ### 证券调仓只读预算
 
-源码待发布。按主站 schema 与单户 status 同时发现，所有读数都不是授权或预留。持仓读取和刷新不要求先取预算。
+[12 月 22 日 15:44 已发布](RUNTIME_PROCESSES.md#12月22日普通仿真持仓与采集计划)。按主站 schema 与单户 status 同时发现，所有读数都不是授权或预留。持仓读取和刷新不要求先取预算。
 
 - `accounts.fee_rules.v1`：`GET /v1/performance/fee-rules?account_id={id}&effective_on=YYYY-MM-DD&status=active&limit=500` 按显式账户选库，核对 `data.scope`、查询条件、完整性及逐条归属。无户旧读保持原默认行为，不用于仿真；不开放仿真费率写入。空表不等于零费率。
 - `accounts.order_traffic.v1`：`GET /v1/accounts/{id}/order-traffic` 无查询参数，首批限已开启统一交易的华鑫普通仿真。返回账户路由、`trade_date`、`counter_session_id`、`connection_generation`、`policy_revision`、`revision_evidence`、`paused`、`active_orders`、`sampled_at`、`valid_until`。只读账本的一致视图，复核收件来源和柜台会话。滚动秒额度最多参考一秒，不是对持仓加时限。

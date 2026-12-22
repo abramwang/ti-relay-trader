@@ -5,16 +5,16 @@
 **最新约定：仿真和实盘共用常规证券接口，持仓随时读、按需刷。** Chronos 无需预约、专用脚本或等待 Relay 准备数据。当前持仓不设有效期，也不把执行前四项核对作为读持仓或主动刷新前置。此前 180 秒联测不再作为日常流程。此调整不代表自动调仓已上线。
 
 - 主站 `http://relay-trader.quantstage.com`，证券协议 `relay.trading.v1alpha1`。固定 `test / securities / huaxin / 00030484`，账户与网关都是字符串 `00030484`。不要选列表首户、改默认环境、转投 7×24 或生产账户。
-- 门户/API 于 **14:07:38** 发布 `8e70e03`。Python 本轮最低联测版本 [0.1.45](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.45.tar.gz)，SHA256 `0658dec3c10e82489f71be49c2566b6de647bd7ebc460644bd6e389b2b5192fc`，无需换包。Go 用现有 HTTP 客户端。
+- 门户/API 于 **15:44:13** 发布 `78c8415`。Python 请使用 [0.1.46](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.46.tar.gz)，SHA256 `a4fb9ea03e5ba396be6c1a720af4b9763d0c0392a942357b06514e22962ce5fa`。旧包 0.1.45 仍可使用原接口和迭代器。Go 沿用 HTTP。
 - [12 月 22 日回执](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222)只验证了过期的组合基线。下文将当时的样本保留为历史记录，不是持仓查询步骤。
 
 | 事项 | 发布状态与读取方式 | 此轮验证 |
 | --- | --- | --- |
-| 单户、委托成交与原命令 | `8e70e03` 已含原统一读写；本轮用 0.1.45 | 核对单户能力及会话；已有消息号按原户回查，不发新单 |
+| 单户、委托成交与原命令 | `8e70e03` 已含原统一读写；本轮用 0.1.46 | 核对单户能力及会话；已有消息号按原户回查，不发新单 |
 | 盘前基线 | `7f12604` 起、SDK 0.1.45，`positions.open_baseline.v1` | 双方已验 30 行，直接用于计划，不要求昨日 close |
 | 当前持仓 | 已上线，普通账户 `positions` 与 `positions/refresh` | 不限读取时间。新版 SDK 默认自动遍历，主动刷新由调用方决定 |
 | 执行前组合核对 | `8e70e03` 起、SDK 0.1.45，`accounts.current_baseline.v1` | 仅用于当日资金、持仓、委托和成交交叉核对；可用性与持仓读取分开 |
-| 费率与报撤预算 | 按户费率 GET、`accounts.order_traffic.v1` 和 SDK 0.1.46 **源码待发布** | 空费率不是零，额度不可用也不阻断查看持仓 |
+| 费率与报撤预算 | 按户费率 GET、`accounts.order_traffic.v1` 和 SDK 0.1.46 **已发布** | 空费率不是零，额度不可用也不阻断查看持仓 |
 | 条件单笔与预留 | **未发布**，拟用 `orders.conditional_submit.v1` | 再交同一报单接口的显式条件、原键取回及预留；无已发布 SDK 方法 |
 
 ## 日常持仓与主动刷新
@@ -22,25 +22,27 @@
 1. **现在就能读。** 在已核对账户的客户端使用 `GET /v1/accounts/00030484/positions?enrich=false&limit=500`，续读 `next_cursor` 至空。不要传日期，否则读取的是历史快照。读取不查柜台、不依赖 OC 在线或实时行情，不因收盘、换日或采集后经过几分钟失效。结果是账本最近保存的持仓，不保证已反映柜台刚发生的变化。
 2. **需要更新时由 Chronos 发起。** 使用同一账户 `POST /v1/accounts/00030484/positions/refresh` 一次。HTTP 202 是受理；按回执 `message_id` 查询 `GET /v1/command-status/{message_id}?account_id=00030484`。只轮询本条状态，核对原命令、账户、动作 `account.positions.query`、`position_page`、唯一完成末页、成功且无矛盾后，再读本户全页。不必刷新资金、委托或成交。
 3. **刷新失败或 OC 离线。** 保留上次结果并显示本次未确认，不作新快照、不判空仓、不自动补发。无持仓行不单独证明清仓。当前账本分页不是固定版本，如期间发生变更，不能当作同一时点的执行依据。
-4. **开盘和收盘**属于常规日任务，不是联测窗口。普通仿真已接入可选日任务配置，尚未安装计划。需要历史底仓时选对应日期的 `open` 或 `close`，不拿当前账本倒填。
+4. **开盘和收盘**属于常规日任务，不是联测窗口。普通仿真已于盘后安装 09:01 和 15:01 采集计划，待首次自然运行。后者只做原始采集，不代表完成估值。需要历史底仓时选对应日期的 `open` 或 `close`，不拿当前账本倒填。
 
 ```python
 from relay_sdk import RelayClient
 
 client = RelayClient("http://relay-trader.quantstage.com", account_id="00030484")
-positions = list(client.iter_positions(enrich=False))  # 0.1.45 即可全量读取
-# 主动刷新才调用 client.refresh_positions()，再按上文查原命令状态。
-# 0.1.46 部署后，同一客户端可直接用以下方法：
-# positions = client.get_positions_raw()              # 只读，自动翻页
-# positions = client.get_positions_raw(refresh=True)  # 只刷持仓，等成功，再翻页
+positions = client.get_positions_raw()  # 0.1.46 只读，自动全页；旧版用 list(client.iter_positions(enrich=False))
+# 需要新的柜台观测时才调用下面一行，失败不重发：
+# positions = client.get_positions_raw(refresh=True)
 ```
 
 
+**发布后验证**：普通仿真 OC 盘后离线，主站与本机当前持仓均为 30 条。默认读取与每页 7 条（7/7/7/7/2）结果相同。未代 Chronos 发新查询。
+
 ## 全站与单户健康
+
+15:45 主站生产 `status=ok`，普通仿真单户服务 `ok`，但 `broker_ready=false`，报撤额度 GET 返回 503。账本可读不意味着可向离线 OC 刷新或交易。4 条历史未决仍在。以下为当日盘中观测。
 
 14:08 主站 GET 核实 `/v1/schema` 与 `/v1/accounts/00030484/status` 同时声明 `accounts.current_baseline.v1`（请求号 `relay-1797919679156081348-15`、`relay-1797919682538005933-20`）。单户 `status=ok`。本户 `readiness` 的柜台已登录，柜台日 `2026-12-22`，报单、撤单接收及报单准入均为 true。这是观测值，不是本轮交易授权。
 
-`GET /v1/status` 仍为默认 production、`degraded`，`runtime.status=attention`。`GET /v1/operations/status`：4 条历史未决，今日新增 0、待核实 0，另列暂停网关 1；总积压、待处理死信均 0。发布前后错误编号与计数未变。健康检查成功不等于历史错误已核销。
+`GET /v1/status` 当时为默认 production、`degraded`，`runtime.status=attention`。`GET /v1/operations/status`：4 条历史未决，今日新增 0、待核实 0，另列暂停网关 1；总积压、待处理死信均 0。发布前后错误编号与计数未变。健康检查成功不等于历史错误已核销。
 
 - 全站检查保留，单户状态另外记录。不要将全站默认环境当成本户环境。全局检查阻断时只回传诊断，不改 Chronos 放行条件。
 - 恢复条件：逐条核实历史原文、业务归属、后续处理和位点，按既有流程核销；网关与流的 attention 数、待处理死信均归零，运行监测和其他已配置依赖正常，复读全站状态确认。暂停网关单列，不要求重开暂停账户。不靠清位点或重启转绿。
@@ -48,9 +50,9 @@ positions = list(client.iter_positions(enrich=False))  # 0.1.45 即可全量读�
 
 ## 费率与证券范围
 
-1. Chronos 两次观察准确。14:09 用 0.1.45 在主站复读 `GET /v1/performance/fee-rules?account_id=00030484&effective_on=2026-12-22&status=active&limit=500`，请求号 `relay-1797919741060885446-52`，`is_complete=true, count=0`。该 GET 仍转到默认绩效服务，尚未随仿真账户选库。Relay 另查仿真账本，该户规则总数和当日有效数也均为 **0**。完整只指这次返回列表没有截断。
+1. Chronos 两次观察准确。14:09 用 0.1.45 在主站复读 `GET /v1/performance/fee-rules?account_id=00030484&effective_on=2026-12-22&status=active&limit=500`，请求号 `relay-1797919741060885446-52`，`is_complete=true, count=0`。当时该 GET 仍转到默认绩效服务；15:44 发布后已按户选库，新 SDK 复验关联及完整性通过，仍无有效费率。Relay 另查仿真账本，该户规则总数和当日有效数也均为 **0**。完整只指这次返回列表没有截断。
 2. 因此没有可发布的生效区间、最低佣金或任一费率。勿借用生产户、从资金残差推佣金或以实际费用明细替代预算。`GET /v1/accounts/00030484/fees` 是观测明细；缺失仍未知。当前只可做数量差额，不能据此确定含费买入预算。
-3. 下一批沿用原费率 GET 按户选库，以该户独立核准的费率表为依据，明确规则 ID/版本、有效起止、市场、品种、二级业务 S、买卖方向、按单聚合与分笔取整、佣金及最低值、印花税、过户费、经手费、其他及固定费用。无匹配、重叠、不完整则不可预算；即使零费率也要求明确规则。**请账户方提供仿真柜台费率依据或另行核定仿真预算规则**。无须向 Chronos 传凭据。
+3. 现已沿用原费率 GET 按户选库，以该户独立核准的费率表为依据，明确规则 ID/版本、有效起止、市场、品种、二级业务 S、买卖方向、按单聚合与分笔取整、佣金及最低值、印花税、过户费、经手费、其他及固定费用。无匹配、重叠、不完整则不可预算；即使零费率也要求明确规则。**请账户方提供仿真柜台费率依据或另行核定仿真预算规则**。无须向 Chronos 传凭据。
 4. `8e70e03` 的普通仿真只支持沪深主板股票（SH 600/601/603/605，SZ 000–003）和场内 ETF 的限价二级市场买卖，须有唯一匹配的 Meridian 元数据。股票按 100 股整数倍，ETF 用目录 round_lot，价格按目录 tick。**科创板卖出仍排除，即便整手**；将该腿单列为不支持，不把目标静默删除或视为已卖。后续另验品种、数量和余股规则后再扩围。
 
 ## 12月22日盘前调仓接线
@@ -127,7 +129,7 @@ positions = list(client.iter_positions(enrich=False))  # 0.1.45 即可全量读�
 
 ## 额度与条件执行计划
 
-**额度和费率读取已在源码实现，待发布。条件提交和预留仍为草案。** 请按账户发现能力，不转用终端管理接口。详见[证券调仓只读预算](TRADING_API_SCHEMA.md#证券调仓只读预算)。
+**额度和费率读取已发布，柜台在线时的额度读数另验。条件提交和预留仍为草案。** 请按账户发现能力，不转用终端管理接口。详见[证券调仓只读预算](TRADING_API_SCHEMA.md#证券调仓只读预算)。
 
 ### 全渠道实时额度
 

@@ -458,6 +458,8 @@ scripts/trading-jobs-cron.sh check-release
 
 授权后选空闲时段，保存旧任务代码、程序、摘要和完整 crontab。核实原账户清单、时点、配置、日志和锁，在原预检环境执行 `scripts/trading-jobs-cron.sh pin-release`。它只允许更换发布入口和摘要，写前重读、写后比对。避免同时编辑，差异时停止，禁止用 `install` 绕过。核对 `status`：盘前、盘后及三行权威轮询应固定同一包，后四行仍须固定 CLI。未切换的旧计划兼容仅固定 CLI；已有任务包时漏传参数、部分切换或多个包混用均拒绝正常换版。
 
+[12 月 22 日起](RUNTIME_PROCESSES.md#12月22日普通仿真持仓与采集计划)另有两条普通仿真采集计划，核对 7 条同一任务包。执行上面预检或固定版本切换前还需导出 `RELAY_SNAPSHOT_CATALOG`、`RELAY_SNAPSHOT_PROFILE`、`RELAY_SNAPSHOT_ACCOUNT`、`RELAY_SNAPSHOT_CTL_BIN`、`RELAY_SNAPSHOT_CTL_SHA256`，见[采集参数](TRADING_DAY_WORKFLOW.md#窗口内采集)。保留原账户路径和审批过的独立程序摘要，另持有对应 `/tmp/relay-snapshot-<账户>.lock`。不能把生产绩效 CLI 当作仿真采集 CLI。
+
 任务在原锁内启动，先验证包的文件集合、模式、摘要，再从包内导入。目录 `0500`、文件 `0400`，使用任务所属用户，父目录和启动器必须可信。保留原 `RELAY_HOME`、外部配置、告警文件、日志和报告路径；计划中原 `PYTHONPATH` 不影响新入口。核对下次自然运行日志中的 `job release: revision=... sha256=...` 及逐户结果，预检通过不等于发布业务成功。
 
 检查安装结果，避免与系统级计划重复执行。需要回退时按同一流程核对旧包及 CLI 摘要并换回；首次切换前的旧计划只能在确认无其他变更并获授权后连同原代码成套恢复。已尝试业务写入先查回执与账本，不删除标记或重跑。
