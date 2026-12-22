@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"ti-relay-trader/internal/timeutil"
@@ -214,6 +215,7 @@ type baselineRawReply struct {
 	Body       []byte
 	ParseError string
 	ReceivedAt time.Time
+	login      *huaxinPageKey // Only after checking all numbered TEST pages.
 }
 
 type captureReplyHeader struct {
@@ -472,6 +474,10 @@ func loadRoutedBaselineReplies(ctx context.Context, q Queryer, accountID, messag
 	if len(out) > positionBaselineMaxReplies {
 		return nil, ErrPositionBaselineTooLarge
 	}
+	if strings.HasPrefix(stream, "relay:test:v1:huaxin:") {
+		var sequence HuaxinQueryPages
+		out = sequence.logicalArchive(out)
+	}
 	return out, rows.Err()
 }
 
@@ -581,6 +587,14 @@ func inspectBaselineArchive(meta *PositionBaseline, query PositionBaselineQuery,
 		fail("collection_time_unproven")
 	}
 	expected := make(map[string]PositionBaselineRow)
+	if len(replies) > 0 && len(assetReplies) > 0 {
+		p, a := replies[0].login, assetReplies[0].login
+		day := strings.ReplaceAll(query.TradeDate, "-", "")
+		if (p != nil || a != nil) && (p == nil || a == nil || p.Session != a.Session ||
+			p.Generation != a.Generation || p.Day != day || a.Day != day) {
+			fail("counter_login_coverage_incomplete")
+		}
+	}
 	seen := make(map[string]bool)
 	seenMessages := make(map[string]bool)
 	finals := 0

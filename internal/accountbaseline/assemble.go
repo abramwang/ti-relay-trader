@@ -262,6 +262,7 @@ func review(src ledger.CurrentBaselineSources, started time.Time, resource strin
 	seen := map[string]string{}
 	var priorMS, priorSeq uint64
 	var sequence ledger.BaselinePageSequence
+	var indexed ledger.HuaxinQueryPages
 	var envelopes []redisstream.EntryEnvelope
 	p.RetainedPagesReceipted = len(q.Replies) > 0
 	for i, r := range q.Replies {
@@ -280,6 +281,21 @@ func review(src ledger.CurrentBaselineSources, started time.Time, resource strin
 			valid = false
 			p.flag("reply_scope_or_archive_invalid")
 			continue
+		}
+		if w.Chunk.Index != nil && wireEnv == "test" {
+			replay, ok := indexed.ObserveIndexed(querySourceBody(r))
+			if !ok {
+				valid = false
+				p.flag("reply_page_index_conflict")
+			} else if replay {
+				// Keep every receipt and stream ID above, but project only the
+				// first delivery. A replay does not supersede the original final.
+				continue
+			}
+		}
+		if finals != 0 {
+			valid = false
+			p.flag("final_not_last")
 		}
 		if !sequence.Observe(w.Chunk.Index) {
 			valid = false
@@ -313,10 +329,6 @@ func review(src ledger.CurrentBaselineSources, started time.Time, resource strin
 			p.flag("missing_final_flag")
 		} else if w.Status == "completed" && *w.Chunk.IsLast {
 			finals++
-			if i != len(q.Replies)-1 {
-				valid = false
-				p.flag("final_not_last")
-			}
 		} else if w.Status != "partial" || *w.Chunk.IsLast {
 			valid = false
 			p.flag("failed_or_invalid_page")
@@ -345,8 +357,7 @@ func review(src ledger.CurrentBaselineSources, started time.Time, resource strin
 	p.TerminalSequenceValid = valid
 	p.PageIndices = sequence.State()
 	p.ContextMatched = contextOK && len(q.Replies) > 0
-	// The current Huaxin wire has no guaranteed continuous page ordinal/count.
-	// Redis entry IDs are not page sequence numbers. Do not invent that proof.
+	// Contiguous OC output pages cannot prove all native SDK rows were emitted.
 	p.flag("page_coverage_unverified")
 	if !valid {
 		return p, nil, nil

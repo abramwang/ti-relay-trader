@@ -133,6 +133,8 @@ type CommandStatus struct {
 	Contradictory      bool                 `json:"contradictory"`
 	ReplyCount         int                  `json:"reply_count"`
 	TerminalCount      int                  `json:"terminal_count"`
+	ReplayedPages      int                  `json:"-"`
+	IndexConflict      bool                 `json:"-"`
 	Replies            []CommandReplyStatus `json:"replies"`
 	CancelAttempts     []OrderCancelAttempt `json:"cancel_attempts,omitempty"`
 }
@@ -2384,6 +2386,10 @@ func (repo *Repository) RawStreamSummary(ctx context.Context, accountID string, 
 }
 
 func (repo *Repository) GetCommandStatus(ctx context.Context, originMessageID string) (CommandStatus, error) {
+	return repo.readCommandStatus(ctx, originMessageID, nil)
+}
+
+func (repo *Repository) readCommandStatus(ctx context.Context, originMessageID string, pages *[]TestQueryPage) (CommandStatus, error) {
 	if repo == nil || repo.exec == nil {
 		return CommandStatus{}, fmt.Errorf("%w: repository executor is nil", ErrInvalidLedgerInput)
 	}
@@ -2406,8 +2412,12 @@ func (repo *Repository) GetCommandStatus(ctx context.Context, originMessageID st
 		State:           "pending",
 		Replies:         []CommandReplyStatus{},
 	}
+	var sequence HuaxinQueryPages
+	var indexed, legacy bool
+	var pageBytes int
 	for rows.Next() {
 		var reply CommandReplyStatus
+		var original sql.NullString
 		if err := rows.Scan(
 			&reply.MessageID,
 			&reply.AccountID,
@@ -2421,6 +2431,7 @@ func (repo *Repository) GetCommandStatus(ctx context.Context, originMessageID st
 			&reply.StreamKey,
 			&reply.StreamID,
 			&reply.ReceivedAt,
+			&original,
 		); err != nil {
 			return CommandStatus{}, fmt.Errorf("scan command status: %w", err)
 		}
@@ -2430,6 +2441,27 @@ func (repo *Repository) GetCommandStatus(ctx context.Context, originMessageID st
 		if result.Action == "" {
 			result.Action = reply.Action
 		}
+		if original.Valid {
+			indexed = true
+			pageBytes += len(original.String)
+			if pageBytes > currentBaselineMaxBytes || len(result.Replies)+result.ReplayedPages >= currentBaselineMaxRows {
+				return CommandStatus{}, ErrCurrentBaselineLimit
+			}
+			replayed, valid := sequence.ObserveIndexed([]byte(original.String))
+			if !valid || sequence.first.Origin != originMessageID || sequence.first.Request != reply.RequestID ||
+				sequence.first.Action != reply.Action || sequence.first.Routing.Account != reply.AccountID ||
+				reply.StreamKey != "relay:test:v1:huaxin:"+sequence.first.Routing.Gateway+":reply" ||
+				len(result.Replies) > 0 && result.Replies[0].StreamKey != reply.StreamKey {
+				result.IndexConflict = true
+			} else if replayed {
+				result.ReplayedPages++
+				continue
+			} else if pages != nil {
+				*pages = append(*pages, TestQueryPage{EntryID: reply.StreamID, Body: original.String})
+			}
+		} else if reply.Status == "partial" || reply.Status == "completed" {
+			legacy = true
+		}
 		result.Replies = append(result.Replies, reply)
 	}
 	if err := rows.Err(); err != nil {
@@ -2437,6 +2469,23 @@ func (repo *Repository) GetCommandStatus(ctx context.Context, originMessageID st
 	}
 	if err := rows.Close(); err != nil {
 		return CommandStatus{}, err
+	}
+	if indexed && !legacy && !result.IndexConflict {
+		reader, ok := repo.exec.(currentBaselineReader)
+		if !ok {
+			return CommandStatus{}, ErrLedgerCaptureBinding
+		}
+		sent, err := sequence.commandTime(ctx, reader, result.Replies[0].StreamKey)
+		if err != nil {
+			return CommandStatus{}, err
+		}
+		if sent.IsZero() {
+			result.IndexConflict = true
+		} else if pages != nil {
+			for i := range *pages {
+				(*pages)[i].SentAt = sent
+			}
+		}
 	}
 	if result.Action == "order.cancel" || result.Action == "" {
 		attemptRows, err := queryer.QueryContext(ctx, orderCancelAttemptSelectColumns+
@@ -2461,7 +2510,12 @@ func (repo *Repository) GetCommandStatus(ctx context.Context, originMessageID st
 		}
 	}
 
-	return summarizeCommandStatus(result), nil
+	result = summarizeCommandStatus(result)
+	if result.IndexConflict || indexed && legacy {
+		result.State, result.Success, result.Recovered = "invalid", false, false
+		result.IndexConflict, result.Contradictory = true, true
+	}
+	return result, nil
 }
 
 func summarizeCommandStatus(result CommandStatus) CommandStatus {

@@ -9,9 +9,8 @@ import (
 	"ti-relay-trader/internal/timeutil"
 )
 
-// Ordinary Huaxin TEST replies can omit TradingDay and session. Prove both
-// from the archived login heartbeats covering the original command pair,
-// never from today's connection or the caller's report.
+// Verify the login covering the original command pair, never today's login.
+// Numbered replies must additionally match the archived heartbeat generation.
 func verifyDayCapture(ctx context.Context, db Queryer, route BrokerCloseRoute, kind, day string, start time.Time, meta PositionBaseline, assets, positions []baselineRawReply) (string, error) {
 	inWindow := func(at time.Time) bool {
 		t := at.In(timeutil.Location())
@@ -50,6 +49,7 @@ func verifyDayCapture(ctx context.Context, db Queryer, route BrokerCloseRoute, k
 		}
 		var cmd struct {
 			Protocol string            `json:"protocol"`
+			Request  string            `json:"request_id"`
 			Type     string            `json:"message_type"`
 			Message  string            `json:"message_id"`
 			Action   string            `json:"action"`
@@ -67,6 +67,9 @@ func verifyDayCapture(ctx context.Context, db Queryer, route BrokerCloseRoute, k
 			first = cmd.Sent.Truncate(time.Microsecond)
 		}
 		for _, page := range step.pages {
+			if page.login != nil && page.login.Request != cmd.Request {
+				return "", nil
+			}
 			var header struct {
 				Produced time.Time `json:"produced_at"`
 				Date     string    `json:"trade_date"`
@@ -82,10 +85,14 @@ func verifyDayCapture(ctx context.Context, db Queryer, route BrokerCloseRoute, k
 	if rows.Next() || rows.Err() != nil {
 		return "", rows.Err()
 	}
-	return captureLogin(ctx, db, prefix+":hb", route, day, first, last, meta.CounterSessionID)
+	var generation int64
+	if login := assets[0].login; login != nil {
+		generation = login.Generation
+	}
+	return captureLogin(ctx, db, prefix+":hb", route, day, first, last, meta.CounterSessionID, generation)
 }
 
-func captureLogin(ctx context.Context, db Queryer, key string, route BrokerCloseRoute, day string, first, last time.Time, session string) (string, error) {
+func captureLogin(ctx context.Context, db Queryer, key string, route BrokerCloseRoute, day string, first, last time.Time, session string, generation int64) (string, error) {
 	const gap = 30 * time.Second
 	rows, err := db.QueryContext(ctx, `SELECT body_text,received_at,
 		COALESCE(account_id=$2 AND direction='out' AND parse_error IS NULL AND body=body_text::jsonb,false)
@@ -106,14 +113,16 @@ func captureLogin(ctx context.Context, db Queryer, key string, route BrokerClose
 		}
 		var hb struct {
 			captureReplyHeader
-			Date    string `json:"trade_date"`
-			Payload struct {
-				Date    string `json:"trade_date"`
-				Session string `json:"counter_session_id"`
-				Managed string `json:"managed_account_id"`
-				State   string `json:"state"`
-				Broker  bool   `json:"broker_ready"`
-				Redis   bool   `json:"redis_ready"`
+			Date       string `json:"trade_date"`
+			Generation int64  `json:"connection_generation"`
+			Payload    struct {
+				Generation int64  `json:"connection_generation"`
+				Date       string `json:"trade_date"`
+				Session    string `json:"counter_session_id"`
+				Managed    string `json:"managed_account_id"`
+				State      string `json:"state"`
+				Broker     bool   `json:"broker_ready"`
+				Redis      bool   `json:"redis_ready"`
 			} `json:"payload"`
 		}
 		if !valid || next.Sub(at) > gap || ValidateCurrentBaselineSourceJSON(raw) != nil || json.Unmarshal(raw, &hb) != nil ||
@@ -122,6 +131,8 @@ func captureLogin(ctx context.Context, db Queryer, key string, route BrokerClose
 			hb.Route.AccountID != route.AccountID || hb.Payload.Managed != route.AccountID ||
 			hb.ProducedAt.After(at.Add(time.Microsecond)) || next.Sub(hb.ProducedAt) > gap ||
 			hb.Date != date || hb.Payload.Date != date || hb.Payload.State != "UP" || !hb.Payload.Broker || !hb.Payload.Redis ||
+			hb.Generation != generation || hb.Payload.Generation != generation ||
+			generation > 0 && hb.CounterSessionID != session ||
 			strings.TrimSpace(hb.Payload.Session) == "" || (hb.CounterSessionID != "" && hb.CounterSessionID != hb.Payload.Session) ||
 			(session != "" && hb.Payload.Session != session) {
 			return "", nil

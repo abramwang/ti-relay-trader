@@ -84,8 +84,47 @@ func profileHeartbeat(cfg config.Config, account config.AccountRouteConfig, rows
 		}
 		if account.BrokerID == "huaxin" {
 			payload.tradeDate = huaxinCounterDate(body)
+			if cfg.Redis.Env == "test" {
+				generation, ok := huaxinHeartbeatGeneration([]byte(body), payload)
+				if !ok {
+					return heartbeatPayload{}, time.Time{}, ledger.ErrLedgerCaptureBinding
+				}
+				payload.loginGeneration = generation
+			}
 		}
 		return payload, at, nil
 	}
 	return heartbeatPayload{}, time.Time{}, nil
+}
+
+// R3 has no generation. An upgraded OC mirrors the login generation and
+// clears it on disconnect, even if native FrontID/SessionID remain present.
+func huaxinHeartbeatGeneration(body []byte, hb heartbeatPayload) (int64, bool) {
+	var wire struct {
+		Session    string          `json:"counter_session_id"`
+		Generation json.RawMessage `json:"connection_generation"`
+		Day        json.RawMessage `json:"trade_date"`
+		Payload    struct {
+			Generation json.RawMessage `json:"connection_generation"`
+			Day        json.RawMessage `json:"trade_date"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(body, &wire) != nil {
+		return 0, false
+	}
+	if wire.Generation == nil && wire.Payload.Generation == nil {
+		return 0, true
+	}
+	if len(wire.Generation) == 0 || string(wire.Generation) != string(wire.Payload.Generation) ||
+		wire.Session != hb.CounterSessionID || string(wire.Day) != string(wire.Payload.Day) {
+		return 0, false
+	}
+	if string(wire.Generation) == "null" {
+		return 0, hb.BrokerReady != nil && !*hb.BrokerReady && string(wire.Day) == "null"
+	}
+	var gen int64
+	if json.Unmarshal(wire.Generation, &gen) != nil || gen <= 0 || wire.Session == "" {
+		return 0, false
+	}
+	return gen, true
 }

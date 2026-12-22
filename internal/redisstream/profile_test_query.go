@@ -39,6 +39,9 @@ type TestQueryReport struct {
 	Receipt     *AccountQueryReceipt `json:"-"`
 	session     string               // verified live intake, never reconstructed from an archived command
 	counterDay  string
+	generation  int64
+	pageSource  sampleContext
+	replays     int
 	openOrders  []testOrderKey
 }
 
@@ -302,6 +305,9 @@ func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, 
 	if priorBoundary.source != "" && *priorBoundary != boundary {
 		return r.block("query_boundary_changed")
 	}
+	if p := prior.pageSource; p.Generation != 0 && (p.Generation != r.generation || p.Session != r.session || p.Day != r.counterDay) {
+		return r.block("batch_query_login_changed")
+	}
 	if guard.ordersHeartbeat != "" && !sameOrdersSession(ctx, cfg, conn, streams.HB, prior.CommandID, guard.ordersHeartbeat, r) {
 		return r.block("batch_orders_heartbeat_unverified")
 	}
@@ -334,7 +340,7 @@ func sameOrdersSession(ctx context.Context, cfg config.Config, conn *redis.Conn,
 	now := time.Now()
 	for _, row := range rows {
 		h, _, err := profileHeartbeat(cfg, cfg.Accounts[0], []redis.XMessage{row}, now)
-		if err != nil || h.CounterSessionID != current.session || h.State != "UP" || h.BrokerReady == nil || !*h.BrokerReady {
+		if err != nil || h.CounterSessionID != current.session || h.loginGeneration != current.generation || h.State != "UP" || h.BrokerReady == nil || !*h.BrokerReady {
 			return false
 		}
 	}
@@ -407,6 +413,7 @@ func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q
 		}
 		r.HeartbeatID = b.ArchiveID
 		r.session = hb.CounterSessionID
+		r.generation = hb.loginGeneration
 		r.counterDay = huaxinCounterDate(body)
 	}
 	return ""

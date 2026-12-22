@@ -2,6 +2,8 @@ package redisstream
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -17,6 +19,66 @@ type testReceiptWriter struct{ *ledger.Repository }
 
 func (w testReceiptWriter) UpsertAccount(ctx context.Context, a trading.Account) error {
 	return w.RequireReceiptAccount(ctx, a.AccountID, a.BrokerID)
+}
+
+// Numbered TEST replies are staged in the existing raw archive. Apply the
+// logical pages together at the first valid terminal, even across XREADs or
+// receiver restarts. Replaying a previously applied query only adds evidence.
+func (w testReceiptWriter) queryReply(ctx context.Context, e EntryEnvelope, r LedgerProcessResult) LedgerProcessResult {
+	var header struct {
+		Generation json.RawMessage `json:"connection_generation"`
+		Chunk      struct {
+			Index json.RawMessage `json:"index"`
+		} `json:"chunk"`
+	}
+	if json.Unmarshal([]byte(e.BodyText), &header) != nil || e.OriginMessageID == "" {
+		r.LedgerErrors++
+		return r
+	}
+	if e.Status == "partial" {
+		if header.Chunk.Index != nil {
+			return r
+		}
+		// A stripped index in a new series must not sneak through the
+		// legacy incremental projection. Old OC has neither field.
+		if header.Generation == nil {
+			return processReplyEnvelope(ctx, w, e, r)
+		}
+	}
+	pages, replay, err := w.TestQueryProjection(ctx, e.OriginMessageID, e.Stream, e.StreamID)
+	if errors.Is(err, ledger.ErrLedgerCaptureConflict) {
+		r.Skipped++
+		r.SkipReasons = append(r.SkipReasons, "Huaxin query page sequence or login identity conflict")
+		return r
+	}
+	if err != nil {
+		r.LedgerErrors++
+		return r
+	}
+	if replay {
+		return r
+	}
+	r.positionRefresh = e.Action == ActionAccountPositions && e.Status == "completed"
+	if len(pages) == 0 {
+		return processReplyEnvelope(ctx, w, e, r)
+	}
+	for _, page := range pages {
+		part, err := DecodeEntry(e.Stream, page.EntryID, map[string]any{"body": page.Body})
+		if err != nil || part.Routing != e.Routing {
+			r.LedgerErrors++
+			return r
+		}
+		part.nativeAccountID = e.nativeAccountID
+		part.positionCutoff = page.SentAt
+		r = processReplyEnvelope(ctx, w, part, r)
+		if r.Skipped > 0 && r.LedgerErrors == 0 {
+			r.LedgerErrors++
+		}
+		if r.LedgerErrors > 0 {
+			return r
+		}
+	}
+	return r
 }
 
 func validateProfileMessage(cfg config.Config, cursor ledgerStreamCursor, message redis.XMessage) (config.AccountRouteConfig, error) {
@@ -72,10 +134,9 @@ func applyProfileBatch(ctx context.Context, cfg config.Config, lease *ledger.Led
 				}
 			}
 			result := processLedgerEntry(ctx, writer, cursor.name, m.ID, m.Values, a.NativeAccountID)
-			if refresh && result.Skipped != 0 {
+			if refresh && result.positionRefresh && result.Skipped != 0 {
 				return ledger.ErrLedgerCaptureBinding
 			}
-			result.positionRefresh = refresh
 			if len(result.AccountIDs) != 1 || result.AccountIDs[0] != a.AccountID {
 				return ledger.ErrLedgerCaptureBinding
 			}

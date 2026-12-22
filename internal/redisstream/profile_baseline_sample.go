@@ -62,6 +62,7 @@ type TestSampleQuery struct {
 	FirstID         string     `json:"first_reply_entry_id,omitempty"`
 	LastID          string     `json:"last_reply_entry_id,omitempty"`
 	Pages           int        `json:"archive_pages"`
+	ReplayedPages   int        `json:"replayed_pages,omitempty"`
 	Rows            *int       `json:"completed_rows"`
 	SentAt          *time.Time `json:"sent_at,omitempty"`
 	FirstReceived   *time.Time `json:"first_received_at,omitempty"`
@@ -153,12 +154,13 @@ func (x *TestSampleQuery) inspect(ctx context.Context, q *ledger.TestReceiptQuer
 		return
 	}
 	x.CommandID = r.CommandID
+	x.ReplayedPages = r.replays
 	x.PageIndices = x.sequence.State()
 	sent := parseTime(r.Receipt.Command.SentAt)
 	switch {
 	case x.PageIndices == "conflict":
 		x.Problem = "sample_page_index_conflict"
-	case r.Pages != a.Pages:
+	case r.Pages+r.replays != a.Pages:
 		x.Problem = "sample_reply_index_mismatch"
 	case r.State != "completed" || r.Rows == nil || x.FirstID == "":
 		x.Problem = "sample_query_" + r.State

@@ -149,7 +149,7 @@ func ReviewTestBaselineSample(ctx context.Context, cfg config.Config, account st
 		}
 		b, err := view.Boundary(ctx, a.StreamPrefix+":"+SuffixHB)
 		identity, _, valid := sampleIdentity([]byte(b.Body))
-		if err != nil || b.ArchiveID != hb.HeartbeatID || !valid || identity.Session != hb.session || identity.Day != hb.counterDay {
+		if err != nil || b.ArchiveID != hb.HeartbeatID || !valid || identity.Session != hb.session || identity.Day != hb.counterDay || identity.Generation != hb.generation {
 			result.Problems = append(result.Problems, "heartbeat_context_unverified")
 		} else {
 			result.ConnectionGeneration = identity.Generation
@@ -206,6 +206,9 @@ func recheckBaselineHeartbeat(ctx context.Context, cfg config.Config, q, fresh *
 	var current queryBoundary
 	if problem := hb.verifyIntake(ctx, cfg, fresh, conn, binding, guard, &current); problem != "" {
 		return TestQueryReport{}, problem
+	}
+	if old.loginGeneration != hb.generation {
+		return TestQueryReport{}, "heartbeat_generation_changed"
 	}
 	if current != observed || timeutil.Now().Format(time.DateOnly) != guard.snapshotDay {
 		return TestQueryReport{}, "query_boundary_changed"

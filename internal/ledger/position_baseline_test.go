@@ -70,7 +70,7 @@ func (f baselineFixture) assemble() (PositionBaselinePage, error) {
 }
 
 func TestPositionBaselineOpeningLegacy(t *testing.T) {
-	for _, variant := range []string{"ok", "intraday", "missing-page", "wrong-account", "stale-row", "cash", "blocked", "other-run", "duplicate-account"} {
+	for _, variant := range []string{"ok", "intraday", "missing-page", "wrong-account", "stale-row", "cash", "blocked", "other-run", "duplicate-account", "indexed-replay", "indexed-gap", "indexed-relogin"} {
 		t.Run(variant, func(t *testing.T) {
 			hour := 9
 			if variant == "intraday" {
@@ -95,6 +95,30 @@ func TestPositionBaselineOpeningLegacy(t *testing.T) {
 			asset := trading.Asset{AccountID: "a", CashTotal: 100, CashAvailable: 90, MarketValue: 20, NetAsset: 120, UpdatedAt: f.assetReplies[0].ReceivedAt}
 			snapshot.Raw.BrokerAsset, snapshot.Raw.Asset = &asset, &asset
 			switch variant {
+			case "indexed-replay", "indexed-gap", "indexed-relogin":
+				f.query.Environment = "test"
+				number := func(in []baselineRawReply, positions bool) []baselineRawReply {
+					for i := range in {
+						var m map[string]any
+						if err := json.Unmarshal(in[i].Body, &m); err != nil {
+							t.Fatal(err)
+						}
+						m["routing"].(map[string]any)["env"] = "test"
+						m["connection_generation"], m["trade_date"], m["request_id"] = 1, "20261009", m["origin_message_id"]
+						if positions && variant == "indexed-relogin" {
+							m["connection_generation"] = 2
+						}
+						idx := i
+						if positions && variant == "indexed-gap" && i > 0 {
+							idx++
+						}
+						m["chunk"].(map[string]any)["index"] = idx
+						in[i].Body, _ = json.Marshal(m)
+					}
+					var seq HuaxinQueryPages
+					return seq.logicalArchive(append(in, in...))
+				}
+				f.replies, f.assetReplies = number(f.replies, true), number(f.assetReplies, false)
 			case "missing-page":
 				f.replies = f.replies[:2]
 			case "wrong-account":
@@ -112,7 +136,7 @@ func TestPositionBaselineOpeningLegacy(t *testing.T) {
 			}
 			page, err := assembleOpeningBaseline(t.Context(), nil, f.query, snapshot, job, f.replies, f.assetReplies)
 			b := page.Baseline
-			if err != nil || b.ExecutionReady || b.MissingSecurityMeansZero != (variant == "ok") ||
+			if err != nil || b.ExecutionReady || b.MissingSecurityMeansZero != (variant == "ok" || variant == "indexed-replay") ||
 				(b.Completeness == "complete") != b.MissingSecurityMeansZero || b.SnapshotType != "open" {
 				t.Fatalf("unexpected opening baseline: %+v err=%v", b, err)
 			}

@@ -122,6 +122,10 @@ func TestCurrentAccountBaselineQuerySequence(t *testing.T) {
 					}
 					if tc.indices != nil && tc.indices[i] >= 0 {
 						m["chunk"].(map[string]any)["index"] = tc.indices[i]
+						for k, v := range m["adapter_context"].(map[string]any) {
+							m[k] = v
+						}
+						delete(m, "adapter_context")
 					}
 				})
 			}

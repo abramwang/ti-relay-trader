@@ -1174,7 +1174,11 @@ SELECT
     COALESCE(request_id, ''),
     stream_key,
     stream_id,
-    received_at
+    received_at,
+    CASE WHEN stream_key LIKE 'relay:test:v1:huaxin:%:reply'
+              AND action IN ('account.asset.query','account.positions.query','order.list.query','fill.list.query')
+              AND status IN ('partial','completed') AND (body->'chunk') ? 'index'
+         THEN COALESCE(body_text,'') END
 FROM raw_stream_messages
 WHERE message_type = 'reply'
   AND origin_message_id = $1

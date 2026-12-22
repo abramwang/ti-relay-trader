@@ -119,6 +119,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		t.Fatal(busy)
 	}
 	today := timeutil.Now().Format("20060102")
+	generation := 4
 	pulseSession := func(day, session string) string {
 		m := cache.XRevRangeN(ctx, streams.HB, "+", "-", 1).Val()[0]
 		var wire map[string]any
@@ -128,7 +129,8 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		wire["produced_at"], wire["trade_date"], wire["message_id"] = time.Now().Format(time.RFC3339Nano), day, "pulse-"+day
 		wire["payload"].(map[string]any)["trade_date"] = day
 		wire["payload"].(map[string]any)["counter_session_id"] = session
-		wire["payload"].(map[string]any)["connection_generation"] = 4
+		wire["counter_session_id"], wire["connection_generation"] = session, generation
+		wire["payload"].(map[string]any)["connection_generation"] = generation
 		body, _ := json.Marshal(wire)
 		entry, e := cache.XAdd(ctx, &redis.XAddArgs{Stream: streams.HB, Values: map[string]any{"body": string(body)}}).Result()
 		if e != nil {
@@ -309,6 +311,24 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 			t.Fatal("fully received heartbeat reported as lagging", r.Problems, r.HeartbeatID, advanced)
 		}
 	}
+	pulse(today)
+	// Same OC process and trading day; a new login may skip failed generations.
+	advanced := false
+	switched, err := redisstream.ReviewTestBaselineSources(ctx, h.receiver, id, func(ctx context.Context, proof string) error {
+		if !advanced {
+			advanced = true
+			generation = 7
+			pulse(today)
+		}
+		return h.verify(ctx, proof)
+	})
+	if err != nil || !switched.HeartbeatRechecked || switched.HeartbeatID != "" || !strings.Contains(strings.Join(switched.Problems, ","), "heartbeat_generation_changed") {
+		t.Fatal("recheck borrowed a different login", err, switched.Problems)
+	}
+	if changed := inspect(pair); len(changed.Problems) != 2 || changed.Sample.Queries[0].GenerationMatch {
+		t.Fatal("new generation certified old replies", changed)
+	}
+	generation = 4
 	pulse(today)
 	if _, err := redisstream.ReviewTestBaselineSources(ctx, other.receiver, other.account, other.verify); err == nil {
 		t.Fatal("7x24 admitted to daily baseline")

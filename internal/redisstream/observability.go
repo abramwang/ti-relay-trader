@@ -147,6 +147,7 @@ type StreamRuntimeStatus struct {
 
 type heartbeatPayload struct {
 	tradeDate               string
+	loginGeneration         int64
 	ComponentID             string `json:"component_id"`
 	ComponentRole           string `json:"component_role"`
 	CounterSessionID        string `json:"counter_session_id"`

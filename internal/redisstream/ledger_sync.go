@@ -247,6 +247,15 @@ func processLedgerEntry(ctx context.Context, writer LedgerWriter, stream, stream
 	switch envelope.MessageType {
 	case "reply":
 		result.Replies++
+		// The TEST profile validates the physical route before applying the
+		// batch. A shared Huaxin gateway need not equal its managed account.
+		if w, ok := writer.(testReceiptWriter); ok && envelope.Routing.Env == "test" && envelope.Routing.BrokerID == "huaxin" &&
+			(envelope.Status == "partial" || envelope.Status == "completed") {
+			switch envelope.Action {
+			case ActionAccountAsset, ActionAccountPositions, ActionOrderList, ActionFillList:
+				return w.queryReply(ctx, envelope, result)
+			}
+		}
 		return processReplyEnvelope(ctx, writer, envelope, result)
 	case "event":
 		return processEventEnvelope(ctx, writer, envelope, result)
@@ -1303,6 +1312,9 @@ func isCompletedPositionPage(envelope EntryEnvelope) bool {
 }
 
 func positionQueryStaleCutoff(envelope EntryEnvelope) time.Time {
+	if !envelope.positionCutoff.IsZero() {
+		return envelope.positionCutoff
+	}
 	for _, value := range []string{
 		envelope.OriginMessageID,
 		envelope.CorrelationID,

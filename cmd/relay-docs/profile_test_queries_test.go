@@ -225,6 +225,98 @@ accounts:
 	t.Run("standard_account_refresh", func(t *testing.T) {
 		checkSecuritiesRefresh(t, terminal(start("00000003", false)), anytime)
 	})
+	t.Run("indexed_query_replay", func(t *testing.T) {
+		checkIndexedQueryReplay(t, db, client, start("00000000", false).streams)
+	})
+}
+
+func checkIndexedQueryReplay(t *testing.T, db *sql.DB, client *redis.Client, streams redisstream.Streams) {
+	raw, err := os.ReadFile("../../testdata/fixtures/huaxin_query_source_20261222.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	ctx, repo := t.Context(), ledger.NewRepository(db)
+	archive := func(id, body string) {
+		t.Helper()
+		var cmd redisstream.CommandEnvelope
+		if err := json.Unmarshal([]byte(body), &cmd); err != nil {
+			t.Fatal(err)
+		}
+		err := repo.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{
+			StreamRef: ledger.StreamRef{Key: streams.CmdQuery, ID: id},
+			SourceRef: ledger.SourceRef{OriginMessageID: cmd.MessageID, RequestID: cmd.RequestID, CorrelationID: cmd.CorrelationID, IdempotencyKey: cmd.IdempotencyKey},
+			Direction: "in", Role: "cmd.query", MessageType: "command", AccountID: "00000000", Action: cmd.Action, BodyText: body, Body: json.RawMessage(body),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive("1-0", lines[1])
+	archive("2-0", lines[7])
+	archive("3-0", strings.ReplaceAll(lines[1], "example-positions-a", "example-positions-gap"))
+	archive("4-0", strings.ReplaceAll(lines[1], "example-positions-a", "example-positions-mixed"))
+	receive := func(key, body string) {
+		t.Helper()
+		id, err := client.XAdd(ctx, &redis.XAddArgs{Stream: key, Values: map[string]any{"body": body}}).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitProfile(t, "receive "+id, func() bool {
+			cp, err := repo.GetStreamCheckpoint(ctx, key)
+			return err == nil && cp.LastStreamID == id
+		})
+	}
+	positions := func(want int) {
+		t.Helper()
+		var n int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM positions WHERE account_id='00000000'").Scan(&n); err != nil || n != want {
+			t.Fatalf("positions=%d want=%d: %v", n, want, err)
+		}
+	}
+	receive(streams.HB, lines[0])
+	receive(streams.Reply, lines[2])
+	receive(streams.Reply, lines[3])
+	positions(0)
+	receive(streams.Reply, lines[4])
+	positions(2)
+	receive(streams.HB, lines[5])
+	receive(streams.HB, lines[6])
+	receive(streams.Reply, lines[8])
+	positions(0)
+	for _, body := range lines[2:5] {
+		receive(streams.Reply, body)
+		positions(0)
+	}
+	var physical int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM raw_stream_messages WHERE stream_key=$1 AND origin_message_id='example-positions-a'", streams.Reply).Scan(&physical); err != nil || physical != 6 {
+		t.Fatal(physical, err)
+	}
+	status, err := repo.GetCommandStatus(ctx, "example-positions-a")
+	if err != nil || !status.Success || status.ReplyCount != 3 || status.TerminalCount != 1 {
+		t.Fatal("duplicate changed logical status", status, err)
+	}
+	receive(streams.Reply, strings.Replace(lines[2], `"quantity":100`, `"quantity":101`, 1))
+	positions(0)
+	if s, err := repo.GetCommandStatus(ctx, "example-positions-a"); err != nil || s.Success || !s.Contradictory {
+		t.Fatal("conflicting replay accepted", s, err)
+	}
+	// A terminal page alone cannot turn a missing middle page into an empty portfolio.
+	for _, i := range []int{2, 4} {
+		receive(streams.Reply, strings.ReplaceAll(lines[i], "example-positions-a", "example-positions-gap"))
+	}
+	positions(0)
+	if s, err := repo.GetCommandStatus(ctx, "example-positions-gap"); err != nil || s.Success || !s.Contradictory {
+		t.Fatal("gap accepted", s, err)
+	}
+	for _, line := range lines[2:5] {
+		mixed := strings.ReplaceAll(line, "example-positions-a", "example-positions-mixed")
+		receive(streams.Reply, strings.Replace(mixed, `"index":1,`, "", 1))
+		positions(0)
+	}
+	if s, err := repo.GetCommandStatus(ctx, "example-positions-mixed"); err != nil || s.Success || !s.Contradictory {
+		t.Fatal("mixed page numbering accepted", s, err)
+	}
 }
 
 func checkHuaxinActiveOrderQuery(t *testing.T, db *sql.DB, client *redis.Client, terminal *hxTerminal) {

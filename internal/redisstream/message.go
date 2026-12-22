@@ -62,6 +62,7 @@ type routingMessage struct {
 }
 
 type EntryEnvelope struct {
+	positionCutoff       time.Time         // Original dispatch time shared by verified numbered pages.
 	nativeAccountID      string            // Only set by the validated profile projection, never from the wire.
 	submissionDays       map[string]string // Local TEST order IDs for this origin, never from the wire.
 	Stream               string

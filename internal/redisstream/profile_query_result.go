@@ -65,6 +65,11 @@ func inspectArchivedQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg c
 		return true
 	}
 	r.Pages = len(status.Replies)
+	r.replays = status.ReplayedPages
+	if status.IndexConflict {
+		r.block("page_index_conflict")
+		return true
+	}
 	if len(status.Replies) == 0 {
 		r.State = "pending"
 		return true
@@ -93,6 +98,11 @@ func inspectArchivedQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg c
 		if err != nil {
 			r.block("reply_archive_missing")
 			return true
+		}
+		if r.pageSource.Generation == 0 && reply.Status != "failed" && reply.Status != "rejected" {
+			if source, index, ok := sampleIdentity(raw); ok && index != nil {
+				r.pageSource = source
+			}
 		}
 		n, ok := testQueryPage(cfg, streams, cmd, reply, raw, &activity, observe)
 		if !ok {
