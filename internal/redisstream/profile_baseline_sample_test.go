@@ -1,0 +1,65 @@
+package redisstream
+
+import "testing"
+
+func TestBaselineSamplePageContext(t *testing.T) {
+	x := TestSampleQuery{}
+	if !x.observePage(EntryEnvelope{BodyText: `{"counter_session_id":"one","trade_date":"20261222","payload":{"trade_date":"2026-12-22"}}`}) {
+		t.Fatal("same date in two supported formats")
+	}
+	x.FirstID = "1-0"
+	if !x.observePage(EntryEnvelope{BodyText: `{"adapter_context":{"trade_date":"20261222","counter_session_id":"one"}}`}) {
+		t.Fatal("same context on subsequent page")
+	}
+	for _, body := range []string{
+		`{"trade_date":"20261222"}`,
+		`{"counter_session_id":"two","trade_date":"20261222"}`,
+		`{"counter_session_id":"one","trade_date":"20261223"}`,
+		`{"counter_session_id":"one","trade_date":"20261222","connection_generation":2}`,
+		`{"counter_session_id":"one","trade_date":"20261222","payload":{"counter_session_id":"two"}}`,
+		`{"counter_session_id":"one","trade_date":"20261222","adapter_context":{"trade_date":"20261221"}}`,
+		`{"counter_session_id":"two","counter_session_id":"one","trade_date":"20261222"}`,
+	} {
+		if x.observePage(EntryEnvelope{BodyText: body}) {
+			t.Fatal("inconsistent page", body)
+		}
+	}
+}
+
+func TestBaselineSampleOnlyMatchesRetainedRange(t *testing.T) {
+	for _, tc := range []struct{ command, first, last, problem string }{
+		{"9-0", "10-1", "11-0", ""},
+		{"8-1", "10-1", "11-0", "sample_history_unverified"},
+		{"9-0", "10-0", "11-0", "sample_history_unverified"},
+		{"9-0", "10-1", "12-0", "sample_history_unverified"},
+	} {
+		r := TestBaselineSources{CounterSessionID: "one", TradeDate: "2026-12-22", ConnectionGeneration: 3,
+			History: []ProfileHistory{
+				{Stream: "a:cmd.query", RetainedFrom: "9-0", Tail: "9-0", Rows: 1, Digest: "digest"},
+				{Stream: "a:reply", RetainedFrom: "10-1", Tail: "11-0", Rows: 2, Digest: "digest", EarlierArchived: 3, Problem: "earlier_archive_not_in_redis"},
+			},
+			Sample: &TestBaselineSample{Queries: []TestSampleQuery{{CommandID: tc.command, FirstID: tc.first, LastID: tc.last, PageIndices: "contiguous", source: sampleContext{Session: "one", Day: "2026-12-22", Generation: 3}}}}}
+		r.checkSample()
+		if x := r.Sample.Queries[0]; x.Problem != tc.problem || x.Retained != (tc.problem == "") {
+			t.Fatal(tc, x)
+		}
+	}
+}
+
+func TestBaselineSampleHistoricalCheckpointErrorDoesNotEraseByteComparison(t *testing.T) {
+	for _, problem := range []string{"checkpoint_has_errors", "history_changed_during_review", "history_archive_mismatch"} {
+		r := TestBaselineSources{
+			Problems: []string{"a:reply:" + problem},
+			History: []ProfileHistory{
+				{Stream: "a:cmd.query", RetainedFrom: "1-0", Tail: "1-0", Rows: 1, Digest: "digest"},
+				{Stream: "a:reply", RetainedFrom: "2-0", Tail: "3-0", Rows: 2, Digest: "digest", Problem: problem},
+			},
+			Sample: &TestBaselineSample{Queries: []TestSampleQuery{{Resource: "positions", CommandID: "1-0", FirstID: "2-0", LastID: "3-0"}}},
+		}
+		r.checkSample()
+		x := r.Sample.Queries[0]
+		if x.Retained != (problem == "checkpoint_has_errors") || len(r.Problems) != 2 || r.Problems[0] != "a:reply:"+problem || x.SessionMatch || x.DayMatch {
+			t.Fatal(problem, x, r.Problems)
+		}
+	}
+}

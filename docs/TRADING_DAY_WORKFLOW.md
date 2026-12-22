@@ -92,7 +92,25 @@ relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$A
 - `history` 按流列出两条命令流、reply/event/dlq 原文比对结果。历史被移除、PG 归档与 Redis 不同、位点不符、命令组未排空、存在过期时间等列入 `problems`，打印报告后非零退出。没有可对照记录的可选输出列入 `unobserved_outputs`，不能解释为历史从无订单或异常。
 - 心跳按最新原文、柜台日及查询就绪规则单独检查。15:30 后普通 OC 计划停止，旧心跳可出现 `gateway_not_query_ready`；保留历史比对结果，等下一窗口复核，不据此重启或更换来源。无差异也不等于全历史连续、所有写入路径已覆盖或获得执行授权。
 
-**12 月 22 日在线复查增量（源码待部署）：** 逐条比对期间，Redis 可能出现已入账、但首次 PG 只读快照还看不见的新心跳。仅在原检查返回 `hb_not_caught_up` 时另开一次只读视图核对原先看到的 Redis 尾条，报告 `heartbeat_rechecked=true` 表示尝试过复核，不表示成功。须匹配原账本、来源绑定、同户、会话、柜台日、回执位点、心跳 ID 及摘要；真实落后、核对时再次推进或身份变化仍保留问题。报撤、查询和回报历史仍用首次快照，不重发指令。
+**12 月 22 日在线复查增量（源码待部署）：** 逐条比对期间，Redis 可能出现已入账、但首次 PG 只读快照还看不见的新心跳。仅在原检查返回 `hb_not_caught_up` 时复用修订复查的只读视图核对原先看到的 Redis 尾条，报告 `heartbeat_rechecked=true` 表示尝试过复核，不表示成功。须匹配原账本、来源绑定、同户、会话、柜台日、回执位点、心跳 ID 及摘要；真实落后、核对时再次推进或身份变化仍保留问题。报撤、查询和回报历史仍用首次快照，不重发指令。
+
+#### 固定查询采样核对
+
+**源码待部署，仍为同一只读命令。** 不指定查询时也列出 `trade_archive_day`（首次 PG 视图对应的上海归档日，不是委托交易日）。按单笔、批量和撤单分别列出精确匹配、无登记和发布冲突；批次算一条命令，异常身份另计。全历史 `commands` 和 `ledger` 不截断。复查视图比较同一账本的 `revision_before/after`，变化报 `ledger_revision_changed_during_review`。普通心跳可向前推进，但仅登记未发往 Redis 的新意图也会使本次检查失效。
+
+可用盘前基线中已保存的 `asset_query_message_id`、`position_query_message_id` 或标准查询回执的 `message_id`。仅核对当日资金和持仓时省略最后一行参数；核对四项时额外指定同一户委托、成交查询。**不用 request_id、reply ID 或 Stream entry ID**。不能只给一项、重复 ID 或混用人工预览。
+
+```bash
+"$release/relayctl" test-receipts-review -config "$release/routes.yaml" \
+  -profile hx-paper-receipts -account 00030484 -baseline-sources \
+  -asset-id "$asset_msg" -positions-id "$positions_msg" \
+  -orders-id "$orders_msg" -fills-id "$fills_msg"
+```
+
+- `sample.queries`：按原请求、动作、账户、物理页数、回执顺序、唯一成功末页和位点核对。缺证不换最新成功批次。`completed_rows=null` 不等于 0；`pages_sha256` 是按原页顺序将每条 `entry_id:原body的小写SHA256` 加换行拼接后取 SHA256。原文保留区间匹配只适用于所选记录，不抵扣较早缺口。
+- `sample.window`：所选查询的最早发送时间至最晚本地收件时间（含两端）。请求或末页无法核实时为 null。分别列出窗口内、窗口结束后在首次快照可见的登记、派发、发布、报撤归档、交易回执、事件及 DLQ。各阶段不得相加为委托笔数；有活动要重新核对，不自动重查。
+- 时间窗口可用于排查，即使原页没有会话、连接代次或柜台日。对照新鲜心跳，字段缺失或冲突、原文未保留或出现活动会报告问题并非零退出。历史位点错误不抹去已核对的字节匹配，也不能因字节匹配而清除。心跳不补回执身份，Stream ID 不跨流比较。
+- `page_indices` 为 `absent`、`contiguous` 或 `conflict`（无法解析时可缺省）。仅在每个成功页都有从零连续的整数 `chunk.index` 时记为连续；混用或跳号拒绝组窗。原始行、采样水位与冻结包含关系仍待证明，`page_coverage_verified`、`economic_inclusion_verified` 仍为 false。见[给 OC 的最小字段清单](OC_HUAXIN_QUERY_EVIDENCE_20261222.md)。
 
 ## 分组绩效读取
 

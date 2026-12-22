@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"ti-relay-trader/internal/timeutil"
 )
 
 // Local physical observations, not proof of delivery, broker acceptance or
@@ -45,12 +47,51 @@ func (i CurrentBaselineCommandInventory) Reasons() []string {
 	return reasons
 }
 
-func (q *TestReceiptQuery) CommandInventory(ctx context.Context) (*CurrentBaselineCommandInventory, error) {
-	return readCommandInventory(ctx, q.tx, "test", q.account, strings.TrimSuffix(q.stream, ":cmd.query"))
+// This breakdown uses the archive timestamp, not the order's trade date.
+// A batch counts once. None of these observations settles a prior obligation.
+type TestTradeArchiveDay struct {
+	Date         string                 `json:"date_shanghai"`
+	Submit       TestTradeArchiveCounts `json:"order_submit"`
+	Batch        TestTradeArchiveCounts `json:"order_batch_submit"`
+	Cancel       TestTradeArchiveCounts `json:"order_cancel"`
+	Unclassified int                    `json:"unclassified"`
+}
+
+type TestTradeArchiveCounts struct {
+	Rows         int `json:"archive_rows"`
+	Matched      int `json:"published_exact_archive"`
+	Unregistered int `json:"without_registration"`
+	Conflicts    int `json:"publication_conflicts"`
+}
+
+func (d *TestTradeArchiveDay) observe(at time.Time, action string, valid, registered, matched bool) {
+	if d == nil || timeutil.InBusinessLocation(at).Format(time.DateOnly) != d.Date {
+		return
+	}
+	counts := map[string]*TestTradeArchiveCounts{
+		"order.submit": &d.Submit, "order.batch.submit": &d.Batch, "order.cancel": &d.Cancel,
+	}[action]
+	if !valid || counts == nil {
+		d.Unclassified++
+		return
+	}
+	counts.Rows++
+	switch {
+	case matched:
+		counts.Matched++
+	case !registered:
+		counts.Unregistered++
+	default:
+		counts.Conflicts++
+	}
+}
+
+func (q *TestReceiptQuery) CommandInventory(ctx context.Context, day *TestTradeArchiveDay) (*CurrentBaselineCommandInventory, error) {
+	return readCommandInventory(ctx, q.tx, "test", q.account, strings.TrimSuffix(q.stream, ":cmd.query"), day)
 }
 
 func baselineCommandInventory(ctx context.Context, tx *sql.Tx, scope CurrentBaselineScope) (*CurrentBaselineCommandInventory, error) {
-	return readCommandInventory(ctx, tx, scope.Environment, scope.AccountID, currentBaselineStreamPrefix(scope))
+	return readCommandInventory(ctx, tx, scope.Environment, scope.AccountID, currentBaselineStreamPrefix(scope), nil)
 }
 
 func (h *CurrentBaselineSourceHealth) observeCommandInventory(ctx context.Context, tx *sql.Tx, scope CurrentBaselineScope) error {
@@ -69,7 +110,7 @@ func (h *CurrentBaselineSourceHealth) observeCommandInventory(ctx context.Contex
 	return nil
 }
 
-func readCommandInventory(ctx context.Context, tx *sql.Tx, env, account, prefix string) (*CurrentBaselineCommandInventory, error) {
+func readCommandInventory(ctx context.Context, tx *sql.Tx, env, account, prefix string, day *TestTradeArchiveDay) (*CurrentBaselineCommandInventory, error) {
 	available, err := securitiesCommandTracking(ctx, tx)
 	if err != nil || !available {
 		return nil, err // pre-registration schema: unknown, never a verified zero
@@ -131,7 +172,7 @@ func readCommandInventory(ctx context.Context, tx *sql.Tx, env, account, prefix 
 	// index can also evade account-scoped revision triggers on older schemas.
 	rows, err = tx.QueryContext(ctx, `SELECT raw_message_pk::text,stream_key,stream_id,direction,stream_role,
 COALESCE(account_id,''),COALESCE(origin_message_id,''),COALESCE(message_type,''),COALESCE(action,''),
-COALESCE(idempotency_key,''),COALESCE(body_text,''),CASE WHEN parse_error IS NULL THEN
+COALESCE(idempotency_key,''),COALESCE(body_text,''),received_at,CASE WHEN parse_error IS NULL THEN
 COALESCE(body=body_text::jsonb AND body->>'message_id'=origin_message_id AND body->>'message_type'=message_type
 AND body->>'action'=action AND body->>'idempotency_key'=idempotency_key
 AND body->'payload'->>'account_id'=account_id,false) ELSE false END
@@ -144,7 +185,8 @@ FROM raw_stream_messages WHERE stream_key IN ($1,$2) ORDER BY raw_stream_message
 	for rows.Next() {
 		var pk, stream, id, direction, role, owner, message, kind, action, key, body string
 		var indexed bool
-		if err = rows.Scan(&pk, &stream, &id, &direction, &role, &owner, &message, &kind, &action, &key, &body, &indexed); err != nil {
+		var at time.Time
+		if err = rows.Scan(&pk, &stream, &id, &direction, &role, &owner, &message, &kind, &action, &key, &body, &at, &indexed); err != nil {
 			return nil, err
 		}
 		budget += len(body)
@@ -170,13 +212,15 @@ FROM raw_stream_messages WHERE stream_key IN ($1,$2) ORDER BY raw_stream_message
 				MessageID: message, Action: action, IdempotencyKey: key, Body: body})
 			valid = valid && e == nil
 			p, ok := registered[message]
+			matched := ok && valid && p.id == id && p.digest == digest && expected[id]
+			day.observe(at, action, valid, ok, matched)
 			switch {
 			case !ok:
 				inv.ArchivedWithoutRegistration++
 				if expected[id] {
 					inv.PublicationConflicts++
 				}
-			case !valid || p.id != id || p.digest != digest || !expected[id]:
+			case !matched:
 				inv.PublicationConflicts++
 			default:
 				inv.Matched++

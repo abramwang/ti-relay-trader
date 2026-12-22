@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,11 +62,25 @@ func TestReceiptsReviewRejectsWritesAndOrdinaryProfiles(t *testing.T) {
 func TestReceiptsBaselineRejectsMixedModes(t *testing.T) {
 	base := []string{"-config", "not-opened", "-profile", "p", "-account", "a", "-baseline-sources"}
 	for _, extra := range [][]string{{"-baseline-sources"}, {"-baseline-sources=false"}, {"-execute"},
+		{"-asset-id", "a"}, {"-asset-id", "a", "-positions-id", "a"},
+		{"-asset-id", "a", "-positions-id", "b", "-orders-id", "c"},
+		{"-asset-id", "a", "-positions-id", "b", "-orders-id", "c", "-fills-id", "b"},
+		{"-asset-id", "a", "-positions-id", "b", "-price", "1", "-qty", "100"},
+		{"-asset-id", "a", "-positions-id", "b c"},
 		{"-refresh-batch", "a", "-activity-batch", "b", "-price", "1", "-qty", "1", "-security-id", "600000.SH", "-side", "B"}} {
 		var out bytes.Buffer
 		if err := runTestReceiptsReview(append(base, extra...), &out); err == nil || !strings.HasPrefix(err.Error(), "usage:") || out.Len() != 0 {
 			t.Fatal("mixed review reached configuration", extra, err)
 		}
+	}
+	pair := []string{"-asset-id", "a", "-positions-id", "b"}
+	for _, args := range [][]string{append(base, pair...), append(base, "-asset-id", "a", "-positions-id", "b", "-orders-id", "c", "-fills-id", "d")} {
+		if err := runTestReceiptsReview(args, io.Discard); err == nil || strings.HasPrefix(err.Error(), "usage:") {
+			t.Fatal("valid pinned sample did not reach config check", err)
+		}
+	}
+	if err := runTestReceiptsReview(append(base[:len(base)-1:len(base)-1], pair...), io.Discard); err == nil || !strings.HasPrefix(err.Error(), "usage:") {
+		t.Fatal("sample without source review", err)
 	}
 }
 

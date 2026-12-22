@@ -36,6 +36,7 @@ type QueryReport struct {
 	OriginMessageID        string     `json:"origin_message_id"`
 	RequestMatched         bool       `json:"request_matched"`
 	TerminalSequenceValid  bool       `json:"terminal_sequence_valid"`
+	PageIndices            string     `json:"page_indices,omitempty"`
 	ContextMatched         bool       `json:"context_matched"`
 	ArchiveComplete        bool       `json:"archive_complete"`
 	ProjectionValid        bool       `json:"projection_valid"`
@@ -68,7 +69,8 @@ type wire struct {
 	Payload              map[string]json.RawMessage `json:"payload"`
 	Adapter              map[string]json.RawMessage `json:"adapter_context"`
 	Chunk                struct {
-		IsLast *bool `json:"is_last"`
+		IsLast *bool  `json:"is_last"`
+		Index  *int64 `json:"index"`
 	} `json:"chunk"`
 }
 
@@ -220,6 +222,8 @@ func review(src ledger.CurrentBaselineSources, started time.Time, resource strin
 		wireEnv = "prod"
 	}
 	prefix := fmt.Sprintf("relay:%s:v1:%s:%s", wireEnv, src.Scope.BrokerID, src.Scope.GatewayID)
+	var request string
+	var sent time.Time
 	for _, r := range q.Commands {
 		w, e := decode(r)
 		p.Commands = append(p.Commands, evidence(r, w))
@@ -247,6 +251,7 @@ func review(src ledger.CurrentBaselineSources, started time.Time, resource strin
 			continue
 		}
 		p.RequestMatched = true
+		request, sent = w.RequestID, w.SentAt
 	}
 	if !p.RequestMatched {
 		p.flag("request_scope_unproven")
@@ -256,6 +261,7 @@ func review(src ledger.CurrentBaselineSources, started time.Time, resource strin
 	finals := 0
 	seen := map[string]string{}
 	var priorMS, priorSeq uint64
+	var sequence ledger.BaselinePageSequence
 	var envelopes []redisstream.EntryEnvelope
 	p.RetainedPagesReceipted = len(q.Replies) > 0
 	for i, r := range q.Replies {
@@ -274,6 +280,20 @@ func review(src ledger.CurrentBaselineSources, started time.Time, resource strin
 			valid = false
 			p.flag("reply_scope_or_archive_invalid")
 			continue
+		}
+		if !sequence.Observe(w.Chunk.Index) {
+			valid = false
+			p.flag("reply_page_index_conflict")
+		}
+		if request == "" || w.RequestID == "" {
+			p.flag("reply_request_id_unverified")
+		} else if w.RequestID != request {
+			valid = false
+			p.flag("reply_request_id_conflict")
+		}
+		if r.ReceivedAt.Before(sent) || w.ProducedAt.Before(sent.Add(-time.Second)) {
+			valid = false
+			p.flag("reply_before_query")
 		}
 		if w.MessageID == "" {
 			valid = false
@@ -323,6 +343,7 @@ func review(src ledger.CurrentBaselineSources, started time.Time, resource strin
 		p.flag("single_final_missing")
 	}
 	p.TerminalSequenceValid = valid
+	p.PageIndices = sequence.State()
 	p.ContextMatched = contextOK && len(q.Replies) > 0
 	// The current Huaxin wire has no guaranteed continuous page ordinal/count.
 	// Redis entry IDs are not page sequence numbers. Do not invent that proof.

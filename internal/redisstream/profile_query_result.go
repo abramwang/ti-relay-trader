@@ -48,7 +48,11 @@ func lookupReceipt(ctx context.Context, q *ledger.TestReceiptQuery, streams Stre
 }
 
 func inspectTestQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg config.Config, streams Streams, batch, kind string, r *TestQueryReport, observe func(time.Time, EntryEnvelope) bool) bool {
-	if !lookupReceipt(ctx, q, streams, cfg.Accounts[0].AccountID, batch, kind, querySessionGuard{}, r) {
+	return inspectArchivedQuery(ctx, q, cfg, streams, batch, kind, querySessionGuard{}, r, observe)
+}
+
+func inspectArchivedQuery(ctx context.Context, q *ledger.TestReceiptQuery, cfg config.Config, streams Streams, batch, kind string, guard querySessionGuard, r *TestQueryReport, observe func(time.Time, EntryEnvelope) bool) bool {
+	if !lookupReceipt(ctx, q, streams, cfg.Accounts[0].AccountID, batch, kind, guard, r) {
 		return false
 	}
 	if r.Receipt == nil {

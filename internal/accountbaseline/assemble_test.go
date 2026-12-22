@@ -89,6 +89,61 @@ func hasFlag(p QueryReport, s string) bool {
 	return false
 }
 
+func TestCurrentAccountBaselineQuerySequence(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		indices []int
+		flag    string
+	}{
+		{"legacy", nil, ""},
+		{"complete", []int{0, 1, 2}, ""},
+		{"lost first", []int{1, 2, 3}, "reply_page_index_conflict"},
+		{"skipped middle", []int{0, 2, 3}, "reply_page_index_conflict"},
+		{"duplicate", []int{0, 0, 1}, "reply_page_index_conflict"},
+		{"unindexed final", []int{0, 1, -1}, "reply_page_index_conflict"},
+		{"missing first index", []int{-1, 1, 2}, "reply_page_index_conflict"},
+		{"unrelated request", []int{0, 1, 2}, "reply_request_id_conflict"},
+		{"clock skew", []int{0, 1, 2}, "reply_before_query"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := fixtureSources(t, 501)
+			q := src.Queries["positions"]
+			mutate(t, &q.Commands[0], func(m map[string]any) {
+				m["request_id"] = "registered-request"
+				if tc.flag == "reply_before_query" {
+					m["sent_at"] = fixtureStart.Add(3 * time.Second)
+				}
+			})
+			for i := range q.Replies {
+				mutate(t, &q.Replies[i], func(m map[string]any) {
+					m["request_id"] = "registered-request"
+					if tc.flag == "reply_request_id_conflict" && i == 1 {
+						m["request_id"] = "other"
+					}
+					if tc.indices != nil && tc.indices[i] >= 0 {
+						m["chunk"].(map[string]any)["index"] = tc.indices[i]
+					}
+				})
+			}
+			p, rows, _ := review(src, fixtureStart, "positions", q)
+			if tc.flag != "" {
+				if p.TerminalSequenceValid || p.ProjectionValid || !hasFlag(p, tc.flag) || len(rows) != 0 {
+					t.Fatal("conflicting page admitted", p.Flags)
+				}
+				return
+			}
+			state := "contiguous"
+			if tc.indices == nil {
+				state = "absent"
+			}
+			if p.PageIndices != state || !p.TerminalSequenceValid || !p.ProjectionValid || p.ArchiveComplete || len(rows) != 501 ||
+				!hasFlag(p, "page_coverage_unverified") || !hasFlag(p, "sampling_boundary_unverified") {
+				t.Fatal("invalid or overstated coverage", p.Flags, p.PageIndices)
+			}
+		})
+	}
+}
+
 func TestCurrentAccountBaselineCheckpointIsNotCoverage(t *testing.T) {
 	for _, cursor := range []string{"", "1-0", "10-0"} {
 		t.Run(cursor, func(t *testing.T) {

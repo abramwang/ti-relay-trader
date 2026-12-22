@@ -128,6 +128,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		wire["produced_at"], wire["trade_date"], wire["message_id"] = time.Now().Format(time.RFC3339Nano), day, "pulse-"+day
 		wire["payload"].(map[string]any)["trade_date"] = day
 		wire["payload"].(map[string]any)["counter_session_id"] = session
+		wire["payload"].(map[string]any)["connection_generation"] = 4
 		body, _ := json.Marshal(wire)
 		entry, e := cache.XAdd(ctx, &redis.XAddArgs{Stream: streams.HB, Values: map[string]any{"body": string(body)}}).Result()
 		if e != nil {
@@ -154,6 +155,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		{"positions", "account.positions.query", "position_page", `{"items":[]}`},
 		{"fees", "fee.list.query", "fee_page", `{"items":[]}`},
 	}
+	queries := map[string]string{}
 	for i, item := range results {
 		path, key := base+item.kind+"/refresh", "sdk-"+item.kind
 		if i == 0 {
@@ -166,6 +168,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 			t.Fatal(err)
 		}
 		p := out.Data
+		queries[item.kind] = p.MessageID
 		if p.RequestID == "" || key != "" && p.RequestID != key || p.AccountID != id || p.Action != item.action ||
 			p.Replayed || p.MessageID == "" || p.StreamKey != streams.CmdQuery || p.StreamID == "" {
 			t.Fatal(raw)
@@ -199,6 +202,10 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 			"origin_message_id":%q,"request_id":%q,"action":%q,"result_type":%q,"produced_at":%q,
 			"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},
 			"status":"completed","chunk":{"is_last":true},"payload":%s}`, "r-"+p.MessageID, p.MessageID, p.RequestID, p.Action, item.page, time.Now().Format(time.RFC3339Nano), id, id, item.payload)
+		if item.kind != "fills" {
+			reply = strings.Replace(reply, `"protocol":`, fmt.Sprintf(`"counter_session_id":%q,"connection_generation":4,"trade_date":%q,"protocol":`, "s"+id, today), 1)
+			reply = strings.Replace(reply, `"chunk":{`, `"chunk":{"index":0,`, 1)
+		}
 		entry, e := cache.XAdd(ctx, &redis.XAddArgs{Stream: streams.Reply, Values: map[string]any{"body": reply}}).Result()
 		if e != nil || cache.XAck(ctx, streams.CmdQuery, "oc", msg.ID).Val() != 1 {
 			t.Fatal("reply/ACK", e)
@@ -241,6 +248,46 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	if len(current.Problems) != 0 || current.HeartbeatID == "" || len(current.Unobserved) != 2 {
 		t.Fatal("unexpected evidence", current, current.Commands)
 	}
+	pair := redisstream.TestBaselineSampleIDs{Asset: queries["asset"], Positions: queries["positions"]}
+	inspect := func(ids redisstream.TestBaselineSampleIDs) redisstream.TestBaselineSources {
+		t.Helper()
+		r, err := redisstream.ReviewTestBaselineSample(ctx, h.receiver, id, ids, h.verify)
+		if err != nil || r.Sample == nil || r.Sample.EconomicInclusionVerified || r.Sample.PageCoverageVerified ||
+			r.TradeArchiveDay.Date != timeutil.Now().Format(time.DateOnly) {
+			t.Fatal("sample review", r, err)
+		}
+		return r
+	}
+	pinned := inspect(pair)
+	if len(pinned.Problems) != 0 || pinned.Sample.Window == nil || len(pinned.Sample.Queries) != 2 {
+		t.Fatal("pair", pinned.Problems, pinned.Sample)
+	}
+	for n, page := range pinned.Sample.Queries {
+		if !page.DayMatch || !page.SessionMatch || !page.GenerationMatch || !page.Retained || page.PageIndices != "contiguous" || page.Pages != 1 || len(page.PagesSHA256) != 64 ||
+			page.Rows == nil || *page.Rows != 1-n {
+			t.Fatal("original or complete empty page missing", page)
+		}
+	}
+	four := pair
+	four.Orders, four.Fills = queries["orders"], queries["fills"]
+	expanded := inspect(four)
+	if expanded.Sample.Window == nil || len(expanded.Sample.Queries) != 4 ||
+		strings.Join(expanded.Problems, ",") != "fills:sample_reply_context_unverified" {
+		t.Fatal("heartbeat supplied missing page identity", expanded.Problems, expanded.Sample)
+	}
+	for _, badID := range []string{"unknown", queries["fees"]} {
+		bad := pair
+		bad.Asset = badID
+		if mismatched := inspect(bad); mismatched.Sample.Window != nil || mismatched.Sample.Queries[0].Rows != nil ||
+			!strings.Contains(strings.Join(mismatched.Problems, ","), "asset:sample_command_unverified") {
+			t.Fatal("missing/wrong query used fallback", mismatched.Sample)
+		}
+	}
+	pulseSession(today, "different")
+	if replaced := inspect(pair); len(replaced.Problems) != 2 || replaced.Sample.Queries[0].SessionMatch {
+		t.Fatal("new session certified old reply", replaced.Sample)
+	}
+	pulse(today)
 	// The first worker proof runs after opening the repeatable-read snapshot.
 	// Commit a new heartbeat while that view is pinned, without a timer race.
 	for _, session := range []string{"s" + id, "replacement"} {
@@ -321,5 +368,87 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	}
 	if cache.XLen(ctx, streams.CmdQuery).Val() != int64(len(results)+1) || cache.XLen(ctx, streams.CmdTrade).Val() != 0 {
 		t.Fatal("published again after archive failure")
+	}
+
+	// These final ledger-only fixtures deliberately disagree with Redis.
+	// Their timestamps test the inclusive capture boundary and late activity.
+	pulse(today)
+	w := pinned.Sample.Window
+	for n, item := range []struct {
+		owner, role string
+		at          time.Time
+	}{
+		{id, "event", w.FirstSentAt.Add(-time.Second)},
+		{id, "event", w.LastReceivedAt},
+		{id, "dlq", w.LastReceivedAt.Add(time.Microsecond)},
+		{other.account, "event", w.LastReceivedAt},
+	} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO raw_stream_messages(stream_key,stream_id,direction,stream_role,account_id,body,body_text,received_at)
+			VALUES('relay:test:v1:huaxin:previous:'||$1,$2,'out',$1,$3,'{}','{}',$4)`,
+			item.role, fmt.Sprintf("33-%d", n), item.owner, item.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	journal, err := ledger.NewRepository(db).SecuritiesCommandStore(h.receiver.Database.ExpectedName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, action := range []string{"order.submit", "order.cancel", "order.batch.submit"} {
+		key := fmt.Sprintf("sample-%d", i)
+		cmd := redisstream.NewCommandEnvelope(action, key, key, key, key, map[string]string{"account_id": id}, time.Now())
+		raw, err := json.Marshal(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent := ledger.SecuritiesCommandIntent{
+			Environment: "test", AccountID: id, StreamKey: streams.CmdTrade, Action: action, MessageID: key, IdempotencyKey: key, Body: string(raw),
+		}
+		if i == 2 {
+			// No new Redis entry. The original snapshot must still report the
+			// first two registrations while detecting the third at recheck.
+			written := false
+			r, err := redisstream.ReviewTestBaselineSources(ctx, h.receiver, id, func(ctx context.Context, proof string) error {
+				if !written {
+					if _, created, err := journal.Register(ctx, intent); err != nil || !created {
+						t.Fatal("concurrent registration", err)
+					}
+					written = true
+				}
+				return h.verify(ctx, proof)
+			})
+			if err != nil || !written || r.Commands.Registered != 2 || r.RevisionBefore == r.RevisionAfter ||
+				!strings.Contains(strings.Join(r.Problems, ","), "ledger_revision_changed_during_review") {
+				t.Fatal("registration during review", err, r.Problems)
+			}
+			continue
+		}
+		reg, created, err := journal.Register(ctx, intent)
+		if err != nil || !created {
+			t.Fatal("registration", err)
+		}
+		if err := journal.Claim(ctx, reg); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if err := journal.Complete(ctx, reg, "1000-1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	changed := inspect(pair)
+	if got := changed.Sample.Window; got == nil || got.During != (ledger.TestSampleActivity{Events: 1}) ||
+		got.After != (ledger.TestSampleActivity{DeadLetters: 1, Registrations: 3, Dispatches: 2, Publications: 1, TradeArchives: 1}) ||
+		changed.TradeArchiveDay.Submit != (ledger.TestTradeArchiveCounts{Rows: 1, Matched: 1}) ||
+		changed.Commands.Undispatched != 1 || changed.Commands.DispatchUnknown != 1 ||
+		!strings.Contains(strings.Join(changed.Problems, ","), "activity_during_sample,activity_after_sample") {
+		t.Fatal("activity attribution", got, changed.Problems, changed.TradeArchiveDay)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO raw_stream_messages(stream_key,stream_id,direction,stream_role,
+		account_id,origin_message_id,body,body_text) VALUES($1,'77-0','out','reply',$2,'bad-index',
+		jsonb_build_object('origin_message_id',$3::text),'{}')`, streams.Reply, id, pair.Asset); err != nil {
+		t.Fatal(err)
+	}
+	if orphan := inspect(pair); orphan.Sample.Window != nil || orphan.Sample.Queries[0].Problem != "sample_reply_index_mismatch" {
+		t.Fatal("physical page omitted by index", orphan.Sample)
 	}
 }

@@ -27,6 +27,32 @@ type CurrentBaselineQuerySources struct {
 	Replies   []CurrentBaselineArchive
 }
 
+// BaselinePageSequence checks the optional per-command chunk.index, including
+// an empty terminal page. A contiguous sequence alone says nothing about the
+// SDK callback set, row completeness, or the account's economic state.
+type BaselinePageSequence struct {
+	pages int64
+	state string
+}
+
+func (s *BaselinePageSequence) Observe(index *int64) bool {
+	switch {
+	case s.state == "conflict":
+		return false
+	case index == nil && s.state != "contiguous":
+		s.state = "absent"
+	case index != nil && s.state != "absent" && *index == s.pages:
+		s.state = "contiguous"
+	default:
+		s.state = "conflict"
+		return false
+	}
+	s.pages++
+	return true
+}
+
+func (s BaselinePageSequence) State() string { return s.state }
+
 type CurrentBaselineSources struct {
 	Scope            CurrentBaselineScope
 	ReadAt           time.Time

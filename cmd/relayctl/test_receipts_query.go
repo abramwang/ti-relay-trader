@@ -89,7 +89,7 @@ func receiptProfile(values map[string]string) (config.Config, error) {
 }
 
 func runTestReceiptsReview(args []string, out io.Writer) error {
-	usage := errors.New("usage: relayctl test-receipts-review -config FILE -profile NAME -account ID [-baseline-sources | -refresh-batch KEY -activity-batch KEY -security-id SYMBOL.EXCHANGE -side B|S -price DECIMAL -qty N]")
+	usage := errors.New("usage: relayctl test-receipts-review -config FILE -profile NAME -account ID [-baseline-sources [-asset-id MSG -positions-id MSG [-orders-id MSG -fills-id MSG]] | -refresh-batch KEY -activity-batch KEY -security-id SYMBOL.EXCHANGE -side B|S -price DECIMAL -qty N]")
 	fs := flag.NewFlagSet("test-receipts-review", flag.ContinueOnError)
 	baseline := false
 	fs.BoolFunc("baseline-sources", "", func(value string) error {
@@ -99,9 +99,25 @@ func runTestReceiptsReview(args []string, out io.Writer) error {
 		baseline = true
 		return nil
 	})
-	values := receiptFlags(fs, usage, "refresh-batch", "activity-batch", "security-id", "side", "price", "qty")
-	if fs.Parse(args) != nil || fs.NArg() != 0 || (len(values) != 3 && (len(values) != 9 || baseline)) ||
+	previewFlags := []string{"refresh-batch", "activity-batch", "security-id", "side", "price", "qty"}
+	values := receiptFlags(fs, usage, append(previewFlags, "asset-id", "positions-id", "orders-id", "fills-id")...)
+	if fs.Parse(args) != nil || fs.NArg() != 0 ||
 		values["config"] == "" || values["profile"] == "" || values["account"] == "" {
+		return usage
+	}
+	ids := redisstream.TestBaselineSampleIDs{
+		Asset: values["asset-id"], Positions: values["positions-id"], Orders: values["orders-id"], Fills: values["fills-id"],
+	}
+	if baseline {
+		if !ids.Valid() {
+			return usage
+		}
+		for _, name := range previewFlags {
+			if values[name] != "" {
+				return usage
+			}
+		}
+	} else if ids != (redisstream.TestBaselineSampleIDs{}) || len(values) != 3 && len(values) != 9 {
 		return usage
 	}
 	cfg, err := receiptProfile(values)
@@ -116,7 +132,7 @@ func runTestReceiptsReview(args []string, out io.Writer) error {
 	}
 	if baseline {
 		verify := worker.ProfileBindingCheckURL(cfg.Worker.HealthURL, string(cfg.Service.Environment), cfg.AccountProfile())
-		r, err := redisstream.ReviewTestBaselineSources(ctx, cfg, values["account"], verify)
+		r, err := redisstream.ReviewTestBaselineSample(ctx, cfg, values["account"], ids, verify)
 		if err != nil {
 			return errors.New("TEST baseline source binding or evidence unavailable; no action taken")
 		}
