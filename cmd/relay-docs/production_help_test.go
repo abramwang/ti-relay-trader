@@ -45,9 +45,27 @@ func TestProductionHelpDoesNotReadProjectNotes(t *testing.T) {
 		if !strings.Contains(index, "/docs/"+guide.Slug) || !strings.Contains(page, "/raw/"+guide.Path) || !strings.HasPrefix(raw, "# ") {
 			t.Fatalf("incomplete published guide: %s", guide.Slug)
 		}
+		if guide.Slug == "python-sdk" {
+			_, rest, found := strings.Cut(raw, "pip install ./")
+			archive, _, _ := strings.Cut(rest, "\n")
+			if !found || !strings.Contains(page, `href="/sdk/`+archive+`"`) || !strings.Contains(page, `href="/sdk/`+archive+`.sha256"`) {
+				t.Fatal("install example, archive link and checksum link must agree")
+			}
+		}
 	}
 	check("/tests", 200)
 	for _, path := range []string{"/tree", "/docs/operations", "/raw/docs/OPERATIONS.md", "/raw/docs/ROADMAP.md", "/assets/readme.md"} {
 		check(path, 404)
+	}
+}
+
+func TestSDKGuideLinksOnlyDownloadLocalPackages(t *testing.T) {
+	for _, target := range []string{"https://example.org/pkg", "/sdk/../config", "/sdk/relay-sdk-1.2.3.tar.gz?test", "javascript:void(0)"} {
+		if strings.Contains(inlineMarkdown("[link]("+target+")"), "<a ") {
+			t.Fatalf("unexpected download link for %q", target)
+		}
+	}
+	if got := inlineMarkdown("[<em>demo</em>](/sdk/relay-sdk-1.2.3.tar.gz)"); !strings.Contains(got, ">&lt;em&gt;demo&lt;/em&gt;</a>") {
+		t.Fatalf("link text was not escaped: %s", got)
 	}
 }

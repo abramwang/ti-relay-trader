@@ -324,6 +324,7 @@ var (
 
 	headingPattern = regexp.MustCompile(`^(#{1,4})\s+(.+)$`)
 	numberPattern  = regexp.MustCompile(`^\d+\.\s+(.+)$`)
+	sdkLinkPattern = regexp.MustCompile(`\[([^\[\]]+)\]\((/sdk/relay-sdk-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz(?:\.sha256)?)\)`)
 )
 
 func main() {
@@ -1588,7 +1589,7 @@ func splitTableRow(line string) []string {
 func inlineMarkdown(text string) string {
 	escaped := html.EscapeString(text)
 	escaped = strings.ReplaceAll(escaped, "`", "")
-	return escaped
+	return sdkLinkPattern.ReplaceAllString(escaped, `<a href="$2">$1</a>`)
 }
 
 var pageTemplate = template.Must(template.New("page").Parse(`<!doctype html>
