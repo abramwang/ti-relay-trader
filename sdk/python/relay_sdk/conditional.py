@@ -10,6 +10,17 @@ from .errors import RelayCommandOutcomeUnknownError
 from .models import CommandReceipt
 
 CAPABILITIES = ("orders.conditional_submit.v1", "orders.intent_lookup.v1")
+ENVIRONMENT_HEADER = "X-Relay-Expected-Environment"
+_STREAM_ENV = {"test": "test", "production": "prod"}
+
+
+def conditional_environment(expected: str | None) -> str:
+    # Calls written for the simulation-only SDK never opt into production.
+    if expected is None:
+        return "test"
+    if not isinstance(expected, str) or expected not in _STREAM_ENV:
+        raise ValueError("expected_environment must be test or production")
+    return expected
 
 
 def check_key(value: Any) -> None:
@@ -39,7 +50,7 @@ def validate_condition(value: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def conditional_receipt(data: Mapping[str, Any], account: str, key: str,
-                        submitted: Mapping[str, Any] | None = None) -> CommandReceipt:
+                        submitted: Mapping[str, Any] | None = None, *, expected_environment: str) -> CommandReceipt:
     def require(ok: Any) -> None:
         if not ok:
             raise RelayCommandOutcomeUnknownError(
@@ -49,7 +60,7 @@ def conditional_receipt(data: Mapping[str, Any], account: str, key: str,
 
     require(data.get("account_id") == account and data.get("idempotency_key") == key
             and data.get("action") == "order.submit" and data.get("acceptance") == "accepted"
-            and data.get("stream_key") == f"relay:test:v1:huaxin:{account}:cmd.trade"
+            and data.get("stream_key") == f"relay:{_STREAM_ENV[expected_environment]}:v1:huaxin:{account}:cmd.trade"
             and _version(data.get("command_id")) and isinstance(data.get("message_id"), str)
             and data["message_id"] and isinstance(data.get("replayed"), bool)
             and _positive(data.get("connection_generation")) and data.get("counter_session_id"))

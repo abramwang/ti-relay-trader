@@ -2178,6 +2178,10 @@ func (s *Server) handleSubmitOrder(w http.ResponseWriter, r *http.Request) {
 		s.submitConditional(w, r, req, input.Condition)
 		return
 	}
+	if len(r.Header.Values(conditionalEnvironmentHeader)) != 0 {
+		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "environment assertion requires an order condition", nil)
+		return
+	}
 	result, err := orders.SubmitOrder(r.Context(), req, orderflow.SubmitOptions{
 		RequestID: httpx.RequestID(r),
 	})

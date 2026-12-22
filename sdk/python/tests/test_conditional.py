@@ -12,6 +12,8 @@ class SerialOrders(unittest.TestCase):
                             asset_class="securities", broker_id="huaxin", enabled=True,
                             simulated=True, trading_enabled=True)
         self.calls = []
+        self.stream = "relay:test:v1:huaxin:00012345:cmd.trade"
+        self.assertions = []
         self.client = RelayClient("http://relay.invalid", account_id=self.account["account_id"], opener=self)
         self.params = dict(symbol="515300", exchange="SH", trade_side="B", price=1.243, qty=100,
                            gateway_order_id="order-1", basket_id="basket", idempotency_key="key-1",
@@ -22,6 +24,8 @@ class SerialOrders(unittest.TestCase):
 
     def open(self, request, timeout):
         self.calls.append((request.get_method(), request.full_url, request.data))
+        if request.full_url.endswith(("/orders", "/order-intent")):
+            self.assertions.append(request.get_header("X-relay-expected-environment"))
         meta = dict(version="relay.trading.v1alpha1", capabilities=self.capabilities)
         if request.full_url.endswith("/schema"):
             data = meta
@@ -35,7 +39,7 @@ class SerialOrders(unittest.TestCase):
             self.result = data = dict(
                 account_id="00012345", action="order.submit", command_id="7", message_id="msg-7",
                 acceptance="accepted", publication="published", stream_id="10-0", replayed=False,
-                stream_key="relay:test:v1:huaxin:00012345:cmd.trade", idempotency_key="key-1",
+                stream_key=self.stream, idempotency_key="key-1",
                 counter_session_id="session", connection_generation=1, order=original,
                 condition=condition, revision_before="81", revision_after="83", order_status="created",
                 cum_filled_qty=0, reservation=dict(id="sr-7", state="held", resource="cash",
@@ -59,6 +63,54 @@ class SerialOrders(unittest.TestCase):
         with self.assertRaises(RelayError):
             self.client.get_order_intent(idempotency_key="key-1")
         self.assertEqual(sum(c[0] == "POST" for c in self.calls), 1)
+
+    def test_same_code_both_scopes(self):
+        for env, prefix in (("test", "test"), ("production", "prod")):
+            with self.subTest(env=env):
+                self.account.update(environment=env, simulated=False)
+                self.stream = f"relay:{prefix}:v1:huaxin:00012345:cmd.trade"
+                receipt = self.client.submit_order(**self.params, expected_environment=env)
+                before = len(self.calls)
+                original = self.client.get_order_intent(idempotency_key="key-1", expected_environment=env)
+                self.assertEqual(self.assertions[-2:], [env, env])
+                self.assertEqual(len(self.calls), before + 1)
+                self.assertEqual(original.raw, receipt.raw)
+                self.assertNotIn("expected_environment", original.raw["order"])
+        with self.assertRaises(RelayError) as err:
+            self.client.get_order_intent(idempotency_key="key-1")
+        self.assertEqual(err.exception.code, "CONDITIONAL_RECEIPT_INVALID")
+        self.assertEqual(self.assertions[-1], "test")
+
+    def test_wrong_binding_never_submits(self):
+        for field, value in (("environment", "production"), ("account_id", "00012346"),
+                             ("gateway_id", "other"), ("broker_id", "other")):
+            old = self.account[field]
+            self.account[field] = value
+            with self.assertRaises(RelayError) as err:
+                self.client.submit_order(**self.params, expected_environment="test")
+            self.assertEqual(err.exception.code, "ACCOUNT_SCOPE_MISMATCH")
+            self.account[field] = old
+        self.assertFalse(self.assertions)
+
+    def test_wrong_stream_is_not_an_ack(self):
+        for part, wrong in ((":test:", ":prod:"), ("huaxin", "other"), ("00012345", "00012346")):
+            self.stream = "relay:test:v1:huaxin:00012345:cmd.trade".replace(part, wrong)
+            for call in (lambda: self.client.submit_order(**self.params, expected_environment="test"),
+                         lambda: self.client.get_order_intent(idempotency_key="key-1", expected_environment="test")):
+                with self.assertRaises(RelayError) as err:
+                    call()
+                self.assertEqual(err.exception.code, "CONDITIONAL_RECEIPT_INVALID")
+        self.assertEqual(sum(c[0] == "POST" for c in self.calls), 3)
+
+    def test_invalid_scope_never_calls_network(self):
+        for env in ("", "prod", "TEST", " production"):
+            with self.assertRaises(ValueError):
+                self.client.submit_order(**self.params, expected_environment=env)
+            with self.assertRaises(ValueError):
+                self.client.get_order_intent(idempotency_key="key-1", expected_environment=env)
+        with self.assertRaises(ValueError):
+            self.client.submit_order(**dict(self.params, condition=None), expected_environment="test")
+        self.assertFalse(self.calls)
 
     def test_no_fallback(self):
         for k in ("idempotency_key", "basket_id", "trade_date", "gateway_order_id"):

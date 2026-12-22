@@ -59,7 +59,7 @@ func checkConditionalOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 			t.Fatalf("send %s want %v: %v", o.GatewayOrderID, accept, err)
 		}
 	}
-	call := func(key string, body any, code int) ledger.ConditionalReceipt {
+	call := func(key string, body any, code int, environments ...string) ledger.ConditionalReceipt {
 		t.Helper()
 		method, path, b := "GET", "/v1/accounts/"+id+"/order-intent", []byte(nil)
 		if body != nil {
@@ -67,6 +67,9 @@ func checkConditionalOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 			b, _ = json.Marshal(body)
 		}
 		r := httptest.NewRequest(method, testSecuritiesOrigin+path, strings.NewReader(string(b)))
+		for _, env := range environments {
+			r.Header.Add("X-Relay-Expected-Environment", env)
+		}
 		if body == nil {
 			r.Header.Set("Idempotency-Key", key)
 		}
@@ -114,6 +117,10 @@ func checkConditionalOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	if b := call("", input, 200); !b.Replayed || b.CommandID != a.CommandID {
 		t.Fatal(b)
 	}
+	call("", input, 409, "production")
+	call("", order, 400, "test")
+	call(order.IdempotencyKey, nil, 409, "test", "test")
+	call(order.IdempotencyKey, nil, 409, "production")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Host = "127.0.0.1:9092"
 		handler.ServeHTTP(w, r)
@@ -124,10 +131,10 @@ import sys, urllib.request
 sys.path.insert(0, "../../sdk/python")
 from relay_sdk import RelayClient
 c=RelayClient(sys.argv[1], account_id=sys.argv[2], opener=urllib.request.build_opener(urllib.request.ProxyHandler({})))
-a=c.get_order_intent(idempotency_key="intent-one")
+a=c.get_order_intent(idempotency_key="intent-one",expected_environment="test")
 b=c.submit_order(symbol="515300",exchange="SH",trade_side="B",price=1.243,qty=100,offset_type="O",
                  trade_date=sys.argv[3],gateway_order_id="one",idempotency_key="intent-one",
-                 basket_id="plan",condition=a.raw["condition"])
+                 basket_id="plan",condition=a.raw["condition"],expected_environment="test")
 assert b.replayed and a.message_id == b.message_id and a.raw["reservation"] == b.raw["reservation"]
 `, srv.URL, id, h.day)
 	if output, err := probe.CombinedOutput(); err != nil {

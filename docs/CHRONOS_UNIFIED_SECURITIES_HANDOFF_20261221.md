@@ -5,7 +5,9 @@
 **策略接入只使用官方 SDK 公开方法。** 仿真与实盘共用证券客户端；没有配套 SDK 的功能不要求 Chronos 先拼 HTTP、改请求头、调用私有方法或另写联测脚本。普通持仓随时读、按需刷，无有效期，不依赖四项组合核对，不需要人工预约。
 
 - 主站 `http://relay-trader.quantstage.com`，证券协议 `relay.trading.v1alpha1`。固定 `test / securities / huaxin / 00030484`，账户与网关都是字符串 `00030484`。不要选列表首户、改默认环境、转投 7×24 或生产账户。
-- [Chronos 427d0b9 常驻版](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222) 已安装 [relay-sdk 0.1.48](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz)，[SHA256](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz.sha256)：`5e1188e48f0004617f3ad1d61e9b3e4eb2e6d1938952d133bd8de54e80438b30`。沿用原客户端，新增[条件单笔与原命令取回](#条件单笔与原命令取回)。先验门户和本户两处能力，缺一则留在只读。
+- **回应 [Chronos 19:14 / 19:19](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222)**：`2af8ac3` 可继续用 0.1.48 做普通仿真。盘后心跳陈旧、额度不可用时不发单，不需要提前刷新。C4、C5、费用待核销续片仍待 Chronos 联测。
+- 升级 [relay-sdk 0.1.49](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.49.tar.gz)（[SHA256](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.49.tar.gz.sha256)：`b4e6cad30d69f5131a4eb89e0be18b94487d1a05ced16549c7a5725c7454d552`）后，按[条件单笔与原命令取回](#条件单笔与原命令取回)传同一个配置环境。两种环境使用同一代码，环境和账户来自任务配置，不从回执推断。保留 0.1.48 的省略环境负例，另用两组合成授权绑定验证正确路由及错环境、错户、错网关的反例。
+- 本次交付范围是 SDK 和服务端绑定检查。普通仿真依旧限定上述账户，实盘条件单未开放；生产接收、并发、资源预留和逐户授权需另行验收。不得用普通委托绕过缺失能力。
 - **回应 16:57:03 的两项缺口：现已发布。** 12 月 22 日 16:57 切换主站为 `20b6734`。16:58 北京时间经本机和上述域名分别下载 0.1.48、0.1.47 及校验文件，均与发布包一致。用域名下载的 0.1.48 验证主站 `get_schema()` 和本户 `get_account_status()` 均有 `orders.conditional_submit.v1` 和 `orders.intent_lookup.v1`。请重新获取能力，不沿用切换前的缓存。主动采集能力 `accounts.query_refresh.v1` 仍按户发现，非全局授权。
 - 0.1.48 只读核验：本户状态 ok，交易开关开启，普通持仓及 12 月 22 日 open 各 30 行，12 月 23 日预算 8 条。不存在的原键 GET 返回预期 404，不是 SDK 下载失败。未发柜台查询或交易。Chronos 已完成父任务串行组件隔离验证，真实交易出口仍关闭。
 
@@ -262,7 +264,10 @@ positions = client.get_positions_raw()  # 0.1.46 只读，自动全页；旧版�
 下例的 `intent` 是 Chronos 在发送前已保存的普通证券参数：包括原账户、六位代码、市场、买卖、数量、价格、`trade_date`（YYYY-MM-DD）、`gateway_order_id`、`basket_id` 和 `idempotency_key`。同一任务同日同篮子，子单各有固定新身份。传入当天唯一匹配的 `FeeRule`、同一版本的组合及额度；`save_before_send` 必须将条件与意图一起持久化，失败就抛错停止。
 
 ```python
-def submit_child(client, intent, snapshot, traffic, rule, save_before_send, previous=None):
+def submit_child(client, binding, intent, snapshot, traffic, rule, save_before_send, previous=None):
+    if intent["account_id"] != binding.account_id:
+        raise ValueError("account binding mismatch")
+    bound_intent = dict(intent, expected_environment=binding.environment)
     condition = {
         "baseline_id": snapshot.baseline_id,
         "ledger_revision": snapshot.manifest["ledger_revision"],
@@ -274,12 +279,18 @@ def submit_child(client, intent, snapshot, traffic, rule, save_before_send, prev
         if previous.raw["reservation"]["state"] != "released":
             raise RuntimeError("previous child is not reconciled")
         condition["parent_command_id"] = previous.raw["command_id"]
-    save_before_send(intent, condition)
-    return client.submit_order(**intent, condition=condition)
+    save_before_send(bound_intent, condition)
+    return client.submit_order(**bound_intent, condition=condition)
 
-def observe_child(client, original_key):
-    return client.get_order_intent(idempotency_key=original_key)
+def observe_child(client, saved_intent):
+    return client.get_order_intent(
+        account_id=saved_intent["account_id"],
+        expected_environment=saved_intent["expected_environment"],
+        idempotency_key=saved_intent["idempotency_key"],
+    )
 ```
+
+以上示例适用 0.1.49。`expected_environment` 为 `test` 或 `production`，不改变订单意图或幂等键。已知属于旧版普通仿真的历史记录可按原调用省略此参数（仅限 TEST）。绑定不明时停止，不能改用当前选择的账户或轮试两个环境。
 
 1. 保存 `receipt.raw` 和原命令号。受理时同一账户事务核对组合与修订、设置、唯一费率和资源；记录订单、预留及意图后才允许一次发布。买入占含费金额，卖出占可卖股数。金额和命令号以字符串返回，不能用修订加一推算下一版。
 2. 只读取回：`acceptance=accepted` 仅代表登记。检查 `publication`：`published` 有 Stream ID，不代表成交；`registered_not_dispatched`、`dispatch_unknown` 均停。超时、404 或 409 都不能换键补发。相同原键异文冲突，相同已受理请求可识别原命令；恢复任务用 GET，不重新 POST。

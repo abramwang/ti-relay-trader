@@ -13,10 +13,24 @@ python -m pip install -e sdk/python
 Internal package install:
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.48.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.49.tar.gz"
 ```
 
-## Conditional securities orders (0.1.48)
+## Conditional securities orders (0.1.49)
+
+Bind both operations to the same **configured** account and environment:
+
+```python
+scope = dict(account_id=binding.account_id, expected_environment=binding.environment)
+receipt = client.submit_order(**scope, **intent, condition=condition)
+original = client.get_order_intent(**scope, idempotency_key=intent["idempotency_key"])
+```
+
+Here `intent` excludes the scope keys. Persist the scope with the original
+intent before sending. Use that scope for recovery even after switching
+accounts. Only `test` and `production` are valid. Omitting the environment
+keeps the TEST-only behavior. It is an assertion, not an authorization or
+route selector. Never infer the environment from a receipt.
 
 Use the existing `submit_order` only after verifying both the portal and account
 capabilities `orders.conditional_submit.v1` and `orders.intent_lookup.v1`.
@@ -27,7 +41,7 @@ mapping contains `baseline_id`, decimal string `ledger_revision`, integer
 serial child, supply the prior receipt's `raw["command_id"]` as the string
 `parent_command_id` and recheck positions, cash and revisions.
 
-Read `get_order_intent(idempotency_key=key)` for the original command and
+Read `get_order_intent(**scope, idempotency_key=key)` for the original command and
 current hold. Neither acceptance nor publication proves execution. Stop on
 an unknown result, a missing record, a changed session or a mismatched book.
 Never retry as an ordinary order. This release enables serial use for the

@@ -17,6 +17,8 @@
 
 ### 证券条件单笔
 
+SDK 0.1.49 在 `submit_order(condition=...)` 和 `get_order_intent(...)` 接收同一 `account_id`、`expected_environment`。SDK 用单值 `X-Relay-Expected-Environment` 断言已选账户的环境（`test` / `production`）；旧请求无该头只允许 TEST。仅用于核对，不参与选路、幂等或 OC 消息。已启用账户的环境、Redis 环境、华鑫网关或前缀不符返回 409 `ACCOUNT_SCOPE_MISMATCH`，不会登记新单；普通 POST 不接受该头。原键取回、重读和提交回执须匹配同户、原键和精确的 `relay:<test|prod>:v1:huaxin:<account_id>:cmd.trade`。回执冲突属于执行结果不确定，不可据此重发。当前不开放实盘条件单。
+
 门户和单户必须同时声明 `orders.conditional_submit.v1`、`orders.intent_lookup.v1`。本版只对华鑫普通仿真启用。SDK 0.1.48 的[接入示例与响应字段](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#条件单笔与原命令取回)对应以下接口：
 
 - `POST /v1/orders` 使用原证券字段，显式传柜台日 YYYY-MM-DD、订单号、篮子和幂等键。顶层可选对象 `condition` 一经提供即强制核验，禁止为空或降级。含 `baseline_id`、`ledger_revision`（十进制字符串）、`policy_revision`（正整数）、`fee_rule_id`、`fee_rule_version`（正整数），续单另传前一条 `parent_command_id`（十进制字符串）。条件不进入柜台报文。

@@ -66,11 +66,12 @@ from .account_baseline import (
     QUERY_ACTIONS, read_account_baseline,
 )
 from .order_traffic import check_scope, validate_traffic
-from .conditional import CAPABILITIES as CONDITIONAL_CAPABILITIES, validate_condition, conditional_receipt, check_key
+from .conditional import (CAPABILITIES as CONDITIONAL_CAPABILITIES, ENVIRONMENT_HEADER, check_key,
+                          conditional_environment, conditional_receipt, validate_condition)
 
 
 TERMINAL_STATUSES = {"filled", "cancelled", "rejected"}
-SDK_VERSION = "0.1.48"
+SDK_VERSION = "0.1.49"
 _REFRESH_ACTIONS = {**QUERY_ACTIONS, "fees": "fee.list.query"}
 _REFRESH_RESULTS = {
     "account.asset.query": "asset_page", "account.positions.query": "position_page",
@@ -2677,14 +2678,16 @@ class RelayClient:
 
         return self._request("GET", "/v1/meridian/market/etf-pcf-status")
 
-    def get_order_intent(self, *, idempotency_key: str, account_id: str | None = None) -> CommandReceipt:
+    def get_order_intent(self, *, idempotency_key: str, account_id: str | None = None,
+                         expected_environment: str | None = None) -> CommandReceipt:
         """Read an accepted conditional order, including unresolved publication. A 404 is not permission to resend."""
         account = self._resolve_account(account_id)
         check_key(account)
         check_key(idempotency_key)
+        environment = conditional_environment(expected_environment)
         data = self._request("GET", f"/v1/accounts/{parse.quote(account, safe='')}/order-intent",
-                             headers={"Idempotency-Key": idempotency_key})
-        return conditional_receipt(data, account, idempotency_key)
+                             headers={"Idempotency-Key": idempotency_key, ENVIRONMENT_HEADER: environment})
+        return conditional_receipt(data, account, idempotency_key, expected_environment=environment)
 
     def submit_order(
         self,
@@ -2708,16 +2711,20 @@ class RelayClient:
         parent_order_id: str | None = None,
         t0_order_group_id: str | None = None,
         condition: Mapping[str, Any] | None = None,
+        expected_environment: str | None = None,
     ) -> CommandReceipt:
         account_id = self._resolve_account(account_id)
+        if condition is None and expected_environment is not None:
+            raise ValueError("expected_environment requires an order condition")
         if condition is not None:
+            environment = conditional_environment(expected_environment)
             for key in (account_id, gateway_order_id, basket_id, idempotency_key):
                 check_key(key)
             condition = validate_condition(condition)
             if not trade_date or canonical_date(trade_date) != trade_date:
                 raise ValueError("conditional order needs explicit YYYY-MM-DD trade_date")
             self.require_capabilities(*CONDITIONAL_CAPABILITIES)
-            selected = self.get_account_status(account_id, expected_environment="test",
+            selected = self.get_account_status(account_id, expected_environment=environment,
                                                required_capabilities=CONDITIONAL_CAPABILITIES)
             if (selected.status != "ok" or selected.account.broker_id != "huaxin"
                     or selected.account.gateway_id != account_id or not selected.account.enabled
@@ -2747,9 +2754,10 @@ class RelayClient:
         }
         if condition is not None:
             payload["condition"] = condition
+            data = self._request("POST", "/v1/orders", json_body=payload,
+                                 headers={ENVIRONMENT_HEADER: environment})
+            return conditional_receipt(data, account_id, idempotency_key, payload, expected_environment=environment)
         data = self._request("POST", "/v1/orders", json_body=payload)
-        if condition is not None:
-            return conditional_receipt(data, account_id, idempotency_key, payload)
         return _require_write_receipt_action(CommandReceipt.from_dict(data), "order.submit")
 
     def submit_orders(

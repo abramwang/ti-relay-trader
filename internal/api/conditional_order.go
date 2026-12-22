@@ -17,6 +17,36 @@ import (
 
 var conditionalID = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$`)
 
+const conditionalEnvironmentHeader = "X-Relay-Expected-Environment"
+
+// Check the selected account's route. The caller's assertion never selects a
+// Redis source or grants a trading capability. Legacy callers are TEST only.
+func (s *Server) conditionalStream(account string, headers http.Header) (string, bool) {
+	values := headers.Values(conditionalEnvironmentHeader)
+	expected := config.EnvironmentTest
+	if len(values) == 1 {
+		expected = config.Environment(values[0])
+	} else if len(values) != 0 {
+		return "", false
+	}
+	route, ok := s.cfg.AccountRoute(account)
+	if !ok || expected != s.cfg.Service.Environment || route.BrokerID != "huaxin" || route.GatewayID != account {
+		return "", false
+	}
+	redisEnv := s.cfg.Redis.Env
+	if !(expected == config.EnvironmentTest && redisEnv == "test" ||
+		expected == config.EnvironmentProduction && redisEnv == "prod" && !route.Simulated) ||
+		route.StreamPrefix != "relay:"+redisEnv+":v1:huaxin:"+account {
+		return "", false
+	}
+	return route.StreamPrefix + ":cmd.trade", true
+}
+
+func matchesConditionalScope(v ledger.ConditionalReceipt, account, key, stream string) bool {
+	return v.StreamKey == stream && v.AccountID == account && v.Order.AccountID == account &&
+		v.IdempotencyKey == key && v.Order.IdempotencyKey == key
+}
+
 func (s *Server) conditionalEnabled(id string) bool {
 	return s.readOnlyProfile && s.cfg.Service.Environment == config.EnvironmentTest && s.simulationBaseline != nil &&
 		s.singleTrades != nil && s.singleTrades.Account == id && s.singleTrades.Traffic != nil && s.singleTrades.Lookup != nil && s.feeReader() != nil
@@ -26,6 +56,11 @@ func (s *Server) handleOrderIntent(w http.ResponseWriter, r *http.Request) {
 	account := r.PathValue("account")
 	if !s.conditionalEnabled(account) {
 		httpx.WriteNotFound(w, r)
+		return
+	}
+	stream, ok := s.conditionalStream(account, r.Header)
+	if !ok {
+		httpx.WriteError(w, r, http.StatusConflict, "ACCOUNT_SCOPE_MISMATCH", "conditional account route mismatch", nil)
 		return
 	}
 	key := r.Header.Get("Idempotency-Key")
@@ -42,12 +77,21 @@ func (s *Server) handleOrderIntent(w http.ResponseWriter, r *http.Request) {
 		s.writeOrderError(w, r, err)
 		return
 	}
+	if !matchesConditionalScope(receipt, account, key, stream) {
+		s.writeOrderError(w, r, ledger.ErrSecuritiesCommandUncertain)
+		return
+	}
 	httpx.WriteOK(w, r, 200, receipt)
 }
 
 func (s *Server) submitConditional(w http.ResponseWriter, r *http.Request, req trading.SubmitOrderRequest, raw json.RawMessage) {
 	if !s.conditionalEnabled(req.AccountID) {
 		s.writeOrderError(w, r, orderflow.ErrTradingDisabled)
+		return
+	}
+	stream, ok := s.conditionalStream(req.AccountID, r.Header)
+	if !ok {
+		httpx.WriteError(w, r, http.StatusConflict, "ACCOUNT_SCOPE_MISMATCH", "conditional account route mismatch", nil)
 		return
 	}
 	var c ledger.OrderCondition
@@ -70,6 +114,10 @@ func (s *Server) submitConditional(w http.ResponseWriter, r *http.Request, req t
 	lookup := s.singleTrades.Lookup
 	existing, err := lookup(r.Context(), req.AccountID, req.IdempotencyKey)
 	if err == nil {
+		if !matchesConditionalScope(existing, req.AccountID, req.IdempotencyKey, stream) {
+			s.writeOrderError(w, r, ledger.ErrSecuritiesCommandUncertain)
+			return
+		}
 		if existing.Order != req || existing.Condition != c {
 			s.writeOrderError(w, r, orderflow.ErrIdempotencyConflict)
 			return
@@ -110,7 +158,8 @@ func (s *Server) submitConditional(w http.ResponseWriter, r *http.Request, req t
 		return
 	}
 	accepted, err := lookup(r.Context(), req.AccountID, req.IdempotencyKey)
-	if err != nil || accepted.MessageID != result.MessageID || accepted.Order != req || accepted.Condition != c {
+	if err != nil || !matchesConditionalScope(accepted, req.AccountID, req.IdempotencyKey, stream) ||
+		accepted.MessageID != result.MessageID || accepted.Order != req || accepted.Condition != c {
 		s.writeOrderError(w, r, ledger.ErrSecuritiesCommandUncertain)
 		return
 	}

@@ -2,12 +2,24 @@
 
 ## 下载与校验
 
-从当前服务下载 [relay-sdk 0.1.48](/sdk/relay-sdk-0.1.48.tar.gz) 和 [SHA256 文件](/sdk/relay-sdk-0.1.48.tar.gz.sha256)。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
+从当前服务下载 [relay-sdk 0.1.49](/sdk/relay-sdk-0.1.49.tar.gz) 和 [SHA256 文件](/sdk/relay-sdk-0.1.49.tar.gz.sha256)。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
 
 ```bash
-sha256sum -c relay-sdk-0.1.48.tar.gz.sha256
-python -m pip install ./relay-sdk-0.1.48.tar.gz
+sha256sum -c relay-sdk-0.1.49.tar.gz.sha256
+python -m pip install ./relay-sdk-0.1.49.tar.gz
 ```
+
+## 条件单与原键查询
+
+从同一份策略配置取得账户和预期环境，发单前随原键保存。恢复时使用原绑定，即使终端已切换账户。
+
+```python
+scope = dict(account_id=binding.account_id, expected_environment=binding.environment)
+receipt = client.submit_order(**scope, **intent, condition=condition)
+original = client.get_order_intent(**scope, idempotency_key=intent["idempotency_key"])
+```
+
+`intent` 不重复放入绑定字段。预期环境只接受 `test` 或 `production`，省略仍限仿真。只在门户和单户都声明条件单与原键查询能力时提交，不因传参开通实盘。取回失败、路由不符或结果未知时核查原键，不换键重发。
 
 ## 查询持仓
 

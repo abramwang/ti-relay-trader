@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.49
+
+- Bind conditional submission and original-key lookup to the caller's
+  `expected_environment` and Huaxin account route. Omission stays TEST-only.
+  No change to ordinary orders or server account permissions.
+
 ## 0.1.48
 
 - Optional `submit_order(condition=...)` for serial, single-account Huaxin
