@@ -26,6 +26,7 @@ type TestBaselineSources struct {
 	CounterSessionID     string                                  `json:"counter_session_id,omitempty"`
 	ConnectionGeneration int64                                   `json:"connection_generation,omitempty"`
 	HeartbeatRechecked   bool                                    `json:"heartbeat_rechecked,omitempty"`
+	HeartbeatRechecks    int                                     `json:"heartbeat_recheck_attempts,omitempty"`
 	TradeDate            string                                  `json:"trade_date,omitempty"`
 	SourceSHA256         string                                  `json:"source_sha256"`
 	Problems             []string                                `json:"problems"`
@@ -111,49 +112,8 @@ func ReviewTestBaselineSample(ctx context.Context, cfg config.Config, account st
 			return TestBaselineSources{}, err
 		}
 	}
-	// Heartbeats are moving, not a sixth static command/result history. Check
-	// latest identity, freshness and receipt using the standard query rules.
-	var hb TestQueryReport
-	guard := querySessionGuard{snapshotDay: timeutil.Now().Format(time.DateOnly)}
-	var observed queryBoundary
-	problem := hb.verifyIntake(ctx, cfg, q, conn, binding, guard, &observed)
-	// A new intent can invalidate this read even without an XADD. Reuse the
-	// fresh view for heartbeat catch-up, never for replacing the observations.
-	fresh, _, nextBinding, closeFresh, err := openTestReceiptReview(ctx, cfg, account)
-	if err != nil {
+	if err := result.reviewBaselineIntake(ctx, cfg, q, conn, binding); err != nil {
 		return TestBaselineSources{}, err
-	}
-	defer closeFresh()
-	if nextBinding != binding || !q.SameLedger(fresh.ProfileReview) {
-		return TestBaselineSources{}, ledger.ErrLedgerCaptureBinding
-	}
-	result.RevisionAfter, err = fresh.BaselineRevision(ctx)
-	if err != nil {
-		return TestBaselineSources{}, err
-	}
-	if result.RevisionBefore != result.RevisionAfter {
-		result.Problems = append(result.Problems, "ledger_revision_changed_during_review")
-	}
-	if problem == "hb_not_caught_up" {
-		result.HeartbeatRechecked = true
-		hb, problem = recheckBaselineHeartbeat(ctx, cfg, q, fresh, conn, binding, guard, observed)
-	}
-	if problem != "" {
-		result.Problems = append(result.Problems, problem)
-	} else {
-		result.HeartbeatID, result.TradeDate = hb.HeartbeatID, hb.counterDay
-		result.CounterSessionID = hb.session
-		view := q
-		if result.HeartbeatRechecked {
-			view = fresh
-		}
-		b, err := view.Boundary(ctx, a.StreamPrefix+":"+SuffixHB)
-		identity, _, valid := sampleIdentity([]byte(b.Body))
-		if err != nil || b.ArchiveID != hb.HeartbeatID || !valid || identity.Session != hb.session || identity.Day != hb.counterDay || identity.Generation != hb.generation {
-			result.Problems = append(result.Problems, "heartbeat_context_unverified")
-		} else {
-			result.ConnectionGeneration = identity.Generation
-		}
 	}
 	for n, b := range boundaries {
 		h := &result.History[n]
@@ -186,34 +146,87 @@ func ReviewTestBaselineSample(ctx context.Context, cfg config.Config, account st
 	return result, nil
 }
 
-// The history scan can outlast a heartbeat interval. Only recheck the exact
-// Redis head observed by verifyIntake, never the orders or command inventory.
-func recheckBaselineHeartbeat(ctx context.Context, cfg config.Config, q, fresh *ledger.TestReceiptQuery, conn *redis.Conn, binding string, guard querySessionGuard, observed queryBoundary) (TestQueryReport, string) {
-	a := cfg.Accounts[0]
-	b, err := q.Boundary(ctx, a.StreamPrefix+":"+SuffixHB)
-	if err != nil || b.ArchiveID == "" {
-		return TestQueryReport{}, "hb_checkpoint_unverified"
+// Keep the history snapshot pinned. Only the revision and the exact observed
+// heartbeat may be checked in a new read-only transaction.
+func (r *TestBaselineSources) reviewBaselineIntake(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, conn *redis.Conn, binding string) error {
+	var hb TestQueryReport
+	var observed queryIntake
+	guard := querySessionGuard{snapshotDay: timeutil.Now().Format(time.DateOnly)}
+	problem := hb.verifyIntake(ctx, cfg, q, conn, binding, guard, &observed)
+	archive := observed.archivedHeartbeat
+	readFresh := func() error {
+		// A new intent can invalidate the review even without an XADD.
+		fresh, _, nextBinding, closeFresh, err := openTestReceiptReview(ctx, cfg, cfg.Accounts[0].AccountID)
+		if err != nil {
+			return err
+		}
+		defer closeFresh()
+		if nextBinding != binding || !q.SameLedger(fresh.ProfileReview) {
+			return ledger.ErrLedgerCaptureBinding
+		}
+		r.RevisionAfter, err = fresh.BaselineRevision(ctx)
+		if err != nil {
+			return err
+		}
+		if problem == "hb_not_caught_up" {
+			r.HeartbeatRechecked = true
+			r.HeartbeatRechecks++
+			hb, archive, problem = recheckBaselineHeartbeat(ctx, cfg, fresh, conn, binding, guard, observed)
+		}
+		return nil
 	}
+	if err := readFresh(); err != nil {
+		return err
+	}
+	// The receiver may still be committing this exact entry. Release the
+	// fresh view before waiting once; never chase a moving Redis tail.
+	if problem == "hb_not_caught_up" && r.RevisionBefore == r.RevisionAfter && waitRefresh(ctx) {
+		if err := readFresh(); err != nil {
+			return err
+		}
+	}
+	if r.RevisionBefore != r.RevisionAfter {
+		r.Problems = append(r.Problems, "ledger_revision_changed_during_review")
+	}
+	if problem != "" {
+		r.Problems = append(r.Problems, problem)
+		return nil
+	}
+	identity, _, valid := sampleIdentity([]byte(archive.Body))
+	if archive.ArchiveID != hb.HeartbeatID || !valid || identity.Session != hb.session || identity.Day != hb.counterDay || identity.Generation != hb.generation {
+		r.Problems = append(r.Problems, "heartbeat_context_unverified")
+		return nil
+	}
+	r.HeartbeatID, r.TradeDate = hb.HeartbeatID, hb.counterDay
+	r.CounterSessionID, r.ConnectionGeneration = hb.session, identity.Generation
+	return nil
+}
+
+func recheckBaselineHeartbeat(ctx context.Context, cfg config.Config, fresh *ledger.TestReceiptQuery, conn *redis.Conn, binding string, guard querySessionGuard, observed queryIntake) (TestQueryReport, ledger.ProfileBoundary, string) {
+	a := cfg.Accounts[0]
+	b := observed.archivedHeartbeat
 	// The original checkpoint and its Redis bytes were anchored before
 	// hb_not_caught_up. Never borrow a replacement session's readiness.
 	rows := []redis.XMessage{{ID: b.ArchiveID, Values: map[string]any{"body": b.Body}}}
 	old, _, err := profileHeartbeat(cfg, a, rows, time.Now())
-	if err != nil || old.CounterSessionID == "" || old.ManagedAccountID != a.AccountID || old.tradeDate != guard.snapshotDay {
-		return TestQueryReport{}, "hb_checkpoint_unverified"
+	if err != nil || b.ArchiveID == "" || old.CounterSessionID == "" || old.ManagedAccountID != a.AccountID || old.tradeDate != guard.snapshotDay {
+		return TestQueryReport{}, ledger.ProfileBoundary{}, "hb_checkpoint_unverified"
 	}
 	guard.session = old.CounterSessionID
 	var hb TestQueryReport
-	var current queryBoundary
-	if problem := hb.verifyIntake(ctx, cfg, fresh, conn, binding, guard, &current); problem != "" {
-		return TestQueryReport{}, problem
+	var current queryIntake
+	problem := hb.verifyIntake(ctx, cfg, fresh, conn, binding, guard, &current)
+	if problem == "" && old.loginGeneration != hb.generation {
+		problem = "heartbeat_generation_changed"
 	}
-	if old.loginGeneration != hb.generation {
-		return TestQueryReport{}, "heartbeat_generation_changed"
+	return hb, current.archivedHeartbeat, observed.recheckProblem(current.queryBoundary, guard.snapshotDay, problem)
+}
+
+func (target queryBoundary) recheckProblem(current queryBoundary, day, problem string) string {
+	if (problem == "" || problem == "hb_not_caught_up") && (current != target || timeutil.Now().Format(time.DateOnly) != day) {
+		return "query_boundary_changed"
 	}
-	if current != observed || timeutil.Now().Format(time.DateOnly) != guard.snapshotDay {
-		return TestQueryReport{}, "query_boundary_changed"
-	}
-	return hb, ""
+	return problem
 }
 
 func baselineHistoryBoundary(ctx context.Context, conn *redis.Conn, cfg config.Config, key string, command bool) ProfileHistory {

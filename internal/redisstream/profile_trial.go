@@ -116,7 +116,7 @@ func CheckTestTrialBoundary(ctx context.Context, db *sql.DB, cfg config.Config, 
 		}
 	}
 	var query TestQueryReport
-	if problem := query.verifyIntake(ctx, cfg, q, conn, binding, querySessionGuard{}, &queryBoundary{}); problem != "" {
+	if problem := query.verifyIntake(ctx, cfg, q, conn, binding, querySessionGuard{}, &queryIntake{}); problem != "" {
 		return nil, errors.New("trial intake: " + problem)
 	}
 	b.Session, b.HeartbeatID = query.session, query.HeartbeatID

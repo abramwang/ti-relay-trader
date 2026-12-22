@@ -172,6 +172,13 @@ type queryBoundary struct {
 	heartbeatID, heartbeatSHA string
 }
 
+// Keep the PG observation separate from the Redis target. An intake recheck
+// may see the checkpoint catch up, but must never substitute a new target.
+type queryIntake struct {
+	queryBoundary
+	archivedHeartbeat ledger.ProfileBoundary
+}
+
 func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error, guard querySessionGuard) TestQueryReport {
 	var boundary queryBoundary
 	r := probeTestQueryOnce(ctx, cfg, account, batch, kind, execute, verify, guard, &boundary)
@@ -294,15 +301,15 @@ func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, 
 		conn.PTTL(ctx, streams.CmdQuery).Val() != -1 {
 		return r.block("command_boundary_changed")
 	}
-	boundary := queryBoundary{source: proof, commands: history}
-	problem := r.verifyIntake(ctx, cfg, q, conn, binding, guard, &boundary)
+	intake := queryIntake{queryBoundary: queryBoundary{source: proof, commands: history}}
+	problem := r.verifyIntake(ctx, cfg, q, conn, binding, guard, &intake)
 	if problem != "" {
 		if problem == "hb_not_caught_up" && priorBoundary.source == "" {
-			*priorBoundary = boundary
+			*priorBoundary = intake.queryBoundary
 		}
 		return r.block(problem)
 	}
-	if priorBoundary.source != "" && *priorBoundary != boundary {
+	if priorBoundary.source != "" && *priorBoundary != intake.queryBoundary {
 		return r.block("query_boundary_changed")
 	}
 	if p := prior.pageSource; p.Generation != 0 && (p.Generation != r.generation || p.Session != r.session || p.Day != r.counterDay) {
@@ -347,7 +354,7 @@ func sameOrdersSession(ctx context.Context, cfg config.Config, conn *redis.Conn,
 	return true
 }
 
-func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, conn *redis.Conn, binding string, guard querySessionGuard, boundary *queryBoundary) string {
+func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, conn *redis.Conn, binding string, guard querySessionGuard, boundary *queryIntake) string {
 	a := cfg.Accounts[0]
 	for _, role := range []string{SuffixReply, SuffixHB} {
 		key := a.StreamPrefix + ":" + role
@@ -400,6 +407,7 @@ func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q
 		}
 		body, _ := bodyString(rows[0].Values["body"])
 		boundary.heartbeatID, boundary.heartbeatSHA = rows[0].ID, profileDigest(body)
+		boundary.archivedHeartbeat = b
 		if rows[0].ID != b.ArchiveID {
 			order, err := ledger.CompareCurrentBaselineStreamIDs(rows[0].ID, b.ArchiveID)
 			anchor := ledgerStreamCursor{name: key, lastID: b.ArchiveID, anchor: profileDigest(b.Body)}

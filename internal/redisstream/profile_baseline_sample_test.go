@@ -1,6 +1,36 @@
 package redisstream
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"ti-relay-trader/internal/timeutil"
+)
+
+func TestBaselineSampleRecheckPinsOriginalHead(t *testing.T) {
+	today := timeutil.Now().Format(time.DateOnly)
+	target := queryBoundary{replyID: "2-0", heartbeatID: "3-0", heartbeatSHA: "a"}
+	for _, problem := range []string{"", "hb_not_caught_up"} {
+		if got := target.recheckProblem(target, today, problem); got != problem {
+			t.Fatalf("same head: %q", got)
+		}
+		for _, next := range []queryBoundary{
+			{replyID: "2-0", heartbeatID: "4-0", heartbeatSHA: "a"},
+			{replyID: "2-0", heartbeatID: "3-0", heartbeatSHA: "b"},
+			{replyID: "2-1", heartbeatID: "3-0", heartbeatSHA: "a"},
+		} {
+			if got := target.recheckProblem(next, today, problem); got != "query_boundary_changed" {
+				t.Fatalf("moving target treated as %q", got)
+			}
+		}
+		if target.recheckProblem(target, "", problem) != "query_boundary_changed" {
+			t.Fatal("recheck crossed the snapshot day")
+		}
+	}
+	if got := target.recheckProblem(queryBoundary{}, today, "hb_head_unverified"); got != "hb_head_unverified" {
+		t.Fatal("lost original verification failure", got)
+	}
+}
 
 func TestBaselineSamplePageContext(t *testing.T) {
 	x := TestSampleQuery{}

@@ -120,7 +120,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	}
 	today := timeutil.Now().Format("20060102")
 	generation := 4
-	pulseSession := func(day, session string) string {
+	publishPulse := func(day, session string) string {
 		m := cache.XRevRangeN(ctx, streams.HB, "+", "-", 1).Val()[0]
 		var wire map[string]any
 		if err := json.Unmarshal([]byte(m.Values["body"].(string)), &wire); err != nil {
@@ -136,10 +136,17 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		if e != nil {
 			t.Fatal(e)
 		}
+		return entry
+	}
+	waitPulse := func(entry string) {
 		waitProfile(t, "verified day", func() bool {
 			cp, e := repo.GetStreamCheckpoint(ctx, streams.HB)
 			return e == nil && cp.LastStreamID == entry
 		})
+	}
+	pulseSession := func(day, session string) string {
+		entry := publishPulse(day, session)
+		waitPulse(entry)
 		return entry
 	}
 	pulse := func(day string) { pulseSession(day, "s"+id) }
@@ -150,16 +157,25 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	}
 	pulse(today)
 	call("POST", base+"asset/refresh?trade_date="+yesterday, "old", "", 400)
+	observedAt := timeutil.Now().Format(time.RFC3339Nano)
 	results := []struct{ kind, action, page, payload string }{
 		{"asset", "account.asset.query", "asset_page", fmt.Sprintf(`{"account":{"account_id":%q,"cash_total":800,"cash_available":701,"net_asset":889}}`, id)},
 		{"fills", "fill.list.query", "fill_page", `{"items":[]}`},
-		{"orders", "order.list.query", "order_page", `{"items":[]}`},
+		{"orders", "order.list.query", "order_page", fmt.Sprintf(`{"items":[{"gateway_order_id":"sample-filled","symbol":"600002","exchange":"SH",
+			"trade_side":"B","business_type":"S","limit_price":9.54,"order_qty":100,"cum_filled_qty":100,
+			"gateway_status":"filled","trade_date":%q,"created_at":%q}]}`, today, observedAt)},
+		{"fills", "fill.list.query", "fill_page", fmt.Sprintf(`{"items":[{"fill_id":"sample-match","gateway_order_id":"sample-filled",
+			"symbol":"600002","exchange":"SH","trade_side":"B","price":9.54,"qty":100,"matched_at":%q}]}`, observedAt)},
 		{"positions", "account.positions.query", "position_page", `{"items":[]}`},
 		{"fees", "fee.list.query", "fee_page", `{"items":[]}`},
 	}
 	queries := map[string]string{}
 	for i, item := range results {
 		path, key := base+item.kind+"/refresh", "sdk-"+item.kind
+		legacy := item.kind == "fills" && queries["legacy-fills"] == ""
+		if legacy {
+			key = "legacy-fills"
+		}
 		if i == 0 {
 			key = "" // ordinary SDK client, no header
 		}
@@ -170,7 +186,11 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 			t.Fatal(err)
 		}
 		p := out.Data
-		queries[item.kind] = p.MessageID
+		if legacy {
+			queries["legacy-fills"] = p.MessageID
+		} else {
+			queries[item.kind] = p.MessageID
+		}
 		if p.RequestID == "" || key != "" && p.RequestID != key || p.AccountID != id || p.Action != item.action ||
 			p.Replayed || p.MessageID == "" || p.StreamKey != streams.CmdQuery || p.StreamID == "" {
 			t.Fatal(raw)
@@ -204,7 +224,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 			"origin_message_id":%q,"request_id":%q,"action":%q,"result_type":%q,"produced_at":%q,
 			"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},
 			"status":"completed","chunk":{"is_last":true},"payload":%s}`, "r-"+p.MessageID, p.MessageID, p.RequestID, p.Action, item.page, time.Now().Format(time.RFC3339Nano), id, id, item.payload)
-		if item.kind != "fills" {
+		if !legacy {
 			// Relay correlates by request ID. Huaxin's indexed replies can
 			// instead correlate by the originating command's message ID.
 			correlation := cmd.MessageID
@@ -263,7 +283,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	}
 	pulse(today)
 	current := review()
-	if len(current.Problems) != 0 || current.HeartbeatID == "" || len(current.Unobserved) != 2 {
+	if len(current.Problems) != 0 || current.HeartbeatID == "" || current.HeartbeatRechecks != 0 || len(current.Unobserved) != 2 {
 		t.Fatal("unexpected evidence", current, current.Commands)
 	}
 	pair := redisstream.TestBaselineSampleIDs{Asset: queries["asset"], Positions: queries["positions"]}
@@ -287,11 +307,29 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		}
 	}
 	four := pair
-	four.Orders, four.Fills = queries["orders"], queries["fills"]
+	four.Orders, four.Fills = queries["orders"], queries["legacy-fills"]
 	expanded := inspect(four)
 	if expanded.Sample.Window == nil || len(expanded.Sample.Queries) != 4 ||
 		strings.Join(expanded.Problems, ",") != "fills:sample_reply_context_unverified" {
 		t.Fatal("heartbeat supplied missing page identity", expanded.Problems, expanded.Sample)
+	}
+	four.Fills = queries["fills"]
+	indexed := inspect(four)
+	if indexed.Sample.Window == nil || len(indexed.Problems) != 0 || len(indexed.Sample.Queries) != 4 {
+		t.Fatal("indexed query set", indexed.Problems, indexed.Sample)
+	}
+	for _, page := range indexed.Sample.Queries[2:] {
+		if !page.DayMatch || !page.SessionMatch || !page.GenerationMatch || !page.Retained ||
+			page.PageIndices != "contiguous" || page.Pages != 1 || page.Rows == nil || *page.Rows != 1 {
+			t.Fatal("nonempty indexed activity missing", page)
+		}
+	}
+	var projected bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM orders o JOIN fills f USING (account_id, gateway_order_id)
+		WHERE o.account_id=$1 AND o.gateway_order_id='sample-filled' AND o.is_terminal AND f.fill_id='sample-match'
+	)`, id).Scan(&projected); err != nil || !projected {
+		t.Fatal("indexed order and fill not projected together", err)
 	}
 	for _, badID := range []string{"unknown", queries["fees"]} {
 		bad := pair
@@ -316,7 +354,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 			}
 			return h.verify(ctx, proof)
 		})
-		if err != nil || advanced == "" || !r.HeartbeatRechecked || *r.Commands != *current.Commands || r.Obligations.ReplyCursor != current.Obligations.ReplyCursor {
+		if err != nil || advanced == "" || !r.HeartbeatRechecked || r.HeartbeatRechecks != 1 || *r.Commands != *current.Commands || r.Obligations.ReplyCursor != current.Obligations.ReplyCursor {
 			t.Fatal("changed command snapshot during heartbeat check", err)
 		}
 		if session == "replacement" {
@@ -328,6 +366,29 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		}
 	}
 	pulse(today)
+	// Prevent only the isolated receiver's checkpoint commit. Readers can
+	// still verify the old anchor, but the new Redis tail is not yet evidence.
+	hold, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback()
+	if _, err := hold.ExecContext(ctx, "LOCK TABLE stream_checkpoints IN SHARE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	uncommitted := publishPulse(today, "s"+id)
+	lag := inspect(pair)
+	if !lag.HeartbeatRechecked || lag.HeartbeatRechecks != 2 || lag.HeartbeatID != "" || lag.ConnectionGeneration != 0 ||
+		!strings.Contains(strings.Join(lag.Problems, ","), "hb_not_caught_up") || lag.Sample.Queries[0].SessionMatch {
+		t.Fatal("uncommitted heartbeat accepted or retry not bounded", lag.HeartbeatRechecks, lag.Problems)
+	}
+	if err := hold.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	waitPulse(uncommitted)
+	if caught := inspect(pair); caught.HeartbeatID != uncommitted || len(caught.Problems) != 0 || caught.HeartbeatRechecks != 0 {
+		t.Fatal("committed heartbeat not recovered", caught.Problems)
+	}
 	// Same OC process and trading day; a new login may skip failed generations.
 	advanced := false
 	switched, err := redisstream.ReviewTestBaselineSources(ctx, h.receiver, id, func(ctx context.Context, proof string) error {

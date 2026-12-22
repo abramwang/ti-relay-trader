@@ -94,6 +94,8 @@ relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$A
 
 **跨心跳复核（12 月 22 日已在[普通仿真收件目录部署](RUNTIME_PROCESSES.md#12月22日普通仿真来源核对工具)）：** 逐条比对期间，Redis 可能出现已入账、但首次 PG 只读快照还看不见的新心跳。仅在原检查返回 `hb_not_caught_up` 时复用修订复查的只读视图核对原先看到的 Redis 尾条，报告 `heartbeat_rechecked=true` 表示尝试过复核，不表示成功。须匹配原账本、来源绑定、同户、会话、柜台日、回执位点、心跳 ID 及摘要；真实落后、核对时再次推进或身份变化仍保留问题。报撤、查询和回报历史仍用首次快照，不重发指令。
 
+**候选增量，未部署：** 复用每次核对过的心跳原文，避免重复扫描归档。`heartbeat_recheck_attempts` 只在复核时输出。首次复核仍落后、账本修订未变且 Redis 目标不动时，关闭复核视图，等 250 毫秒后最多再核一次。两次仍未提交报 `hb_not_caught_up`；尾条推进或摘要变化报 `query_boundary_changed` 或更具体的身份、位点错误。不能用后来的新心跳通过本次检查。四笔样本匹配不消除全历史缺口，仍须查看 `problems` 和退出码。
+
 #### 固定查询采样核对
 
 **普通仿真收件目录的 `relayctl`（`cb49317`）已支持，仍为同一只读命令。** 不指定查询时也列出 `trade_archive_day`（首次 PG 视图对应的上海归档日，不是委托交易日）。按单笔、批量和撤单分别列出精确匹配、无登记和发布冲突；批次算一条命令，异常身份另计。全历史 `commands` 和 `ledger` 不截断。复查视图比较同一账本的 `revision_before/after`，变化报 `ledger_revision_changed_during_review`。普通心跳可向前推进，但仅登记未发往 Redis 的新意图也会使本次检查失效。
