@@ -2389,7 +2389,7 @@ func (repo *Repository) GetCommandStatus(ctx context.Context, originMessageID st
 	return repo.readCommandStatus(ctx, originMessageID, nil)
 }
 
-func (repo *Repository) readCommandStatus(ctx context.Context, originMessageID string, pages *[]TestQueryPage) (CommandStatus, error) {
+func (repo *Repository) readCommandStatus(ctx context.Context, originMessageID string, pages *[]HuaxinQueryPage) (CommandStatus, error) {
 	if repo == nil || repo.exec == nil {
 		return CommandStatus{}, fmt.Errorf("%w: repository executor is nil", ErrInvalidLedgerInput)
 	}
@@ -2447,17 +2447,16 @@ func (repo *Repository) readCommandStatus(ctx context.Context, originMessageID s
 			if pageBytes > currentBaselineMaxBytes || len(result.Replies)+result.ReplayedPages >= currentBaselineMaxRows {
 				return CommandStatus{}, ErrCurrentBaselineLimit
 			}
-			replayed, valid := sequence.ObserveIndexed([]byte(original.String))
+			replayed, valid := sequence.ObserveIndexed([]byte(original.String), reply.StreamKey)
 			if !valid || sequence.first.Origin != originMessageID || sequence.first.Request != reply.RequestID ||
 				sequence.first.Action != reply.Action || sequence.first.Routing.Account != reply.AccountID ||
-				reply.StreamKey != "relay:test:v1:huaxin:"+sequence.first.Routing.Gateway+":reply" ||
 				len(result.Replies) > 0 && result.Replies[0].StreamKey != reply.StreamKey {
 				result.QueryPageProblem = "page_index_conflict"
 			} else if replayed {
 				result.ReplayedPages++
 				continue
 			} else if pages != nil {
-				*pages = append(*pages, TestQueryPage{EntryID: reply.StreamID, Body: original.String})
+				*pages = append(*pages, HuaxinQueryPage{EntryID: reply.StreamID, Body: original.String})
 			}
 		} else if reply.Status == "partial" || reply.Status == "completed" {
 			legacy = true

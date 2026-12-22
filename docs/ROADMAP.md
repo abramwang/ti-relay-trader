@@ -103,6 +103,8 @@
 
 ## C Chronos 当前账户基线
 
+**下一批待部署：[华鑫编号页同版核验](OC_HUAXIN_QUERY_EVIDENCE_20261222.md#华鑫编号页同版核验)。** TEST 与生产格式共用编号、登录、物理路由和原文重投校验；事务收件在整组完整后应用，旧版无编号底仓保留兼容。隔离回归通过。先更新主站及普通仿真收件，核对位点和固定样本；不切换生产旧收件循环、不替换定时任务包。生产实际来源只读验证、命令登记与预留仍是后续独立任务。
+
 Relay 实现，Chronos 独立验收（旧编号 CB1-CB5）。[普通仿真调仓](CHRONOS_SIMULATION_REBALANCE_RESPONSE_20261222.md)可用完整 open 编制计划，不要求昨日 close；[盘后日单收尾](TRADING_DAY_WORKFLOW.md#盘后委托自动完结)不替代基线。
 
 - 已发布：[来源核对及编号页](OC_HUAXIN_QUERY_EVIDENCE_20261222.md)、[当日基线](RUNTIME_PROCESSES.md#12月22日普通仿真当前基线发布)。限普通仿真无活动委托的现货，旧缺口单列。12 月 22 日 14:25 [Relay 双页长复读及摘要](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日当前基线联调)通过，Chronos 仅验过期。C4 固定版本复读、外部变更失效单独验证；Chronos 用标准接口按需刷新，不预约人工采集。

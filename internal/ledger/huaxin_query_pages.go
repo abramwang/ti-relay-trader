@@ -37,7 +37,7 @@ type huaxinPageKey struct {
 
 // ObserveIndexed accepts only the new envelope. Legacy unnumbered replies
 // remain readable separately, but cannot fill a hole in a numbered series.
-func (s *HuaxinQueryPages) ObserveIndexed(raw []byte) (replayed, valid bool) {
+func (s *HuaxinQueryPages) ObserveIndexed(raw []byte, replyStream string) (replayed, valid bool) {
 	var p struct {
 		huaxinPageKey
 		Protocol   string    `json:"protocol"`
@@ -55,7 +55,9 @@ func (s *HuaxinQueryPages) ObserveIndexed(raw []byte) (replayed, valid bool) {
 		Adapter map[string]json.RawMessage `json:"adapter_context"`
 	}
 	if ValidateCurrentBaselineSourceJSON(raw) != nil || json.Unmarshal(raw, &p) != nil ||
-		p.Protocol != "relay.stream.v1" || p.Type != "reply" || p.Routing.Broker != "huaxin" || p.Routing.Env != "test" ||
+		p.Protocol != "relay.stream.v1" || p.Type != "reply" || p.Routing.Broker != "huaxin" ||
+		(p.Routing.Env != "test" && p.Routing.Env != "prod") ||
+		replyStream != "relay:"+p.Routing.Env+":v1:huaxin:"+p.Routing.Gateway+":reply" ||
 		!validBaselineText(p.Routing.Account) || !validBaselineText(p.Routing.Gateway) ||
 		!validBaselineText(p.ID) || !validBaselineText(p.Origin) || !validBaselineText(p.Request) ||
 		!validBaselineText(p.Session) || p.Generation <= 0 || p.ProducedAt.IsZero() ||
@@ -66,6 +68,18 @@ func (s *HuaxinQueryPages) ObserveIndexed(raw []byte) (replayed, valid bool) {
 	}
 	if day, err := time.Parse("20060102", p.Day); err != nil || day.Year() == 0 {
 		return false, false
+	}
+	// The decoder has already validated the JSON. A missing or null
+	// collection is not evidence of a complete empty result.
+	switch p.Result {
+	case "position_page", "order_page", "fill_page":
+		if items := p.Payload["items"]; len(items) == 0 || items[0] != '[' {
+			return false, false
+		}
+	case "asset_page":
+		if account := p.Payload["account"]; len(account) == 0 || account[0] != '{' {
+			return false, false
+		}
 	}
 	// Mirrors, when present, cannot contradict or supply a missing header.
 	for _, m := range []map[string]json.RawMessage{p.Payload, p.Adapter} {
@@ -94,7 +108,7 @@ func (s *HuaxinQueryPages) ObserveIndexed(raw []byte) (replayed, valid bool) {
 	return false, true
 }
 
-type TestQueryPage struct {
+type HuaxinQueryPage struct {
 	EntryID, Body string
 	SentAt        time.Time
 }
@@ -102,7 +116,7 @@ type TestQueryPage struct {
 // Position snapshots compare the job's logical terminal count to the
 // archive. Only exact, numbered retransmissions may be removed from that
 // comparison. Missing evidence is not an empty successful query.
-func (s *HuaxinQueryPages) logicalArchive(rows []baselineRawReply) []baselineRawReply {
+func (s *HuaxinQueryPages) logicalArchive(rows []baselineRawReply, stream string) []baselineRawReply {
 	var result []baselineRawReply
 	for i, row := range rows {
 		var page struct {
@@ -122,7 +136,7 @@ func (s *HuaxinQueryPages) logicalArchive(rows []baselineRawReply) []baselineRaw
 		if i > 0 && s.seen == nil {
 			return nil
 		}
-		replay, valid := s.ObserveIndexed(row.Body)
+		replay, valid := s.ObserveIndexed(row.Body, stream)
 		if !valid {
 			return nil
 		}
@@ -181,11 +195,12 @@ func (s HuaxinQueryPages) commandTime(ctx context.Context, db currentBaselineRea
 	return cmd.Sent, nil
 }
 
-// TestQueryProjection runs in the receiver's current transaction. On an
+// HuaxinQueryProjection runs in the receiver's current transaction. On an
 // unnumbered legacy result pages is empty. Never return an incomplete set
 // for projection, or reapply a terminal page already delivered earlier.
-func (repo *Repository) TestQueryProjection(ctx context.Context, origin, stream, entry string) (pages []TestQueryPage, replayed bool, err error) {
-	if !strings.HasPrefix(stream, "relay:test:v1:huaxin:") || !strings.HasSuffix(stream, ":reply") {
+func (repo *Repository) HuaxinQueryProjection(ctx context.Context, origin, stream, entry string) (pages []HuaxinQueryPage, replayed bool, err error) {
+	if _, ok := repo.exec.(*sql.Tx); !ok || !strings.HasSuffix(stream, ":reply") ||
+		(!strings.HasPrefix(stream, "relay:test:v1:huaxin:") && !strings.HasPrefix(stream, "relay:prod:v1:huaxin:")) {
 		return nil, false, ErrLedgerCaptureBinding
 	}
 	status, err := repo.readCommandStatus(ctx, origin, &pages)

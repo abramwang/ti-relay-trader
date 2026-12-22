@@ -215,7 +215,7 @@ type baselineRawReply struct {
 	Body       []byte
 	ParseError string
 	ReceivedAt time.Time
-	login      *huaxinPageKey // Only after checking all numbered TEST pages.
+	login      *huaxinPageKey // Only after checking all numbered Huaxin pages.
 }
 
 type captureReplyHeader struct {
@@ -301,9 +301,9 @@ func (repo *Repository) readPositionBaseline(ctx context.Context, query Position
 	if err != nil {
 		return PositionBaselinePage{}, err
 	}
-	var captureScope, closeScope, stream string
+	var captureScope, closeScope string
 	if g := query.Group; g != nil {
-		captureScope, closeScope, stream = g.CaptureScope, g.CloseScope, g.Route.ReplyStream
+		captureScope, closeScope = g.CaptureScope, g.CloseScope
 		if !snapshotScopeMatches(brokerSnapshot, captureScope) || !snapshotScopeMatches(closeSnapshot, closeScope) {
 			return PositionBaselinePage{}, ErrJobRunScopeConflict
 		}
@@ -322,7 +322,7 @@ func (repo *Repository) readPositionBaseline(ctx context.Context, query Position
 	if err != nil {
 		return PositionBaselinePage{}, err
 	}
-	replies, assetReplies, err := loadBaselineArchives(ctx, q, query.AccountID, captureJob, stream)
+	replies, assetReplies, err := loadBaselineArchives(ctx, q, query, captureJob)
 	if err != nil {
 		return PositionBaselinePage{}, err
 	}
@@ -343,7 +343,14 @@ func (repo *Repository) readPositionBaseline(ctx context.Context, query Position
 	return paginatePositionBaseline(page, query)
 }
 
-func loadBaselineArchives(ctx context.Context, q Queryer, accountID string, job baselineJobReport, stream string) (positions, assets []baselineRawReply, err error) {
+func loadBaselineArchives(ctx context.Context, q Queryer, query PositionBaselineQuery, job baselineJobReport) (positions, assets []baselineRawReply, err error) {
+	accountID := query.AccountID
+	var stream string
+	if query.Group != nil {
+		stream = query.Group.Route.ReplyStream
+	} else if query.Environment == "production" && query.BrokerID == "huaxin" {
+		stream = "relay:prod:v1:huaxin:" + query.GatewayID + ":reply"
+	}
 	var terms captureQueryTerminals
 	for _, account := range job.Accounts {
 		if account.AccountID == accountID {
@@ -455,30 +462,53 @@ func loadRoutedBaselineReplies(ctx context.Context, q Queryer, accountID, messag
 	args := []any{accountID, messageID, positionBaselineMaxReplies + 1}
 	if stream != "" {
 		// Do not filter away an unexpected page with the same message identity.
-		fields = "body_text, CASE WHEN stream_key=$4 AND direction='out' THEN COALESCE(parse_error,'') ELSE 'unexpected stream' END"
+		body := "body_text"
+		if strings.HasPrefix(stream, "relay:prod:v1:huaxin:") {
+			// Legacy production archives may only have JSONB. Never reconstruct
+			// numbered pages from it: replay equality requires original bytes.
+			body = `CASE WHEN (body->'chunk') ? 'index' THEN body_text ELSE body::text END`
+		}
+		fields = body + ", CASE WHEN stream_key=$4 AND direction='out' THEN COALESCE(parse_error,'') ELSE 'unexpected stream' END"
 		args = append(args, stream)
 	}
-	rows, err := q.QueryContext(ctx, `SELECT `+fields+`,received_at FROM raw_stream_messages WHERE account_id=$1 AND origin_message_id=$2 AND stream_role='reply' ORDER BY received_at,raw_message_pk LIMIT $3`, args...)
+	// Detect legacy-only archives without decoding thousands of position
+	// rows a second time. Even one indexed page requires checking the whole set.
+	rows, err := q.QueryContext(ctx, `SELECT `+fields+`,received_at,COALESCE((body->'chunk') ? 'index',false)
+		FROM raw_stream_messages WHERE account_id=$1 AND origin_message_id=$2 AND stream_role='reply' ORDER BY received_at,raw_message_pk LIMIT $3`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []baselineRawReply
+	var numbered bool
 	for rows.Next() {
 		var row baselineRawReply
-		if err := rows.Scan(&row.Body, &row.ParseError, &row.ReceivedAt); err != nil {
+		var indexed bool
+		if err := rows.Scan(&row.Body, &row.ParseError, &row.ReceivedAt, &indexed); err != nil {
 			return nil, err
 		}
+		numbered = numbered || indexed
 		out = append(out, row)
 	}
 	if len(out) > positionBaselineMaxReplies {
 		return nil, ErrPositionBaselineTooLarge
 	}
-	if strings.HasPrefix(stream, "relay:test:v1:huaxin:") {
-		var sequence HuaxinQueryPages
-		out = sequence.logicalArchive(out)
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	if numbered && (strings.HasPrefix(stream, "relay:test:v1:huaxin:") || strings.HasPrefix(stream, "relay:prod:v1:huaxin:")) {
+		var sequence HuaxinQueryPages
+		out = sequence.logicalArchive(out, stream)
+		reader, ok := q.(currentBaselineReader)
+		if !ok || len(out) == 0 || !sequence.final || sequence.first.Origin != messageID || sequence.first.Routing.Account != accountID {
+			return nil, nil
+		}
+		sent, err := sequence.commandTime(ctx, reader, stream)
+		if err != nil || sent.IsZero() {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // Snapshot publication also occurs through the settlement API outside cron.

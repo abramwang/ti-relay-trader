@@ -9,9 +9,9 @@ import (
 // Unlike close, open captures and values the account in a single run. Its
 // quantities must be provable even on the first day of an account's history.
 func readOpeningBaseline(ctx context.Context, db Queryer, query PositionBaselineQuery) (PositionBaselinePage, error) {
-	var scope, stream string
+	var scope string
 	if g := query.Group; g != nil {
-		scope, stream = g.OpenScope, g.Route.ReplyStream
+		scope = g.OpenScope
 	} else if query.Environment != "production" {
 		return PositionBaselinePage{}, ErrInvalidLedgerInput
 	}
@@ -26,7 +26,7 @@ func readOpeningBaseline(ctx context.Context, db Queryer, query PositionBaseline
 	if err != nil {
 		return PositionBaselinePage{}, err
 	}
-	positions, assets, err := loadBaselineArchives(ctx, db, query.AccountID, job, stream)
+	positions, assets, err := loadBaselineArchives(ctx, db, query, job)
 	if err != nil {
 		return PositionBaselinePage{}, err
 	}

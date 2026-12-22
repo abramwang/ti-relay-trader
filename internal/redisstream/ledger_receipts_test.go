@@ -163,6 +163,85 @@ func TestCurrentAccountBaselineReceiptObservedSourceGuards(t *testing.T) {
 	}
 }
 
+func TestCurrentAccountBaselineReceiptNumberedHuaxin(t *testing.T) {
+	raw, err := os.ReadFile("../../testdata/fixtures/huaxin_query_source_20261222.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for env, wire := range map[string]string{"test": "test", "production": "prod"} {
+		t.Run(env, func(t *testing.T) {
+			db, ctx := receiptTestDB(t)
+			b := receiverBinding()
+			b.Environment, b.Role, b.AccountID, b.GatewayID = env, "reply", "00000000", "00000000"
+			stream, err := b.Stream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts := strings.Split(strings.ReplaceAll(string(raw), `"env":"test"`, `"env":"`+wire+`"`), "\n")
+			for i, line := range []int{1, 7} {
+				var cmd CommandEnvelope
+				if err := json.Unmarshal([]byte(parts[line]), &cmd); err != nil {
+					t.Fatal(err)
+				}
+				err := ledger.NewRepository(db).ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{
+					StreamRef: ledger.StreamRef{Key: strings.TrimSuffix(stream, ":reply") + ":cmd.query", ID: fmt.Sprintf("%d-0", i+1)},
+					SourceRef: ledger.SourceRef{OriginMessageID: cmd.MessageID, RequestID: cmd.RequestID, CorrelationID: cmd.CorrelationID, IdempotencyKey: cmd.IdempotencyKey},
+					Direction: "in", Role: "cmd.query", MessageType: "command", AccountID: b.AccountID, Action: cmd.Action, BodyText: parts[line], Body: json.RawMessage(parts[line]),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Each invocation has a separate transaction and no in-memory page state.
+			cursor := "0-0"
+			for i, step := range []struct{ line, want int }{{2, 0}, {3, 0}, {4, 2}, {8, 0}, {2, 0}, {3, 0}, {4, 0}} {
+				if step.line == 8 {
+					// Before the valid empty query, neither a missing first page
+					// nor null items can replace the two previously held rows.
+					for _, bad := range []string{
+						strings.Replace(parts[8], `"index":0`, `"index":1`, 1),
+						strings.Replace(parts[8], `"items":[]`, `"items":null`, 1),
+					} {
+						tx, err := db.BeginTx(ctx, nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						_, rejected := ledgerReceiptApplication(b, stream, cursor)(ctx, ledger.NewRepository(tx), []ledger.LedgerStreamInput{{EntryID: "4-0", Body: []byte(bad)}})
+						var n int
+						err = tx.QueryRowContext(ctx, "SELECT count(*) FROM positions WHERE account_id=$1", b.AccountID).Scan(&n)
+						tx.Rollback()
+						if rejected == nil || n != 2 || err != nil {
+							t.Fatal("invalid empty page was not isolated", rejected, n, err)
+						}
+					}
+				}
+				entry := fmt.Sprintf("%d-0", i+1)
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				report, err := ledgerReceiptApplication(b, stream, cursor)(ctx, ledger.NewRepository(tx), []ledger.LedgerStreamInput{{EntryID: entry, Body: []byte(parts[step.line])}})
+				if err != nil {
+					tx.Rollback()
+					t.Fatal(i, err, string(report))
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				cursor = entry
+				var count int
+				if err := db.QueryRowContext(ctx, "SELECT count(*) FROM positions WHERE account_id=$1", b.AccountID).Scan(&count); err != nil || count != step.want {
+					t.Fatalf("entry %s: positions=%d want=%d err=%v", entry, count, step.want, err)
+				}
+			}
+			status, err := ledger.NewRepository(db).GetCommandStatus(ctx, "example-positions-a")
+			if err != nil || !status.Success || status.ReplyCount != 3 || status.ReplayedPages != 3 {
+				t.Fatal(status, err)
+			}
+		})
+	}
+}
+
 func TestCurrentAccountBaselineReceiptExistingLedgerPipeline(t *testing.T) {
 	db, ctx := receiptTestDB(t)
 	store, _ := ledger.NewLedgerReceiptStore(db)

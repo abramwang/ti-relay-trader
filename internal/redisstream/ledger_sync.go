@@ -247,9 +247,8 @@ func processLedgerEntry(ctx context.Context, writer LedgerWriter, stream, stream
 	switch envelope.MessageType {
 	case "reply":
 		result.Replies++
-		// The TEST profile validates the physical route before applying the
-		// batch. A shared Huaxin gateway need not equal its managed account.
-		if w, ok := writer.(testReceiptWriter); ok && envelope.Routing.Env == "test" && envelope.Routing.BrokerID == "huaxin" &&
+		// Only the transactional readers can apply a full numbered query once.
+		if w, ok := writer.(queryReceiptWriter); ok && envelope.Routing.BrokerID == "huaxin" &&
 			(envelope.Status == "partial" || envelope.Status == "completed") {
 			switch envelope.Action {
 			case ActionAccountAsset, ActionAccountPositions, ActionOrderList, ActionFillList:

@@ -15,25 +15,39 @@ import (
 	"ti-relay-trader/internal/trading"
 )
 
-type testReceiptWriter struct{ *ledger.Repository }
+// Only used after route validation, inside an archive + projection + checkpoint transaction.
+type queryReceiptWriter struct {
+	*ledger.Repository
+	requireExistingAccount bool
+}
 
 const queryIdentityConflict = "Huaxin query page sequence or login identity conflict"
 
-func (w testReceiptWriter) UpsertAccount(ctx context.Context, a trading.Account) error {
-	return w.RequireReceiptAccount(ctx, a.AccountID, a.BrokerID)
+func (w queryReceiptWriter) UpsertAccount(ctx context.Context, a trading.Account) error {
+	if w.requireExistingAccount {
+		return w.RequireReceiptAccount(ctx, a.AccountID, a.BrokerID)
+	}
+	return w.Repository.UpsertAccount(ctx, a)
 }
 
-// Numbered TEST replies are staged in the existing raw archive. Apply the
+// Numbered Huaxin replies are staged in the existing raw archive. Apply the
 // logical pages together at the first valid terminal, even across XREADs or
 // receiver restarts. Replaying a previously applied query only adds evidence.
-func (w testReceiptWriter) queryReply(ctx context.Context, e EntryEnvelope, r LedgerProcessResult) LedgerProcessResult {
+func (w queryReceiptWriter) queryReply(ctx context.Context, e EntryEnvelope, r LedgerProcessResult) LedgerProcessResult {
 	var header struct {
 		Generation json.RawMessage `json:"connection_generation"`
 		Chunk      struct {
 			Index json.RawMessage `json:"index"`
 		} `json:"chunk"`
 	}
-	if json.Unmarshal([]byte(e.BodyText), &header) != nil || e.OriginMessageID == "" {
+	if json.Unmarshal([]byte(e.BodyText), &header) != nil {
+		r.LedgerErrors++
+		return r
+	}
+	if e.OriginMessageID == "" && !w.requireExistingAccount && header.Generation == nil && header.Chunk.Index == nil {
+		return processReplyEnvelope(ctx, w, e, r)
+	}
+	if e.OriginMessageID == "" {
 		r.LedgerErrors++
 		return r
 	}
@@ -47,7 +61,7 @@ func (w testReceiptWriter) queryReply(ctx context.Context, e EntryEnvelope, r Le
 			return processReplyEnvelope(ctx, w, e, r)
 		}
 	}
-	pages, replay, err := w.TestQueryProjection(ctx, e.OriginMessageID, e.Stream, e.StreamID)
+	pages, replay, err := w.HuaxinQueryProjection(ctx, e.OriginMessageID, e.Stream, e.StreamID)
 	if errors.Is(err, ledger.ErrLedgerCaptureConflict) {
 		r.Skipped++
 		r.SkipReasons = append(r.SkipReasons, queryIdentityConflict)
@@ -65,6 +79,10 @@ func (w testReceiptWriter) queryReply(ctx context.Context, e EntryEnvelope, r Le
 		return processReplyEnvelope(ctx, w, e, r)
 	}
 	for _, page := range pages {
+		if _, err := testReceiptPage([]byte(page.Body)); err != nil {
+			r.LedgerErrors++
+			return r
+		}
 		part, err := DecodeEntry(e.Stream, page.EntryID, map[string]any{"body": page.Body})
 		if err != nil || part.Routing != e.Routing {
 			r.LedgerErrors++
@@ -120,10 +138,7 @@ func applyProfileBatch(ctx context.Context, cfg config.Config, lease *ledger.Led
 	report := LedgerStreamReport{Name: cursor.name, Role: cursor.role, StartID: cursor.lastID}
 	next := *cursor
 	err := lease.ApplyBatch(ctx, func(repo *ledger.Repository) error {
-		var writer LedgerWriter = repo
-		if cfg.TestReceiveOnly() {
-			writer = testReceiptWriter{repo}
-		}
+		writer := queryReceiptWriter{Repository: repo, requireExistingAccount: cfg.TestReceiveOnly()}
 		for i, m := range messages {
 			a := accounts[i]
 			var refresh bool

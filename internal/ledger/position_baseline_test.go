@@ -70,7 +70,7 @@ func (f baselineFixture) assemble() (PositionBaselinePage, error) {
 }
 
 func TestPositionBaselineOpeningLegacy(t *testing.T) {
-	for _, variant := range []string{"ok", "intraday", "missing-page", "wrong-account", "stale-row", "cash", "blocked", "other-run", "duplicate-account", "indexed-replay", "indexed-gap", "indexed-relogin"} {
+	for _, variant := range []string{"ok", "intraday", "missing-page", "wrong-account", "stale-row", "cash", "blocked", "other-run", "duplicate-account", "indexed-replay", "prod-replay", "prod-mixed", "indexed-gap", "indexed-relogin"} {
 		t.Run(variant, func(t *testing.T) {
 			hour := 9
 			if variant == "intraday" {
@@ -95,17 +95,20 @@ func TestPositionBaselineOpeningLegacy(t *testing.T) {
 			asset := trading.Asset{AccountID: "a", CashTotal: 100, CashAvailable: 90, MarketValue: 20, NetAsset: 120, UpdatedAt: f.assetReplies[0].ReceivedAt}
 			snapshot.Raw.BrokerAsset, snapshot.Raw.Asset = &asset, &asset
 			switch variant {
-			case "indexed-replay", "indexed-gap", "indexed-relogin":
-				f.query.Environment = "test"
+			case "indexed-replay", "prod-replay", "prod-mixed", "indexed-gap", "indexed-relogin":
+				env := "prod"
+				if variant != "prod-replay" && variant != "prod-mixed" {
+					env, f.query.Environment = "test", "test"
+				}
 				number := func(in []baselineRawReply, positions bool) []baselineRawReply {
 					for i := range in {
 						var m map[string]any
 						if err := json.Unmarshal(in[i].Body, &m); err != nil {
 							t.Fatal(err)
 						}
-						m["routing"].(map[string]any)["env"] = "test"
+						m["routing"].(map[string]any)["env"] = env
 						m["connection_generation"], m["trade_date"], m["request_id"] = 1, "20261009", m["origin_message_id"]
-						if positions && variant == "indexed-relogin" {
+						if positions && (variant == "indexed-relogin" || variant == "prod-mixed") {
 							m["connection_generation"] = 2
 						}
 						idx := i
@@ -116,7 +119,7 @@ func TestPositionBaselineOpeningLegacy(t *testing.T) {
 						in[i].Body, _ = json.Marshal(m)
 					}
 					var seq HuaxinQueryPages
-					return seq.logicalArchive(append(in, in...))
+					return seq.logicalArchive(append(in, in...), "relay:"+env+":v1:huaxin:g:reply")
 				}
 				f.replies, f.assetReplies = number(f.replies, true), number(f.assetReplies, false)
 			case "missing-page":
@@ -136,7 +139,7 @@ func TestPositionBaselineOpeningLegacy(t *testing.T) {
 			}
 			page, err := assembleOpeningBaseline(t.Context(), nil, f.query, snapshot, job, f.replies, f.assetReplies)
 			b := page.Baseline
-			if err != nil || b.ExecutionReady || b.MissingSecurityMeansZero != (variant == "ok" || variant == "indexed-replay") ||
+			if err != nil || b.ExecutionReady || b.MissingSecurityMeansZero != (variant == "ok" || variant == "indexed-replay" || variant == "prod-replay") ||
 				(b.Completeness == "complete") != b.MissingSecurityMeansZero || b.SnapshotType != "open" {
 				t.Fatalf("unexpected opening baseline: %+v err=%v", b, err)
 			}
@@ -299,7 +302,8 @@ func TestPositionBaselineIsolatedSQLLargeAndRebuild(t *testing.T) {
 		`CREATE TEMP TABLE position_snapshots(account_id text,trade_date date,snapshot_type text,symbol text,exchange text,quantity bigint,sellable_qty bigint,captured_at timestamptz,raw_payload jsonb)`,
 		`CREATE TEMP TABLE job_runs(trade_date date,job_name text,finished_at timestamptz,updated_at timestamptz,report_json jsonb)`,
 		`CREATE TEMP TABLE reconciliation_runs(run_id text,trade_date date,status text,source text,completed_at timestamptz,summary jsonb,error_message text)`,
-		`CREATE TEMP TABLE raw_stream_messages(raw_message_pk bigint,account_id text,origin_message_id text,stream_role text,body text,parse_error text,received_at timestamptz)`,
+		`CREATE TEMP TABLE raw_stream_messages(raw_message_pk bigint,account_id text,origin_message_id text,stream_role text,body jsonb,parse_error text,received_at timestamptz,
+			stream_key text,direction text,body_text text)`,
 	} {
 		if _, err := conn.ExecContext(ctx, ddl); err != nil {
 			t.Fatal(err)
@@ -333,7 +337,10 @@ func TestPositionBaselineIsolatedSQLLargeAndRebuild(t *testing.T) {
 		archive = append(archive, map[string]any{"raw_message_pk": len(archive) + 1, "origin_message_id": reply.OriginMessageID, "body": string(raw.Body), "received_at": raw.ReceivedAt})
 	}
 	body, _ := json.Marshal(archive)
-	if _, err := conn.ExecContext(ctx, `INSERT INTO pg_temp.raw_stream_messages SELECT raw_message_pk,'a',origin_message_id,'reply',body,'',received_at FROM jsonb_to_recordset($1::jsonb) AS r(raw_message_pk bigint,origin_message_id text,body text,received_at timestamptz)`, string(body)); err != nil {
+	// Old unnumbered production rows may have no retained body_text.
+	if _, err := conn.ExecContext(ctx, `INSERT INTO pg_temp.raw_stream_messages
+		SELECT raw_message_pk,'a',origin_message_id,'reply',body::jsonb,'',received_at,'relay:prod:v1:huaxin:g:reply','out',NULL
+		FROM jsonb_to_recordset($1::jsonb) AS r(raw_message_pk bigint,origin_message_id text,body text,received_at timestamptz)`, string(body)); err != nil {
 		t.Fatal(err)
 	}
 	repo := NewRepository(conn)

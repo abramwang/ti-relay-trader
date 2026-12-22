@@ -286,8 +286,8 @@ func review(src ledger.CurrentBaselineSources, started time.Time, resource strin
 			p.flag("reply_scope_or_archive_invalid")
 			continue
 		}
-		if w.Chunk.Index != nil && wireEnv == "test" {
-			replay, ok := indexed.ObserveIndexed(querySourceBody(r))
+		if w.Chunk.Index != nil && src.Scope.BrokerID == "huaxin" {
+			replay, ok := indexed.ObserveIndexed(querySourceBody(r), r.Stream)
 			if !ok {
 				valid = false
 				p.flag("reply_page_index_conflict")

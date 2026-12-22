@@ -89,6 +89,68 @@ func hasFlag(p QueryReport, s string) bool {
 	return false
 }
 
+func TestHuaxinIndexedQueryAcrossEnvironments(t *testing.T) {
+	for env, wire := range map[string]string{"test": "test", "production": "prod"} {
+		for _, fault := range []string{"exact_replay", "changed_replay", "gateway", "generation", "account", "env", "early_final", "missing_middle"} {
+			t.Run(env+"/"+fault, func(t *testing.T) {
+				src := fixtureSources(t, 501)
+				src.Scope.Environment, src.Scope.GatewayID = env, "shared"
+				prefix := "relay:" + wire + ":v1:huaxin:shared"
+				q := src.Queries["positions"]
+				q.Commands[0].Stream = prefix + ":cmd.query"
+				mutate(t, &q.Commands[0], func(m map[string]any) { m["request_id"] = "original" })
+				for i := range q.Replies {
+					q.Replies[i].Stream = prefix + ":reply"
+					mutate(t, &q.Replies[i], func(m map[string]any) {
+						routing := m["routing"].(map[string]any)
+						routing["env"], routing["gateway_id"] = wire, "shared"
+						m["request_id"] = "original"
+						chunk := m["chunk"].(map[string]any)
+						chunk["index"] = i
+						for k, v := range m["adapter_context"].(map[string]any) {
+							m[k] = v
+						}
+						delete(m, "adapter_context")
+						if i == 1 {
+							switch fault {
+							case "gateway":
+								routing["gateway_id"] = "other"
+							case "account":
+								routing["account_id"] = "other"
+							case "generation":
+								m["connection_generation"] = 2
+							case "env":
+								routing["env"] = map[string]string{"test": "prod", "prod": "test"}[wire]
+							case "early_final":
+								chunk["is_last"], m["status"] = true, "completed"
+							}
+						}
+					})
+				}
+				switch fault {
+				case "missing_middle":
+					q.Replies = append(q.Replies[:1], q.Replies[2])
+				case "exact_replay", "changed_replay":
+					replay := q.Replies[1]
+					replay.EntryID, replay.ArchiveID = "5-0", "replay"
+					if fault == "changed_replay" {
+						replay.Body += " "
+					}
+					q.Replies = append(q.Replies, replay)
+				}
+				p, rows, _ := review(src, fixtureStart, "positions", q)
+				if fault == "exact_replay" {
+					if !p.TerminalSequenceValid || !p.ProjectionValid || !p.ContextMatched || len(p.Pages) != 4 || len(rows) != 501 {
+						t.Fatal(p.Flags, len(rows), len(p.Pages))
+					}
+				} else if p.TerminalSequenceValid || p.ProjectionValid || len(rows) > 0 {
+					t.Fatal("invalid numbered observation projected", p.Flags, len(rows))
+				}
+			})
+		}
+	}
+}
+
 func TestCurrentAccountBaselineQuerySequence(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

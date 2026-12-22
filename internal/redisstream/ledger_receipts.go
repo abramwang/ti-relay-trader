@@ -360,7 +360,8 @@ func ledgerReceiptApplication(b ledger.LedgerStreamBinding, key, start string) l
 			}
 			messages = append(messages, redis.XMessage{ID: r.EntryID, Values: map[string]any{"body": string(r.Body)}})
 		}
-		report := processLedgerStreamMessages(ctx, repo, key, b.Role, start, messages)
+		writer := queryReceiptWriter{Repository: repo}
+		report := processLedgerStreamMessages(ctx, writer, key, b.Role, start, messages)
 		raw, err := json.Marshal(report)
 		if err != nil {
 			return nil, err
