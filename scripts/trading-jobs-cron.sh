@@ -82,12 +82,18 @@ install_cron() (
     canonical="$runner canonical"
   fi
   local catalog="${RELAY_SNAPSHOT_CATALOG:-}" profile="${RELAY_SNAPSHOT_PROFILE:-}" account="${RELAY_SNAPSHOT_ACCOUNT:-}"
-  if [[ -n "$catalog$profile$account" ]]; then
+  # The approved performance binary may predate securities-snapshot.
+  # Never replace that binary to enable a simulation account.
+  local snapshot_bin="${RELAY_SNAPSHOT_CTL_BIN:-}" snapshot_hash="${RELAY_SNAPSHOT_CTL_SHA256:-}"
+  if [[ -n "$catalog$profile$account$snapshot_bin$snapshot_hash" ]]; then
     if [[ -z "${runner:-}" || ! "$catalog" =~ ^/[A-Za-z0-9_./-]+$ || ! -f "$catalog" ||
-          ! "$profile" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ || ! "$account" =~ ^[0-9]+$ ]]; then
-      echo "relay cron: snapshots require a pinned job release, absolute catalog, profile and account" >&2
+          ! "$profile" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ || ! "$account" =~ ^[0-9]+$ ||
+          ! "$snapshot_bin" =~ ^/[A-Za-z0-9_./-]+$ || ! "$snapshot_hash" =~ ^[0-9a-f]{64}$ ]]; then
+      echo "relay cron: snapshots require pinned jobs and relayctl, absolute catalog, profile and account" >&2
       exit 2
     fi
+    RELAYCTL_BIN="$snapshot_bin" RELAYCTL_SHA256="$snapshot_hash" \
+      /usr/bin/python3 -I -S "$ROOT_DIR/src/relay/jobs/relayctl_release.py" --check
   fi
   # Limit release variables to jobs that call relayctl.
   release="env RELAYCTL_BIN=$RELAYCTL_BIN RELAYCTL_SHA256=$RELAYCTL_SHA256"
@@ -121,7 +127,7 @@ RELAY_TRANSIENT_QUERY_RETRY_SECONDS=5
 0,10 19 * * 1-5 cd \$RELAY_HOME && $release flock -n /tmp/relay-performance-canonical.lock $canonical >> $CRON_LOG_DIR/performance_canonical.log 2>&1
 EOF
   if [[ -n "$account" ]]; then
-    local snapshot="$release flock -n /tmp/relay-snapshot-$account.lock $runner snapshot"
+    local snapshot="env RELAYCTL_BIN=$snapshot_bin RELAYCTL_SHA256=$snapshot_hash flock -n /tmp/relay-snapshot-$account.lock $runner snapshot"
     cat >> "$staging/block" <<EOF
 
 # Account-scoped snapshots run independently of production performance.

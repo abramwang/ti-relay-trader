@@ -99,20 +99,28 @@ class TradingJobsCronScriptTest(unittest.TestCase):
             plan.write_text(expected)
             catalog = temp / "catalog.yaml"
             catalog.touch()
+            snapshot_program = temp / "snapshot-relayctl"
+            snapshot_program.write_text("#!/bin/sh\nexit 2\n")
+            snapshot_program.chmod(0o700)
+            snapshot_digest = hashlib.sha256(snapshot_program.read_bytes()).hexdigest()
             snapshots = dict(pins, RELAY_SNAPSHOT_CATALOG=str(catalog), RELAY_SNAPSHOT_PROFILE="paper",
+                             RELAY_SNAPSHOT_CTL_BIN=str(snapshot_program), RELAY_SNAPSHOT_CTL_SHA256=snapshot_digest,
                              RELAY_SNAPSHOT_ACCOUNT="00000003")
-            for name, bad in (("CATALOG", "relative"), ("ACCOUNT", ""), ("PROFILE", "paper%invalid")):
+            for name, bad in (("CATALOG", "relative"), ("ACCOUNT", ""), ("PROFILE", "paper%invalid"),
+                              ("CTL_BIN", ""), ("CTL_SHA256", env["RELAYCTL_SHA256"])):
                 invoke("install", False, **{**snapshots, "RELAY_SNAPSHOT_" + name: bad})
             invoke("pin-release", False, **snapshots)
             self.assertEqual(plan.read_text(), expected)
             invoke("install", **snapshots)
             enabled = plan.read_text()
             self.assertEqual(enabled.count(runner), 7)
+            self.assertEqual(enabled.count(f"RELAYCTL_BIN={program} RELAYCTL_SHA256={env['RELAYCTL_SHA256']}"), 4)
             self.assertIn("RELAY_PERFORMANCE_ACCOUNT_IDS=fixture\n", enabled)
             for hour, kind in ((9, "open"), (15, "broker_close")):
                 lines = [line for line in enabled.splitlines() if f" snapshot {kind} " in line]
                 self.assertEqual(len(lines), 1)
                 self.assertTrue(lines[0].startswith(f"1 {hour} * * 1-5 "))
+                self.assertIn(f"RELAYCTL_BIN={snapshot_program} RELAYCTL_SHA256={snapshot_digest}", lines[0])
                 self.assertIn(f"relay-snapshot-00000003.lock {runner} snapshot {kind} {catalog} paper 00000003 ", lines[0])
             invoke("check-release", **snapshots)
             invoke("install", False, **pins)
