@@ -18,13 +18,13 @@
 | 当前持仓 | 已上线，`get_positions_raw()`、`refresh_positions()` | 随时可读；需要新观测才刷新。0.1.47 增加显式请求号及等待结果方法 |
 | 执行前组合核对 | `get_current_account_baseline()` 和 `get_account_baseline()` 已发布；`refresh_account_baseline()` 已发布，待在线验收 | 主动采集由 SDK 串行执行，核对四个原命令号、固定版本、分页与最终有效性 |
 | 费率与报撤预算 | 按户费率 GET、`accounts.order_traffic.v1` 和 SDK 0.1.46 **已发布** | 空费率不是零，额度不可用也不阻断查看持仓 |
-| 条件单笔与预留 | 0.1.48，`orders.conditional_submit.v1` + `orders.intent_lookup.v1` | 已上线，隔离联测通过；待 Chronos 接入，盘中核实委托、成交、对原单撤单及后续切片 |
+| 条件单笔与预留 | 0.1.49，`orders.conditional_submit.v1` + `orders.intent_lookup.v1` | 普通仿真已上线，原键恢复已接，待 Chronos 打通发送、实际报撤和费用待核销续片 |
 
 ## 仿真转实盘：只换账户绑定，不换调仓逻辑
 
 **本条优先于下方历史说明。** 华鑫普通人民币现货的仿真验收对象就是未来生产使用的代码。账户绑定提供账户、期望环境、券商/网关、凭据和授权；费率、阈值、交易日、会话、可用资金与可卖量按该户实际证据取得。不能改账户类型套用另一套基线、换入口或降级无条件报单。7×24、期货、融资及特殊资金业务不据此取得同等能力。
 
-**联测版本**：Relay 门户已发布 `80980bc`，普通仿真下一组有效日内基线返回下述 policy。SDK 0.1.48 发布包在两种作用域的离线同输入回放中，已按同一调用读取 current 和固定 ID 全页；线上只复核能力、持仓和预算，没有启动柜台查询。门户和单户核验当前基线、条件提交及原键取回；主动刷新 `accounts.query_refresh.v1` 只看指定账户。Chronos [18:39 版](http://chronos-strategy.quantstage.com/docs/SIMULATION-WEB-REBALANCE-20261222) `0b74daf` 已上线只读分项核对，仍为 dry-run，尚未验主动查询及续片。
+**联测版本**：Relay 门户已发布 `b736401`，沿用 `80980bc` 的日内基线。SDK 0.1.48 已离线复读两种环境的 current 和固定 ID 全页，0.1.49 增加条件提交和原键取回的双环境合成验收。线上仅验普通仿真能力与只读查询，未启动柜台操作。门户和单户核验当前基线、条件提交及原键取回；主动刷新 `accounts.query_refresh.v1` 只看指定账户。Chronos `2af8ac3` 已部署核对与恢复，发送仍关闭。
 
 **请 Chronos 现在改一次，不要等切实盘再改。**
 
