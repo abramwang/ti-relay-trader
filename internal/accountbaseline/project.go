@@ -302,7 +302,14 @@ func projectOrderFacts(m map[string]json.RawMessage, o trading.Order) (map[strin
 		return nil, err
 	}
 	var terminal bool
-	if json.Unmarshal(m["is_terminal"], &terminal) != nil || string(m["is_terminal"]) == "null" || terminal != o.IsTerminal || text(m["status"]) != string(o.Status) {
+	status, hasStatus := m["status"]
+	if atlas, ok := m["atlas_status"]; ok {
+		if hasStatus && text(status) != text(atlas) {
+			return nil, errors.New("conflicting order states")
+		}
+		status = atlas
+	}
+	if json.Unmarshal(m["is_terminal"], &terminal) != nil || string(m["is_terminal"]) == "null" || terminal != o.IsTerminal || text(status) != string(o.Status) {
 		return nil, errors.New("missing or inferred order state")
 	}
 	if text(m["gateway_order_id"]) == "" || text(m["trade_side"]) == "" || text(m["business_type"]) == "" {

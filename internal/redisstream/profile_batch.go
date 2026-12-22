@@ -17,6 +17,8 @@ import (
 
 type testReceiptWriter struct{ *ledger.Repository }
 
+const queryIdentityConflict = "Huaxin query page sequence or login identity conflict"
+
 func (w testReceiptWriter) UpsertAccount(ctx context.Context, a trading.Account) error {
 	return w.RequireReceiptAccount(ctx, a.AccountID, a.BrokerID)
 }
@@ -48,7 +50,7 @@ func (w testReceiptWriter) queryReply(ctx context.Context, e EntryEnvelope, r Le
 	pages, replay, err := w.TestQueryProjection(ctx, e.OriginMessageID, e.Stream, e.StreamID)
 	if errors.Is(err, ledger.ErrLedgerCaptureConflict) {
 		r.Skipped++
-		r.SkipReasons = append(r.SkipReasons, "Huaxin query page sequence or login identity conflict")
+		r.SkipReasons = append(r.SkipReasons, queryIdentityConflict)
 		return r
 	}
 	if err != nil {

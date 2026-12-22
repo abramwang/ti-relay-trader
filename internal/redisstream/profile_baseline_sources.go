@@ -2,6 +2,8 @@ package redisstream
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -14,24 +16,27 @@ import (
 // This comparison describes a bounded observation, not a transaction spanning
 // PG, Redis and the counter. A clean comparison never authorizes execution.
 type TestBaselineSources struct {
-	Obligations          ledger.TestObligations                  `json:"ledger"`
-	Commands             *ledger.CurrentBaselineCommandInventory `json:"commands"`
-	TradeArchiveDay      ledger.TestTradeArchiveDay              `json:"trade_archive_day"`
-	RevisionBefore       ledger.CurrentBaselineRevisionEvidence  `json:"revision_before"`
-	RevisionAfter        ledger.CurrentBaselineRevisionEvidence  `json:"revision_after"`
-	Sample               *TestBaselineSample                     `json:"sample,omitempty"`
-	History              []ProfileHistory                        `json:"history"`
-	Unobserved           []string                                `json:"unobserved_outputs"`
-	HeartbeatID          string                                  `json:"heartbeat_entry_id,omitempty"`
-	CounterSessionID     string                                  `json:"counter_session_id,omitempty"`
-	ConnectionGeneration int64                                   `json:"connection_generation,omitempty"`
-	HeartbeatRechecked   bool                                    `json:"heartbeat_rechecked,omitempty"`
-	HeartbeatRechecks    int                                     `json:"heartbeat_recheck_attempts,omitempty"`
-	TradeDate            string                                  `json:"trade_date,omitempty"`
-	SourceSHA256         string                                  `json:"source_sha256"`
-	Problems             []string                                `json:"problems"`
-	ContinuityVerified   bool                                    `json:"continuity_verified"`
-	AllWritersVerified   bool                                    `json:"all_writers_verified"`
+	Obligations           ledger.TestObligations                  `json:"ledger"`
+	Commands              *ledger.CurrentBaselineCommandInventory `json:"commands"`
+	TradeArchiveDay       ledger.TestTradeArchiveDay              `json:"trade_archive_day"`
+	RevisionBefore        ledger.CurrentBaselineRevisionEvidence  `json:"revision_before"`
+	RevisionAfter         ledger.CurrentBaselineRevisionEvidence  `json:"revision_after"`
+	Sample                *TestBaselineSample                     `json:"sample,omitempty"`
+	History               []ProfileHistory                        `json:"history"`
+	Unobserved            []string                                `json:"unobserved_outputs"`
+	HeartbeatID           string                                  `json:"heartbeat_entry_id,omitempty"`
+	CounterSessionID      string                                  `json:"counter_session_id,omitempty"`
+	ConnectionGeneration  int64                                   `json:"connection_generation,omitempty"`
+	HeartbeatRechecked    bool                                    `json:"heartbeat_rechecked,omitempty"`
+	HeartbeatRechecks     int                                     `json:"heartbeat_recheck_attempts,omitempty"`
+	TradeDate             string                                  `json:"trade_date,omitempty"`
+	SourceSHA256          string                                  `json:"source_sha256"`
+	Problems              []string                                `json:"problems"`
+	ContinuityVerified    bool                                    `json:"continuity_verified"`
+	AllWritersVerified    bool                                    `json:"all_writers_verified"`
+	DayFacts              *ledger.TestDayFacts                    `json:"-"`
+	ActiveCheckpointError bool                                    `json:"-"`
+	SupersededAssetError  string                                  `json:"superseded_asset_error_entry,omitempty"`
 }
 
 func ReviewTestBaselineSources(ctx context.Context, cfg config.Config, account string, verify func(context.Context, string) error) (TestBaselineSources, error) {
@@ -82,6 +87,7 @@ func ReviewTestBaselineSample(ctx context.Context, cfg config.Config, account st
 		result.Problems = append(result.Problems, "ledger_obligations_open")
 	}
 	var boundaries []ProfileHistory
+	var assetErrorID string
 	for _, role := range []string{SuffixCmdTrade, SuffixCmdQuery, SuffixReply, SuffixEvent, SuffixDLQ} {
 		key := a.StreamPrefix + ":" + role
 		command := role == SuffixCmdTrade || role == SuffixCmdQuery
@@ -101,6 +107,17 @@ func ReviewTestBaselineSample(ctx context.Context, cfg config.Config, account st
 				cp.Metadata["receive_only"] != true || cp.Metadata["profile_binding_sha256"] != binding || cp.Metadata["profile_body_sha256"] != profileDigest(b.Body):
 				h.Problem = "checkpoint_unverified"
 			case cp.LastError != "" || cp.Metadata["active_error"] != nil || cp.ErrorCount != 0:
+				if cp.LastError != "" || cp.Metadata["active_error"] != nil {
+					result.ActiveCheckpointError = true
+					active, _ := cp.Metadata["active_error"].(map[string]any)
+					id, _ := active["stream_id"].(string)
+					if role == SuffixReply && id != "" && cp.Metadata["last_error_stream_id"] == id &&
+						active["code"] == "CHECKPOINT_ERROR" && cp.LastError == id+": "+queryIdentityConflict {
+						assetErrorID = id
+					} else {
+						assetErrorID = ""
+					}
+				}
 				h.Problem = "checkpoint_has_errors"
 			}
 		}
@@ -110,6 +127,13 @@ func ReviewTestBaselineSample(ctx context.Context, cfg config.Config, account st
 		result.Sample, err = readBaselineSample(ctx, q, cfg, ids, o.AsOf)
 		if err != nil {
 			return TestBaselineSources{}, err
+		}
+		if ids.Orders != "" && !a.CounterTradeDate && result.Sample.Window != nil {
+			facts, err := q.DayFacts(ctx, o.AsOf)
+			if err != nil {
+				return TestBaselineSources{}, err
+			}
+			result.DayFacts = &facts
 		}
 	}
 	if err := result.reviewBaselineIntake(ctx, cfg, q, conn, binding); err != nil {
@@ -138,12 +162,49 @@ func ReviewTestBaselineSample(ctx context.Context, cfg config.Config, account st
 	}
 	if result.Sample != nil {
 		result.checkSample()
+		if result.DayFacts != nil && assetErrorID != "" &&
+			result.supersedesAssetError(ctx, cfg, q, assetErrorID) {
+			result.SupersededAssetError = assetErrorID
+			result.ActiveCheckpointError = false
+		}
 	}
 	current, err := readProfileProof(ctx, conn, cfg, source)
 	if err != nil || current != proof || verify(ctx, current) != nil {
 		return TestBaselineSources{}, ledger.ErrLedgerCaptureBinding
 	}
 	return result, nil
+}
+
+// Only a prior single-page cash query may be superseded. Re-validate the
+// original command and reply with the corrected reader; leave PG untouched.
+func (r TestBaselineSources) supersedesAssetError(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, id string) bool {
+	raw, err := q.Reply(ctx, id)
+	var body struct {
+		Origin string `json:"origin_message_id"`
+	}
+	if err != nil || json.Unmarshal(raw, &body) != nil || body.Origin == "" {
+		return false
+	}
+	a, found, err := q.SampleArchive(ctx, body.Origin)
+	if err != nil || !found || a.Pages != 1 || a.Bytes > 64<<20 || !a.LastReceivedAt.Before(r.Sample.Window.FirstSentAt) {
+		return false
+	}
+	old := TestSampleQuery{Resource: "asset", MessageID: body.Origin}
+	old.inspect(ctx, q, cfg, a, r.Obligations.AsOf)
+	if old.Problem != "" || old.FirstID != id || old.LastID != id || old.PageIndices != "contiguous" {
+		return false
+	}
+	for _, x := range r.Sample.Queries {
+		if x.Resource == "asset" && x.Problem == "" && x.source == old.source && x.MessageID != body.Origin {
+			for _, h := range r.History {
+				if strings.HasSuffix(h.Stream, ":reply") {
+					cmp, e := ledger.CompareCurrentBaselineStreamIDs(h.RetainedFrom, id)
+					return e == nil && cmp <= 0
+				}
+			}
+		}
+	}
+	return false
 }
 
 // Keep the history snapshot pinned. Only the revision and the exact observed

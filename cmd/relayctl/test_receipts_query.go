@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"ti-relay-trader/internal/accountbaseline"
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/redisstream"
 	"ti-relay-trader/internal/terminalquery"
@@ -89,9 +90,17 @@ func receiptProfile(values map[string]string) (config.Config, error) {
 }
 
 func runTestReceiptsReview(args []string, out io.Writer) error {
-	usage := errors.New("usage: relayctl test-receipts-review -config FILE -profile NAME -account ID [-baseline-sources [-asset-id MSG -positions-id MSG [-orders-id MSG -fills-id MSG]] | -refresh-batch KEY -activity-batch KEY -security-id SYMBOL.EXCHANGE -side B|S -price DECIMAL -qty N]")
+	usage := errors.New("usage: relayctl test-receipts-review -config FILE -profile NAME -account ID [-baseline-sources [-asset-id MSG -positions-id MSG [-orders-id MSG -fills-id MSG [-simulation-day]]] | -refresh-batch KEY -activity-batch KEY -security-id SYMBOL.EXCHANGE -side B|S -price DECIMAL -qty N]")
 	fs := flag.NewFlagSet("test-receipts-review", flag.ContinueOnError)
 	baseline := false
+	dayOnly := false
+	fs.BoolFunc("simulation-day", "", func(value string) error {
+		if value != "true" || dayOnly {
+			return usage
+		}
+		dayOnly = true
+		return nil
+	})
 	fs.BoolFunc("baseline-sources", "", func(value string) error {
 		if value != "true" || baseline {
 			return usage
@@ -107,6 +116,9 @@ func runTestReceiptsReview(args []string, out io.Writer) error {
 	}
 	ids := redisstream.TestBaselineSampleIDs{
 		Asset: values["asset-id"], Positions: values["positions-id"], Orders: values["orders-id"], Fills: values["fills-id"],
+	}
+	if dayOnly && (!baseline || ids.Orders == "") {
+		return usage
 	}
 	if baseline {
 		if !ids.Valid() {
@@ -137,8 +149,19 @@ func runTestReceiptsReview(args []string, out io.Writer) error {
 			return errors.New("TEST baseline source binding or evidence unavailable; no action taken")
 		}
 		result["baseline_sources"] = r
+		var day accountbaseline.SimulationDayReview
+		if ids.Orders != "" {
+			day = accountbaseline.ReviewSimulationDay(r, time.Now())
+			result["simulation_day"] = day
+		}
 		if err := json.NewEncoder(out).Encode(result); err != nil {
 			return err
+		}
+		if dayOnly {
+			if !day.Fresh || !day.SampleMatched {
+				return errors.New("TEST day sample stale or unmatched; no action taken")
+			}
+			return nil
 		}
 		if len(r.Problems) > 0 {
 			return errors.New("TEST baseline source review found gaps; no action taken")

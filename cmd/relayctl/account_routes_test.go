@@ -62,6 +62,8 @@ func TestReceiptsReviewRejectsWritesAndOrdinaryProfiles(t *testing.T) {
 func TestReceiptsBaselineRejectsMixedModes(t *testing.T) {
 	base := []string{"-config", "not-opened", "-profile", "p", "-account", "a", "-baseline-sources"}
 	for _, extra := range [][]string{{"-baseline-sources"}, {"-baseline-sources=false"}, {"-execute"},
+		{"-simulation-day"}, {"-simulation-day", "-asset-id", "a", "-positions-id", "b"},
+		{"-simulation-day=false", "-asset-id", "a", "-positions-id", "b", "-orders-id", "c", "-fills-id", "d"},
 		{"-asset-id", "a"}, {"-asset-id", "a", "-positions-id", "a"},
 		{"-asset-id", "a", "-positions-id", "b", "-orders-id", "c"},
 		{"-asset-id", "a", "-positions-id", "b", "-orders-id", "c", "-fills-id", "b"},
@@ -74,7 +76,7 @@ func TestReceiptsBaselineRejectsMixedModes(t *testing.T) {
 		}
 	}
 	pair := []string{"-asset-id", "a", "-positions-id", "b"}
-	for _, args := range [][]string{append(base, pair...), append(base, "-asset-id", "a", "-positions-id", "b", "-orders-id", "c", "-fills-id", "d")} {
+	for _, args := range [][]string{append(base, pair...), append(base, "-asset-id", "a", "-positions-id", "b", "-orders-id", "c", "-fills-id", "d"), append(base, "-simulation-day", "-asset-id", "a", "-positions-id", "b", "-orders-id", "c", "-fills-id", "d")} {
 		if err := runTestReceiptsReview(args, io.Discard); err == nil || strings.HasPrefix(err.Error(), "usage:") {
 			t.Fatal("valid pinned sample did not reach config check", err)
 		}

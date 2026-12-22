@@ -76,6 +76,7 @@ type TestSampleQuery struct {
 	Problem         string     `json:"problem,omitempty"`
 	source          sampleContext
 	sequence        ledger.BaselinePageSequence
+	LogicalPages    []EntryEnvelope `json:"-"`
 }
 
 func readBaselineSample(ctx context.Context, q *ledger.TestReceiptQuery, cfg config.Config, ids TestBaselineSampleIDs, asOf time.Time) (*TestBaselineSample, error) {
@@ -144,6 +145,7 @@ func (x *TestSampleQuery) inspect(ctx context.Context, q *ledger.TestReceiptQuer
 		if x.FirstID == "" {
 			x.FirstID = e.StreamID
 		}
+		x.LogicalPages = append(x.LogicalPages, e)
 		fmt.Fprintf(h, "%s:%s\n", e.StreamID, profileDigest(e.BodyText))
 		return true
 	}
