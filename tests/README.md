@@ -291,11 +291,13 @@ RELAY_PREFLIGHT_LOCAL_VERIFY=installed go test -count=1 ./cmd/relay-docs -run '^
 
 ## 证券账户组隔离
 
+统一交易入口回归：`go test ./internal/api ./cmd/relayctl -run 'TestStandaloneProfilesCannotPublishOrders|TestHuaxinTrialRetiredWrites'`。以下脚本用 `RELAY_TEST_BASELINE_PATTERN='^(TestHuaxinTrialIsolatedFirstQuery|TestProfileWorkerIsolated)$'`，核对主站 `unified_orders` 的 SDK 同文重放、异文冲突、暂停与撤单、跨户及阈值保护，独立回环服务不得成为第二个发布方。
+
 普通日盘快照：按下述临时 PG/Redis 要求配置后执行
 `RELAY_TEST_BASELINE_PATTERN='^Test(PositionBaselineDayReceipt|HuaxinTrialIsolatedFirstQuery|SecuritiesCollectionBounds|SecuritiesSnapshot.*)$' bash scripts/test-position-baseline-postgres.sh`。
 确认 `scheduled_asset_positions` 实际执行。隔离命令流覆盖预检零写、两查询归档、重复输入、柜台日中途变化和 7×24 排除；独立快照用例覆盖占用、窗口、会话、完整空仓、501 行与已发布 SDK 摘要验证。两组分别验证，不冒充已在真实窗口完成日任务。
 
-主站统一读取：`go test -race ./internal/api -run 'TestPortalSecuritiesAccountRouting|TestSecuritiesAccountSDKCompatibility'` 检查新旧目录、账户绑定、读取能力、错户/断流和仿真策略写入拒绝；旧发布包与开发版 Python 均使用 Go 实际响应。设置 `RELAY_TERMINAL_BROWSER_PYTHON` 后执行 `go test -race ./cmd/relay-docs -run '^TestTerminalAccountBrowser$' -count=1` 验证切户和通知。按下述临时库要求设置依赖，运行 `RELAY_TEST_BASELINE_PATTERN='^TestHuaxinTrialIsolated$' bash scripts/test-position-baseline-postgres.sh`，确认 `manual_terminal/unified_reads` 子用例实际执行，标准与兼容路径数据一致、收件绑定异常拒绝、命令流无新增。
+主站统一读取：`go test -race ./internal/api -run 'TestPortalSecuritiesAccountRouting|TestSecuritiesAccountSDKCompatibility'` 检查新旧目录、账户绑定、读取能力、错户/断流和未获授权的交易拒绝；旧发布包与开发版 Python 均使用 Go 实际响应。设置 `RELAY_TERMINAL_BROWSER_PYTHON` 后执行 `go test -race ./cmd/relay-docs -run '^TestTerminalAccountBrowser$' -count=1` 验证切户和通知。按下述临时库要求设置依赖，运行 `RELAY_TEST_BASELINE_PATTERN='^TestHuaxinTrialIsolated$' bash scripts/test-position-baseline-postgres.sh`，确认 `manual_terminal/unified_reads` 子用例实际执行，标准与兼容路径数据一致、收件绑定异常拒绝、命令流无新增。
 
 U4b `TestProfileWorkerIsolatedTestReceipts` 使用临时华鑫仿真账本验证仅收件绑定：未消费命令和错误摘要阻断，保留早期归档、非终态委托及有原文的批单拒绝。追加心跳和新资金回执后重启，核对收件位点、原错误、单写者以及命令流未变。不会访问现用账户。
 
@@ -350,7 +352,7 @@ RELAY_TEST_BASELINE_PATTERN='^TestProfileWorkerIsolated' \
   bash scripts/test-position-baseline-postgres.sh
 ```
 
-核对该用例确实 PASS 而非 SKIP。脚本创建临时 Unix socket PostgreSQL，测试在其中创建两库及迁移，启动两个带随机口令的临时回环 Redis。[演练](../cmd/relay-docs/profile_integration_test.go)由同一 HTTP 入口处理两个合成账户，用相同网关号、请求号及 Stream ID 验证查询选路、资产回报及独立位点。覆盖分组凭据与审计、错令牌与缺密钥、仿真报单重放和冲突、禁发实盘交易。终止临时仿真实例，验证该组停止发布但仍能读归档，另一组继续收发；注入位点写入失败，验证回滚、重启续读与跨组错投停止。不是柜台联调或生产接管演练。
+核对该用例确实 PASS 而非 SKIP。脚本创建临时 Unix socket PostgreSQL，测试在其中创建两库及迁移，启动两个带随机口令的临时回环 Redis。[演练](../cmd/relay-docs/profile_integration_test.go)由同一 HTTP 入口处理两个合成账户，用相同网关号、请求号及 Stream ID 验证查询选路、资产回报及独立位点。覆盖分组凭据与审计、错令牌与缺密钥、分组服务拒绝实盘和仿真报撤（交易流均无写入）、查询不启用交易。终止临时仿真实例，验证该组停止发布但仍能读归档，另一组继续收发；注入位点写入失败，验证回滚、重启续读与跨组错投停止。不是柜台联调或生产接管演练。
 
 来源演练仅在临时 Redis 写入合成标识。验证同标识错实例、同实例错映射、资金号不能作 API 账号、独立 RDB 保存后重启自动续读、原文首尾空白保真、相同 ID 不同正文及有归档无位点拒绝。通过真实 PostgreSQL LISTEN 核对同一批次的两个账户（含已停用者）各自获得独立的变更通知。未验证真实部署、断电持久性或终端 SSE。
 

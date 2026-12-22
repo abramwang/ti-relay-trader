@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -88,7 +89,7 @@ func TestHuaxinTrialIsolated(t *testing.T) {
 		t.Fatal(err)
 	}
 	change := false
-	pub, err := redisstream.OpenTestTrialPublisher(sender, func(ctx context.Context, _ *redis.Conn) error {
+	pub, err := redisstream.OpenHuaxinTestOrderPublisher(sender, func(ctx context.Context, _ *redis.Conn) error {
 		if change {
 			return c.Set(ctx, redisstream.ProfileSourceKey, "changed", 0).Err()
 		}
@@ -120,7 +121,7 @@ func TestHuaxinTrialIsolated(t *testing.T) {
 	if err != nil || submit.Replayed || submit.StreamID == "" {
 		t.Fatal("submit", err)
 	}
-	if err = huaxin.VerifyWorkingEvent(ctx, db, req, submit.MessageID, "current"); err == nil {
+	if err = verifyWorkingEvent(ctx, db, req, submit.MessageID, "current"); err == nil {
 		t.Fatal("draft qualified for cancellation")
 	}
 	body := fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"event","message_id":"event-1","event_type":"order.event",
@@ -133,10 +134,10 @@ func TestHuaxinTrialIsolated(t *testing.T) {
 	if res.OrderEvents != 1 || res.LedgerErrors != 0 || res.Archived != 1 {
 		t.Fatal(res)
 	}
-	if err = huaxin.VerifyWorkingEvent(ctx, db, req, submit.MessageID, "current"); err != nil {
+	if err = verifyWorkingEvent(ctx, db, req, submit.MessageID, "current"); err != nil {
 		t.Fatal("real projection", err)
 	}
-	if err = huaxin.VerifyWorkingEvent(ctx, db, req, submit.MessageID, "other"); err == nil {
+	if err = verifyWorkingEvent(ctx, db, req, submit.MessageID, "other"); err == nil {
 		t.Fatal("prior session qualified")
 	}
 	o, err := repo.GetOrder(ctx, "demo", "trial")
@@ -173,4 +174,26 @@ func TestHuaxinTrialIsolated(t *testing.T) {
 	if err = db.QueryRowContext(ctx, `SELECT NOT trading_enabled AND tags->>'marker'='original' FROM accounts WHERE account_id='demo'`).Scan(&preserved); err != nil || !preserved {
 		t.Fatal("account mutated", err)
 	}
+}
+
+func verifyWorkingEvent(ctx context.Context, tx *sql.DB, req trading.SubmitOrderRequest, message, session string) error {
+	var working bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM order_events e
+		JOIN orders o USING(account_id,trade_date,gateway_order_id)
+		JOIN raw_stream_messages r ON r.stream_key=e.stream_key AND r.stream_id=e.stream_id
+		WHERE e.account_id=$1 AND e.trade_date=$2::date AND e.gateway_order_id=$3
+		  AND e.status='working' AND e.origin_message_id=$4
+		  AND r.account_id=e.account_id AND r.stream_role='event' AND r.event_type='order.event'
+		  AND r.gateway_order_id=e.gateway_order_id
+		  AND r.parse_error IS NULL AND r.origin_message_id=$4
+		  AND o.status='working' AND NOT o.is_terminal AND o.cum_filled_qty=0
+		  AND o.leaves_qty=$5 AND o.adapter_context->>'counter_session_id'=$6
+	) AND NOT EXISTS (
+		SELECT 1 FROM fills WHERE account_id=$1 AND trade_date=$2::date AND gateway_order_id=$3
+	)`, req.AccountID, req.TradeDate, req.GatewayOrderID, message, req.Qty, session).Scan(&working)
+	if err != nil || !working {
+		return errors.New("no verified working event or fill already observed; no cancel issued")
+	}
+	return nil
 }

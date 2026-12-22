@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -142,10 +143,10 @@ func trialQuote(ctx context.Context, security string, postClose bool) (trialSnap
 }
 
 func runHuaxinTrial(args []string, out io.Writer) error {
-	usage := errors.New("usage: relayctl test-order-trial -config RECEIPTS -profile NAME -account ID -refresh-batch KEY -activity-batch KEY -security-id CODE.SH -date YYYY-MM-DD [-post-close-probe] [-sender PRIVATE_TEST_ROUTES -execute]")
+	usage := errors.New("read-only preview; use the main /v1/orders API for trading. Usage: relayctl test-order-trial -config RECEIPTS -profile NAME -account ID -refresh-batch KEY -activity-batch KEY -security-id CODE.SH -date YYYY-MM-DD [-post-close-probe]")
 	fs := flag.NewFlagSet("test-order-trial", flag.ContinueOnError)
-	v := receiptFlags(fs, usage, "refresh-batch", "activity-batch", "security-id", "date", "sender")
-	var execute, postClose bool
+	v := receiptFlags(fs, usage, "refresh-batch", "activity-batch", "security-id", "date")
+	var postClose bool
 	fs.BoolFunc("post-close-probe", "", func(value string) error {
 		if postClose || value != "true" {
 			return usage
@@ -153,14 +154,7 @@ func runHuaxinTrial(args []string, out io.Writer) error {
 		postClose = true
 		return nil
 	})
-	fs.BoolFunc("execute", "", func(value string) error {
-		if execute || value != "true" {
-			return usage
-		}
-		execute = true
-		return nil
-	})
-	if fs.Parse(args) != nil || fs.NArg() != 0 || execute != (v["sender"] != "") || (!execute && len(v) != 7) || (execute && len(v) != 8) || !trialSecurity.MatchString(v["security-id"]) {
+	if fs.Parse(args) != nil || fs.NArg() != 0 || len(v) != 7 || !trialSecurity.MatchString(v["security-id"]) {
 		return usage
 	}
 	account, security, day := v["account"], v["security-id"], v["date"]
@@ -211,7 +205,7 @@ func runHuaxinTrial(args []string, out io.Writer) error {
 		return err
 	}
 	// Archived evidence takes longer to check than a book update. Refresh
-	// without repricing the validated notional, even for a dry run.
+	// without repricing the validated notional.
 	fresh, err := trialQuote(ctx, security, postClose)
 	if err != nil || fresh.At.Before(snap.At) || (postClose && (!fresh.At.Equal(snap.At) || fresh.Close != snap.Close)) {
 		return errors.New("unable to refresh the trial book")
@@ -225,14 +219,49 @@ func runHuaxinTrial(args []string, out io.Writer) error {
 	if postClose {
 		source, maxAge = "meridian_closing_bid2_test_probe", nil
 	}
-	if err := enc.Encode(map[string]any{"event": "trial_preflight", "environment": "test", "account_id": account, "trade_date": day, "security_id": security,
+	return enc.Encode(map[string]any{"event": "trial_preflight", "environment": "test", "account_id": account, "trade_date": day, "security_id": security,
 		"side": "B", "qty": 100, "price": price, "quote_at": fresh.At, "source": source, "session": boundary.Session, "heartbeat": boundary.HeartbeatID,
 		"quote_age_ms": time.Since(fresh.At).Milliseconds(), "quote_max_age_ms": maxAge,
-		"execute_requested": execute, "command_published": false}); err != nil {
+		"execute_requested": false, "command_published": false})
+}
+
+func checkTrialPrice(s trialSnapshot, p redisstream.TestOrderPreview, now time.Time, a config.AccountRouteConfig) error {
+	price, err := s.price(p.Plan.SecurityID, p.ObservationDay, now)
+	if err != nil {
 		return err
 	}
-	if !execute {
-		return nil
+	if price != p.Plan.Price || p.Plan.Qty != 100 || p.Plan.Side != "B" {
+		return errors.New("trial quote or intent changed")
 	}
-	return executeHuaxinTrial(ctx, db, cfg, boundary, account, v["sender"], p, fresh, enc)
+	if a.OrderEntrySchedule != nil {
+		active, _, err := a.OrderEntrySchedule.ActiveAt(now)
+		if err != nil || !active {
+			return errors.New("outside configured TEST schedule")
+		}
+	}
+	return nil
+}
+
+func checkTrialLedger(ctx context.Context, db *sql.DB, account, day string, p redisstream.TestOrderPreview, b *redisstream.TestTrialBoundary) error {
+	var clean bool
+	err := db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM accounts WHERE account_id=$1 AND broker_id='huaxin' AND enabled AND NOT trading_enabled)
+		AND NOT EXISTS(SELECT 1 FROM orders WHERE account_id=$1 AND trade_date>=$2::date)
+		AND NOT EXISTS(SELECT 1 FROM fills WHERE account_id=$1 AND trade_date>=$2::date)
+		AND NOT EXISTS(SELECT 1 FROM order_cancel_attempts WHERE account_id=$1 AND trade_date>=$2::date)
+		AND NOT EXISTS(SELECT 1 FROM securities_command_intents WHERE account_id=$1 AND (registered_at AT TIME ZONE 'Asia/Shanghai')::date>=$2::date)
+		AND NOT EXISTS(SELECT 1 FROM raw_stream_messages WHERE account_id=$1 AND stream_role IN ('event','cmd.trade')
+			AND (received_at AT TIME ZONE 'Asia/Shanghai')::date>=$2::date)
+		AND NOT EXISTS(SELECT 1 FROM raw_stream_messages WHERE account_id=$1 AND stream_role='hb'
+			AND received_at >= $3 AND (body#>>'{payload,counter_session_id}' IS DISTINCT FROM $4 OR parse_error IS NOT NULL))
+		AND EXISTS(SELECT 1 FROM raw_stream_messages WHERE account_id=$1 AND stream_role='hb'
+			AND received_at BETWEEN $3::timestamptz-interval '30 seconds' AND $3 AND body#>>'{payload,counter_session_id}'=$4)`,
+		account, day, p.Sources[0].LastProduced, b.Session).Scan(&clean)
+	if err != nil {
+		return errors.New("trial ledger read failed")
+	}
+	if !clean {
+		return errors.New("today's trial ledger has activity or session continuity is unproven")
+	}
+	return nil
 }

@@ -2,10 +2,7 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
-
 	"io"
 	"os"
 	"path/filepath"
@@ -16,9 +13,7 @@ import (
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/huaxin"
 	"ti-relay-trader/internal/huaxin/testfixture"
-	"ti-relay-trader/internal/orderflow"
 	"ti-relay-trader/internal/redisstream"
-	"ti-relay-trader/internal/trading"
 )
 
 func TestHuaxinTrialBook(t *testing.T) {
@@ -68,6 +63,24 @@ func TestHuaxinTrialBook(t *testing.T) {
 	for _, args := range [][]string{{"-execute"}, {"-sender", "file"}, {"-price", "1"}, {"-qty", "200"}, {"-execute", "-execute"}} {
 		if runHuaxinTrial(args, io.Discard) == nil {
 			t.Fatal(args)
+		}
+	}
+}
+
+func TestHuaxinTrialRetiredWrites(t *testing.T) {
+	base := []string{"-config", "absent-config", "-profile", "paper", "-account", "demo",
+		"-refresh-batch", "a", "-activity-batch", "b", "-security-id", "600000.SH", "-date", "2026-12-16"}
+	for _, flags := range [][]string{
+		{"-sender", "private-file", "-execute"},
+		{"--execute=true", "--sender=private-file"},
+		{"-post-close-probe", "-sender=private-file", "-execute"},
+		{"-execute"}, {"-sender", "private-file"},
+	} {
+		var out bytes.Buffer
+		err := runHuaxinTrial(append(base, flags...), &out)
+		if err == nil || !strings.Contains(err.Error(), "/v1/orders") ||
+			strings.Contains(err.Error(), "private-file") || out.Len() != 0 {
+			t.Fatalf("expected read-only usage before configuration or IO, got %v, %q", err, out.String())
 		}
 	}
 }
@@ -216,85 +229,5 @@ func TestHuaxinTrialAccess(t *testing.T) {
 	}
 	if b, err := os.ReadFile(source); err != nil || string(b) != receipts {
 		t.Fatal("mutated receipt config")
-	}
-}
-
-type trialObserver struct {
-	orders []trading.Order
-	sent   []trading.CancelOrderRequest
-	fail   bool
-}
-
-func (o *trialObserver) GetOrder(context.Context, string, string) (trading.Order, error) {
-	if len(o.orders) == 0 {
-		return trading.Order{}, errors.New("no further observations")
-	}
-	v := o.orders[0]
-	o.orders = o.orders[1:]
-	return v, nil
-}
-func (o *trialObserver) CancelOrder(_ context.Context, req trading.CancelOrderRequest, _ orderflow.CancelOptions) (orderflow.CancelOrderResult, error) {
-	o.sent = append(o.sent, req)
-	if o.fail {
-		return orderflow.CancelOrderResult{}, errors.New("response lost")
-	}
-	return orderflow.CancelOrderResult{StreamID: "2-0", MessageID: "cancel"}, nil
-}
-
-func TestHuaxinTrialFollow(t *testing.T) {
-	req := trading.SubmitOrderRequest{AccountID: "demo", GatewayOrderID: "trial", TradeDate: "2026-12-16", Symbol: "600000", Exchange: "SH", TradeSide: "B", Qty: 100, Price: 10}
-	working := trading.Order{AccountID: "demo", GatewayOrderID: "trial", TradeDate: req.TradeDate, Symbol: req.Symbol, Exchange: "SH", TradeSide: "B", OrderQty: 100, LimitPrice: 10,
-		OriginMessageID: "submit", CounterSessionID: "current", Status: "working", OrderID: 42, OrderStreamID: "entry", LeavesQty: 100}
-	accepted, filled, cancelled, other := working, working, working, working
-	accepted.Status = "accepted"
-	filled.Status, filled.CumFilledQty, filled.LeavesQty, filled.IsTerminal = "filled", 100, 0, true
-	cancelled.Status, cancelled.LeavesQty, cancelled.IsTerminal = "cancelled", 0, true
-	other.CounterSessionID = "prior"
-	t.Run("accepted then broker rejection", func(t *testing.T) {
-		rejected := accepted
-		rejected.Status, rejected.IsTerminal, rejected.RejectCode = "rejected", true, "BROKER_REJECTED"
-		rejected.AdapterStatusCode, rejected.RejectMessage = -10, "counter not accepting orders"
-		obs := &trialObserver{orders: []trading.Order{accepted, rejected}}
-		var buf bytes.Buffer
-		err := followTrial(t.Context(), obs, obs, req, "submit", "current", func(context.Context) error {
-			t.Fatal("accepted receipt is not a working order")
-			return nil
-		}, json.NewEncoder(&buf))
-		var got map[string]any
-		if err != nil || len(obs.sent) != 0 || json.Unmarshal(buf.Bytes(), &got) != nil || got["status"] != "rejected" || got["message"] != rejected.RejectMessage || got["adapter_status_code"] != float64(-10) || got["cancel_published"] != false {
-			t.Fatal(err, obs.sent, buf.String())
-		}
-	})
-	for _, tc := range []struct {
-		name                string
-		orders              []trading.Order
-		busy, fail, wantErr bool
-		wantCancels         int
-	}{
-		{"working then terminal", []trading.Order{accepted, working, working, working, cancelled}, true, false, false, 1},
-		{"filled before cancel", []trading.Order{accepted, filled}, false, false, false, 0},
-		{"fill before ACK", []trading.Order{working, filled}, true, false, false, 0},
-		{"prior session", []trading.Order{other}, false, false, true, 0},
-		{"unknown outcome", []trading.Order{working, working}, false, true, true, 1},
-		{"no event", []trading.Order{accepted}, false, false, true, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			obs := &trialObserver{orders: tc.orders, fail: tc.fail}
-			var buf bytes.Buffer
-			ready := func(context.Context) error {
-				if tc.busy {
-					tc.busy = false
-					return redisstream.ErrTrialAwaitingAck
-				}
-				return nil
-			}
-			err := followTrial(t.Context(), obs, obs, req, "submit", "current", ready, json.NewEncoder(&buf))
-			if (err != nil) != tc.wantErr || len(obs.sent) != tc.wantCancels {
-				t.Fatal(err, obs.sent, buf.String())
-			}
-			if len(obs.sent) > 0 && (obs.sent[0].GatewayOrderID != req.GatewayOrderID || obs.sent[0].CancelID != "trial-cancel") {
-				t.Fatal(obs.sent)
-			}
-		})
 	}
 }

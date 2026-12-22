@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,6 +36,12 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 		cfg := p.Config
 		if cfg.AccountProfile() == "" || cfg.Service.Mode != config.ModeAPI || cfg.EmbeddedLedgerSyncEnabled() {
 			return nil, errors.New("dedicated securities API profile required")
+		}
+		// The same catalog can also describe the portal's private sender.
+		// Never inherit its permission in this standalone HTTP service.
+		cfg.Accounts = slices.Clone(cfg.Accounts)
+		for i := range cfg.Accounts {
+			cfg.Accounts[i].TradingEnabled = false
 		}
 		s := newServer(cfg, logger, p.Dependencies)
 		servers = append(servers, s)
@@ -74,10 +81,9 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 				httpx.WriteNotFound(w, r)
 				return
 			}
-			if r.Method == http.MethodPost && !strings.HasPrefix(pattern, "POST /v1/admin/") && pattern != publishPerformancePath {
+			if r.Method == http.MethodPost && strings.HasSuffix(pattern, "/refresh") {
 				a, found := s.cfg.AccountRoute(id)
-				trade := strings.HasPrefix(r.URL.Path, "/v1/orders")
-				if !found || !a.Enabled || (trade && (!a.TradingEnabled || !s.cfg.Service.SecuritiesCommandRegistration || s.cfg.Service.Environment != config.EnvironmentTest)) {
+				if !found || !a.Enabled {
 					httpx.WriteError(w, r, http.StatusForbidden, httpx.CodeForbidden, "command disabled for this account", nil)
 					return
 				}
@@ -104,9 +110,12 @@ func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (ht
 	for _, path := range securitiesRefreshKinds {
 		bind("POST /v1/accounts/{account}/"+path+"/refresh", (*Server).handleAccountPath)
 	}
-	bind("POST /v1/orders", (*Server).handleOrders)
-	bind("POST /v1/orders/batch", (*Server).handleOrderPath)
-	bind("POST /v1/orders/{order}/cancel", (*Server).handleOrderPath)
+	rejectOrder := func(_ *Server, w http.ResponseWriter, r *http.Request) {
+		httpx.WriteError(w, r, http.StatusForbidden, httpx.CodeForbidden, "orders disabled on standalone profiles; use the main securities API", nil)
+	}
+	bind("POST /v1/orders", rejectOrder)
+	bind("POST /v1/orders/batch", rejectOrder)
+	bind("POST /v1/orders/{order}/cancel", rejectOrder)
 	bind("GET /v1/admin/credentials", (*Server).handleCredentialAdmin)
 	bind("POST /v1/admin/credentials/rotate", (*Server).handleCredentialRotate)
 	bind("POST /v1/admin/credentials/disable", (*Server).handleCredentialDisable)
@@ -173,8 +182,10 @@ func (s *Server) handleProfileAccountStatus(w http.ResponseWriter, r *http.Reque
 		trading.CapabilityAccountOrderReadiness, trading.CapabilityCancelAttemptLedger,
 	}
 	if !s.readOnlyProfile {
-		capabilities = append(capabilities, trading.CapabilityBatchChildOutcomes, trading.CapabilityExplicitCommandIDs,
-			trading.CapabilityAssetReadinessErrors, trading.CapabilityManagedCredentialState)
+		if s.cfg.AccountProfile() == "" {
+			capabilities = append(capabilities, trading.CapabilityBatchChildOutcomes, trading.CapabilityExplicitCommandIDs)
+		}
+		capabilities = append(capabilities, trading.CapabilityAssetReadinessErrors, trading.CapabilityManagedCredentialState)
 	} else if s.singleTrades != nil {
 		capabilities = append(capabilities, trading.CapabilityExplicitCommandIDs)
 	}
@@ -215,7 +226,7 @@ func (s *Server) profileGateway(w http.ResponseWriter, r *http.Request, account 
 	}
 	if g.AccountID != "" && g.AccountID == account.AccountID && g.BrokerID == account.BrokerID && g.GatewayID == account.GatewayID &&
 		(g.ManagedAccountID == "" || g.ManagedAccountID == account.AccountID) {
-		if s.readOnlyProfile && s.singleTrades == nil {
+		if (s.readOnlyProfile || s.cfg.AccountProfile() != "") && s.singleTrades == nil {
 			g.OrderEntryReady = false
 			if g.OrderEntryBlockReason == "" {
 				g.OrderEntryBlockReason = "STRATEGY_TRADING_DISABLED"

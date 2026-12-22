@@ -309,6 +309,10 @@ accounts:
 	})
 	call("POST", "/v1/accounts/900001/asset/refresh", "", "", 202)
 	call("POST", "/v1/accounts/900002/asset/refresh", "", "", 202)
+	var tradingEnabled bool
+	if err := paperDB.QueryRowContext(ctx, "SELECT trading_enabled FROM accounts WHERE account_id='900002'").Scan(&tradingEnabled); err != nil || tradingEnabled {
+		t.Fatal("standalone refresh imported trading permission", tradingEnabled, err)
+	}
 	for _, pair := range []struct {
 		client *redis.Client
 		cfg    config.Config
@@ -727,11 +731,12 @@ func verifyProfileOrders(t *testing.T, call profileCall, live, paper *redis.Clie
 	t.Helper()
 	body := `{"account_id":"900002","gateway_order_id":"test-order-1","symbol":"600000","exchange":"SH","trade_side":"B","business_type":"S","price":9.67,"qty":100,"idempotency_key":"demo-key"}`
 	call("POST", "/v1/orders", strings.Replace(body, "900002", "900001", 1), "", 403)
-	call("POST", "/v1/orders", body, "", 202)
-	call("POST", "/v1/orders", body, "", 200)
-	call("POST", "/v1/orders", strings.Replace(body, "9.67", "9.68", 1), "", 409)
-	if paper.XLen(t.Context(), "relay:test:v1:huaxin:shared:cmd.trade").Val() != 1 ||
-		live.XLen(t.Context(), "relay:prod:v1:huaxin:shared:cmd.trade").Val() != 0 {
-		t.Fatal("trade routed twice or to wrong instance")
+	call("POST", "/v1/orders", body, "", 403)
+	call("POST", "/v1/orders/batch", `{"account_id":"900002","orders":[`+body+`]}`, "", 403)
+	call("POST", "/v1/orders/test-order-1/cancel", `{"account_id":"900002","cancel_id":"c1","idempotency_key":"cancel-key"}`, "", 403)
+	for env, client := range map[string]*redis.Client{"test": paper, "prod": live} {
+		if n, err := client.XLen(t.Context(), "relay:"+env+":v1:huaxin:shared:cmd.trade").Result(); err != nil || n != 0 {
+			t.Fatalf("%s trade stream: len=%d err=%v", env, n, err)
+		}
 	}
 }

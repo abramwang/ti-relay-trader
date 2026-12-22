@@ -36,6 +36,11 @@ func buildSecuritiesProfiles(routes *config.AccountRoutes, logger *slog.Logger) 
 		return nil, nil, err
 	}
 	for _, cfg := range configs {
+		// Refresh invokes orderflow's account upsert. Use the standalone
+		// service's actual permissions there, not the private sender's.
+		for i := range cfg.Accounts {
+			cfg.Accounts[i].TradingEnabled = false
+		}
 		profileLogger := logger.With("account_profile", cfg.AccountProfile())
 		deps, _, cleanup, err := buildAPIDependencies(cfg, profileLogger)
 		if err != nil {

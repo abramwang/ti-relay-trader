@@ -185,7 +185,7 @@ func hxIntegration(t *testing.T, db *sql.DB, c *redis.Client, receiver, sender c
 	time.Sleep(1050 * time.Millisecond)
 	h.paused = false
 	save()
-	pub, err := redisstream.OpenTestTrialPublisher(sender, func(context.Context, *redis.Conn) error { return nil })
+	pub, err := redisstream.OpenHuaxinTestOrderPublisher(sender, func(context.Context, *redis.Conn) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

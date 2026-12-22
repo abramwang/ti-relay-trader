@@ -47,9 +47,9 @@
 | 路径 `/v1/accounts/{account_id}/` | GET `status`、`asset`、`positions`、`positions/history`、`fees`、`readiness`、`performance/lifecycle`；POST `{asset,positions,orders,fills,fees}/refresh`，请求体为空或 `{}` |
 | 路径 `/v1/accounts/{account_id}/performance/` | GET [单户绩效](#证券分组绩效) `scope`、`daily`、`series`、`economic-nav`、`nav-reconciliations`、`preview`；POST `publish`（默认关闭） |
 | 单一查询参数 `account_id` | GET `/v1/orders`、`/v1/fills`、`/v1/transfers` 及对应 `/v1/history/...`，`/v1/command-status/{message_id}`、`/v1/order-cancel-attempts`、`/v1/admin/credentials`、`/v1/operations/status`、`/v1/events/stream` |
-| JSON 顶层字符串 `account_id` | POST `/v1/orders`、`/v1/orders/batch`、`/v1/orders/{gateway_order_id}/cancel`（仅已授权仿真）；`/v1/admin/credentials/rotate`、`/v1/admin/credentials/disable`（另需本组管理员令牌） |
+| JSON 顶层字符串 `account_id` | POST `/v1/admin/credentials/rotate`、`/v1/admin/credentials/disable`（另需本组管理员令牌） |
 
-缺失、重复、跨位置指定账户或试图指定路由返回 400，未纳入证券服务的账户返回 404。账户标识不是交易授权。新入口禁发实盘交易；查询刷新和报撤在本组依赖预检失败时返回 503，不借用其他组。已进入发布的命令沿用原有结果未知处理，不得据超时或查不到回报自动再发。暂不提供任务执行和期货端点。
+缺失、重复、跨位置指定账户或试图指定路由返回 400，未纳入证券服务的账户返回 404。账户标识不是交易授权。独立分组服务对实盘和仿真均不提供交易权限，合法选户后 POST 报单、批量报单和撤单均拒绝（403）。柜台原始接单状态不代替本入口权限。交易使用[主站统一接口](#统一证券单笔报撤)。分组查询刷新依赖预检失败返回 503，不借用其他组。已进入发布的命令沿用原有结果未知处理，不得据超时或查不到回报自动再发。暂不提供任务执行和期货端点。
 
 - 分组 `operations/status` 为单户视图，返回 `account_id/environment/asset_class/enabled/trading_enabled/generated_at`、单元素 `gateways`、`event_bridge_ready` 和 `actions_write_enabled=false`，不返回全组流、错误和 DLQ 汇总。柜台心跳能力与 Relay 交易权限分开。绑定核对失败返回 503。启停历史见下节。
 - 分组 SSE 必须指定账户，本组通知桥不可用时新订阅返回 503。沿用 `Last-Event-ID`，不同账户的游标不能混用。`relay.gap`（包括本组通知桥断连、重连）要求重读该户账本；SSE 心跳不表示柜台在线。

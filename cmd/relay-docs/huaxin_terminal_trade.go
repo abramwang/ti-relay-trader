@@ -243,7 +243,7 @@ func (t *hxTerminal) sendOrder(ctx context.Context, sender config.Config, cmd *h
 		}
 		return redisstream.CheckHuaxinTerminalStream(ctx, c, t.receiver, t.account)
 	}
-	pub, err := redisstream.OpenTestTrialPublisher(sender, guard)
+	pub, err := redisstream.OpenHuaxinTestOrderPublisher(sender, guard)
 	if err != nil {
 		return orderflow.ErrMissingPublisher
 	}

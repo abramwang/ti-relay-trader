@@ -190,6 +190,46 @@ func discoveryProfiles(t *testing.T) (SecuritiesProfile, SecuritiesProfile, map[
 	return live, paper, aliases
 }
 
+func TestStandaloneProfilesCannotPublishOrders(t *testing.T) {
+	_, paper, _ := discoveryProfiles(t)
+	paper.Config.Accounts[0].TradingEnabled = true
+	paper.Dependencies.AccountGateway = func(context.Context, string) (redisstream.GatewayRuntimeStatus, error) {
+		a := paper.Config.Accounts[0]
+		accepting := true
+		return redisstream.GatewayRuntimeStatus{AccountID: a.AccountID, GatewayID: a.GatewayID, BrokerID: a.BrokerID,
+			OrderEntryReady: true, AcceptingTradeCommands: &accepting}, nil
+	}
+	h, err := NewSecuritiesHandler([]SecuritiesProfile{paper}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !paper.Config.Accounts[0].TradingEnabled {
+		t.Fatal("standalone handler mutated the caller's sender configuration")
+	}
+	for _, path := range []string{"/v1/orders", "/v1/orders/batch", "/v1/orders/sample/cancel"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(`{"account_id":"paper-001"}`)))
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s: expected refusal before any dependency, got %d", path, w.Code)
+		}
+	}
+	for _, path := range []string{"/v1/accounts?environment=test", "/v1/accounts/paper-001/status",
+		"/v1/accounts/paper-001/readiness", "/v1/operations/status?account_id=paper-001"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		body := w.Body.String()
+		if w.Code != http.StatusOK || strings.Contains(body, `"trading_enabled":true`) ||
+			strings.Contains(body, `"order_entry_ready":true`) || strings.Contains(body, trading.CapabilityExplicitCommandIDs) ||
+			strings.Contains(body, trading.CapabilityBatchChildOutcomes) {
+			t.Fatalf("%s advertised an independent trading path: %s", path, body)
+		}
+		if strings.HasSuffix(path, "/readiness") && (!strings.Contains(body, `"order_entry_ready":false`) ||
+			!strings.Contains(body, `"accepting_trade_commands":true`)) {
+			t.Fatalf("lost the distinction between Relay permission and OC status: %s", body)
+		}
+	}
+}
+
 func TestSecuritiesAccountDiscovery(t *testing.T) {
 	live, paper, aliases := discoveryProfiles(t)
 	logger := slog.New(slog.DiscardHandler)

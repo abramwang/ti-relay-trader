@@ -14,8 +14,7 @@ import (
 	"ti-relay-trader/internal/ledger"
 )
 
-// TestTrialBoundary proves receipt continuity only. It has no publishing
-// methods. An independent, explicitly trading-enabled TEST sender is required.
+// TestTrialBoundary describes the read-only preview, not an execution grant.
 type TestTrialBoundary struct {
 	Session     string
 	HeartbeatID string
@@ -120,16 +119,13 @@ func CheckTestTrialBoundary(ctx context.Context, db *sql.DB, cfg config.Config, 
 		return nil, errors.New("trial intake: " + problem)
 	}
 	b.Session, b.HeartbeatID = query.session, query.HeartbeatID
-	if err := b.Check(ctx, conn, ""); err != nil {
+	if err := b.verifyUnchanged(ctx, conn); err != nil {
 		return nil, err
 	}
 	return b, nil
 }
 
-// Check the actual Redis connection again before a single publication.
-// Cancellation permits the new submit's own reply/event and does not require
-// the ability to open another order.
-func (b *TestTrialBoundary) Check(ctx context.Context, conn *redis.Conn, submittedID string) error {
+func (b *TestTrialBoundary) verifyUnchanged(ctx context.Context, conn *redis.Conn) error {
 	if b == nil || conn == nil || b.verify == nil || len(b.cfg.Accounts) != 1 {
 		return ledger.ErrLedgerCaptureBinding
 	}
@@ -144,29 +140,17 @@ func (b *TestTrialBoundary) Check(ctx context.Context, conn *redis.Conn, submitt
 	if err != nil || proof != b.proof || b.verify(ctx, proof) != nil {
 		return ledger.ErrLedgerCaptureBinding
 	}
-	cancel := submittedID != ""
-	tail, rows := b.tradeTail, b.tradeRows
-	if cancel {
-		tail, rows = submittedID, rows+1
-	}
 	h := historyBoundary(ctx, conn, s.CmdTrade, true)
 	groups, gerr := conn.XInfoGroups(ctx, s.CmdTrade).Result()
 	ttl, ttlErr := conn.PTTL(ctx, s.CmdTrade).Result()
-	if h.Rows != rows || h.Tail != tail || gerr != nil || len(groups) != 1 || ttlErr != nil || ttl != -1 {
+	if h.Rows != b.tradeRows || h.Tail != b.tradeTail || gerr != nil || len(groups) != 1 || ttlErr != nil || ttl != -1 ||
+		h.Problem != "" || h.GroupDigest != b.group {
 		return errors.New("trade stream changed or not drained")
 	}
-	if cancel && h.Problem == "command_group_not_drained" {
-		return ErrTrialAwaitingAck
-	}
-	if h.Problem != "" || h.GroupDigest != b.group {
-		return errors.New("trade stream changed or not drained")
-	}
-	if !cancel {
-		for key, id := range map[string]string{s.CmdQuery: b.queries, s.Reply: b.reply, s.Event: b.event} {
-			latest, err := conn.XRevRangeN(ctx, key, "+", "-", 1).Result()
-			if err != nil || (id == "" && len(latest) != 0) || (id != "" && (len(latest) != 1 || latest[0].ID != id)) {
-				return errors.New("trial receipt boundary changed")
-			}
+	for key, id := range map[string]string{s.CmdQuery: b.queries, s.Reply: b.reply, s.Event: b.event} {
+		latest, err := conn.XRevRangeN(ctx, key, "+", "-", 1).Result()
+		if err != nil || (id == "" && len(latest) != 0) || (id != "" && (len(latest) != 1 || latest[0].ID != id)) {
+			return errors.New("trial receipt boundary changed")
 		}
 	}
 	latest, err := conn.XRevRangeN(ctx, s.HB, "+", "-", 1).Result()
@@ -179,7 +163,7 @@ func (b *TestTrialBoundary) Check(ctx context.Context, conn *redis.Conn, submitt
 	if err != nil || cmpErr != nil || cmp < 0 || now.Sub(at) > time.Duration(cfg.Operations.HeartbeatStaleSeconds)*time.Second ||
 		hb.CounterSessionID != b.Session || strings.TrimSpace(b.Session) == "" || hb.State != "UP" || hb.StateText != "running" ||
 		!boolIsTrue(hb.RedisReady) || !boolIsTrue(hb.BrokerReady) || !boolIsTrue(hb.OrderSnapshotReady) ||
-		!boolIsTrue(hb.AcceptingCancelCommands) || (!cancel && (!boolIsTrue(hb.AcceptingTradeCommands) || hb.PendingQueryCount != 0 || hb.PendingTradeCount != 0)) ||
+		!boolIsTrue(hb.AcceptingCancelCommands) || !boolIsTrue(hb.AcceptingTradeCommands) || hb.PendingQueryCount != 0 || hb.PendingTradeCount != 0 ||
 		hb.ManagedAccountID != a.AccountID || hb.CredentialStatus != "loaded" || hb.CredentialVersion < 1 ||
 		hb.CredentialKeyID == "" || hb.CredentialSource != "relay_redis_encrypted" {
 		return errors.New("trial requires fresh OC readiness and same session")
@@ -187,16 +171,14 @@ func (b *TestTrialBoundary) Check(ctx context.Context, conn *redis.Conn, submitt
 	return nil
 }
 
-var ErrTrialAwaitingAck = errors.New("trial submission not yet acknowledged")
-
-// TrialPublisher accepts registered bytes only. Never recreate a missing
+// HuaxinTestOrderPublisher accepts registered bytes only. Never recreate a missing
 // stream, or retry a WATCH conflict / lost EXEC response.
-type TrialPublisher struct {
+type HuaxinTestOrderPublisher struct {
 	pub     *RedisCommandPublisher
 	streams Streams
 }
 
-func OpenTestTrialPublisher(cfg config.Config, guard ConnectionGuard) (*TrialPublisher, error) {
+func OpenHuaxinTestOrderPublisher(cfg config.Config, guard ConnectionGuard) (*HuaxinTestOrderPublisher, error) {
 	if cfg.Service.Environment != config.EnvironmentTest || cfg.Redis.Env != "test" || !cfg.ValidSecuritiesRegistrationScope() ||
 		!cfg.Service.SecuritiesCommandRegistration || len(cfg.Accounts) != 1 {
 		return nil, ledger.ErrLedgerCaptureBinding
@@ -210,17 +192,17 @@ func OpenTestTrialPublisher(cfg config.Config, guard ConnectionGuard) (*TrialPub
 	if err != nil {
 		return nil, err
 	}
-	return &TrialPublisher{pub: pub, streams: NewStreams(a.StreamPrefix)}, nil
+	return &HuaxinTestOrderPublisher{pub: pub, streams: NewStreams(a.StreamPrefix)}, nil
 }
 
-func (p *TrialPublisher) Close() error                    { return p.pub.Close() }
-func (p *TrialPublisher) Ready(ctx context.Context) error { return p.pub.Ping(ctx) }
+func (p *HuaxinTestOrderPublisher) Close() error                    { return p.pub.Close() }
+func (p *HuaxinTestOrderPublisher) Ready(ctx context.Context) error { return p.pub.Ping(ctx) }
 
-func (p *TrialPublisher) PublishCommand(context.Context, string, CommandEnvelope) (CommandPublishResult, error) {
-	return CommandPublishResult{}, errors.New("trial requires command registration")
+func (p *HuaxinTestOrderPublisher) PublishCommand(context.Context, string, CommandEnvelope) (CommandPublishResult, error) {
+	return CommandPublishResult{}, errors.New("Huaxin TEST orders require command registration")
 }
 
-func (p *TrialPublisher) PublishCommandBodyOnce(ctx context.Context, stream string, body []byte) (CommandPublishResult, error) {
+func (p *HuaxinTestOrderPublisher) PublishCommandBodyOnce(ctx context.Context, stream string, body []byte) (CommandPublishResult, error) {
 	s := p.streams
 	if stream != s.CmdTrade {
 		return CommandPublishResult{}, ledger.ErrLedgerCaptureBinding
