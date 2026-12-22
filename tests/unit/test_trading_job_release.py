@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -102,6 +103,35 @@ class TradingJobReleaseTest(unittest.TestCase):
         self.invoke("run", digest, "canonical", "--extra", ok=False)
         self.env["RELAY_CONFIG_PATH"] = "relative.yaml"
         self.invoke("run", digest, "pre-open", ok=False)
+
+    def test_daily_snapshot_uses_pinned_program_and_own_account_only(self):
+        digest = self.build()
+        program = self.temp / "relayctl"
+        program.write_text(
+            "#!/usr/bin/python3\nimport json,os,sys\n"
+            "print(json.dumps([sys.argv[1:], os.environ['RELAY_CONFIG_PATH'],"
+            "os.environ.get('RELAY_PERFORMANCE_ACCOUNT_IDS')]))\n"
+        )
+        program.chmod(0o700)
+        self.env.update(RELAYCTL_BIN=str(program), RELAYCTL_SHA256=hashlib.sha256(program.read_bytes()).hexdigest(),
+                        RELAY_PERFORMANCE_ACCOUNT_IDS="production")
+        args = [str(self.temp / "routes.yaml"), "paper", "00000003"]
+        for kind in ("open", "broker_close"):
+            result = self.invoke("run", digest, "snapshot", kind, *args)
+            command, config, performance = json.loads(result.stdout.splitlines()[-1])
+            self.assertEqual(config, args[0])
+            self.assertIsNone(performance)
+            day = command[command.index("-trade-date") + 1]
+            self.assertRegex(day, r"^\d{4}-\d{2}-\d{2}$")
+            self.assertEqual(command, [
+                "securities-snapshot", "-config", args[0], "-profile", "paper", "-account", "00000003",
+                "-kind", kind, "-trade-date", day, "-run-id", f"daily-{day.replace('-', '')}-00000003-{kind}",
+                "-collect", "-publish",
+            ])
+        self.invoke("run", digest, "snapshot", "close", *args, ok=False)
+        self.invoke("run", digest, "snapshot", "open", *args, "-publish", ok=False)
+        self.env["RELAYCTL_SHA256"] = "0" * 64
+        self.assertIn("not started", self.invoke("run", digest, "snapshot", "open", *args, ok=False).stderr)
 
     def test_runtime_refuses_changed_code_extra_files_and_links(self):
         digest = self.build(probes=True)

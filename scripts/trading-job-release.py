@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import hashlib
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import re
 import stat
 import subprocess
 import sys
+from zoneinfo import ZoneInfo
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,12 +111,42 @@ def check(root: Path) -> None:
                     "performance_daily, performance_canonical"], cwd=root, env=environment(root), check=True)
 
 
+def run_snapshot(args: list[str], env: dict[str, str]) -> None:
+    if len(args) != 4:
+        raise ValueError("scheduled snapshot requires kind, catalog, profile and account")
+    kind, catalog, profile, account = args
+    if (kind not in {"open", "broker_close"} or not Path(catalog).is_absolute()
+            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", profile)
+            or not re.fullmatch(r"[0-9]+", account)):
+        raise ValueError("invalid scheduled snapshot arguments")
+    # Use only the verified release. relayctl checks the actual counter day,
+    # trading calendar, ordinary TEST account, window and durable daily batch.
+    sys.dont_write_bytecode = True
+    sys.path[:0] = [str(ROOT / "src"), str(ROOT / "sdk/python")]
+    from relay.jobs.relayctl_release import ReleaseError, verified_release
+
+    day = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    env["RELAY_CONFIG_PATH"] = catalog
+    env.pop("RELAY_PERFORMANCE_ACCOUNT_IDS", None)
+    try:
+        with verified_release() as (fd, _):
+            subprocess.run([
+                f"/proc/self/fd/{fd}", "securities-snapshot", "-config", catalog, "-profile", profile,
+                "-account", account, "-kind", kind, "-trade-date", day.isoformat(),
+                "-run-id", f"daily-{day:%Y%m%d}-{account}-{kind}", "-collect", "-publish",
+            ], pass_fds=(fd,), cwd=ROOT, env=env, check=True)
+    except ReleaseError as exc:
+        raise ValueError(f"snapshot not started: {exc}") from exc
+
+
 def run(job: str, args: list[str]) -> None:
     env = environment(ROOT)
     home = Path(env.get("RELAY_HOME", ""))
     if not home.is_absolute() or not Path(env.get("RELAY_CONFIG_PATH", "")).is_absolute():
         raise ValueError("scheduled jobs require absolute RELAY_HOME and RELAY_CONFIG_PATH")
     env.setdefault("RELAY_ALERT_CONFIG_PATH", str(home / "config/relay.alerts.env"))
+    if job == "snapshot":
+        return run_snapshot(args, env)
     if job == "pre-open":
         argv = [sys.executable, "-B", "-S", "-m", "relay.jobs.pre_open_init", *args]
     elif not args:
@@ -136,7 +168,7 @@ def main() -> None:
     verify.add_argument("sha256")
     launch = commands.add_parser("run")
     launch.add_argument("sha256")
-    launch.add_argument("job", choices=["pre-open", *PIPES])
+    launch.add_argument("job", choices=["pre-open", "snapshot", *PIPES])
     launch.add_argument("args", nargs=argparse.REMAINDER)
     opts = parser.parse_args()
     root = getattr(opts, "directory", ROOT)

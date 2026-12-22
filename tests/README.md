@@ -291,11 +291,11 @@ RELAY_PREFLIGHT_LOCAL_VERIFY=installed go test -count=1 ./cmd/relay-docs -run '^
 
 ## 证券账户组隔离
 
-统一交易入口回归：`go test ./internal/api ./cmd/relayctl -run 'TestStandaloneProfilesCannotPublishOrders|TestHuaxinTrialRetiredWrites'`。以下脚本用 `RELAY_TEST_BASELINE_PATTERN='^(TestHuaxinTrialIsolatedFirstQuery|TestProfileWorkerIsolated)$'`，核对主站 `unified_orders` 的 SDK 同文重放、异文冲突、暂停与撤单、跨户及阈值保护，独立回环服务不得成为第二个发布方。
+统一交易入口回归：`go test ./internal/api ./cmd/relayctl -run 'TestStandaloneProfilesCannotPublishOrders|TestHuaxinTrialRetiredWrites'`。以下脚本用 `RELAY_TEST_BASELINE_PATTERN='^(TestHuaxinTrialIsolatedFirstQuery|TestProfileWorkerIsolated)$'`，核对主站 `unified_orders` 的 SDK 同文重放、异文冲突、暂停与撤单、跨户及阈值保护，独立回环服务不得成为第二个发布方。 同组 `standard_account_refresh` 以 0.1.44 和 0.1.46 SDK 核对实际响应；`unified_orders` 覆盖同户费率、全渠道额度、归档落后和未知发布。
 
 普通日盘快照：按下述临时 PG/Redis 要求配置后执行
 `RELAY_TEST_BASELINE_PATTERN='^Test(PositionBaselineDayReceipt|HuaxinTrialIsolatedFirstQuery|SecuritiesCollectionBounds|SecuritiesSnapshot.*)$' bash scripts/test-position-baseline-postgres.sh`。
-确认 `scheduled_asset_positions` 实际执行。隔离命令流覆盖预检零写、两查询归档、重复输入、柜台日中途变化和 7×24 排除；独立快照用例覆盖占用、窗口、会话、完整空仓、501 行与已发布 SDK 摘要验证。两组分别验证，不冒充已在真实窗口完成日任务。
+确认 `scheduled_asset_positions` 实际执行。隔离命令流覆盖预检零写、两查询归档、重复输入、柜台日中途变化和 7×24 排除；独立快照用例覆盖占用、窗口、会话、完整空仓、501 行与已发布 SDK 摘要验证。两组分别验证，不冒充已在真实窗口完成日任务。 用 `python3 -m unittest tests.unit.test_trading_job_release tests.unit.test_trading_jobs_cron_script` 在临时目录验证固定发布物、两个定时入口、保留前导零及计划变更拒绝，不安装真实 crontab。
 
 主站统一读取：`go test -race ./internal/api -run 'TestPortalSecuritiesAccountRouting|TestSecuritiesAccountSDKCompatibility'` 检查新旧目录、账户绑定、读取能力、错户/断流和未获授权的交易拒绝；旧发布包与开发版 Python 均使用 Go 实际响应。设置 `RELAY_TERMINAL_BROWSER_PYTHON` 后执行 `go test -race ./cmd/relay-docs -run '^TestTerminalAccountBrowser$' -count=1` 验证切户和通知。按下述临时库要求设置依赖，运行 `RELAY_TEST_BASELINE_PATTERN='^TestHuaxinTrialIsolated$' bash scripts/test-position-baseline-postgres.sh`，确认 `manual_terminal/unified_reads` 子用例实际执行，标准与兼容路径数据一致、收件绑定异常拒绝、命令流无新增。
 

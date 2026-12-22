@@ -29,7 +29,8 @@ read_plan() {
 without_release_pin() {
   # Normalize only the exact wrapper for each lock. Job arguments, order and times still have to match.
   sed -E '
-    s#env RELAYCTL_BIN=/[A-Za-z0-9_./-]+ RELAYCTL_SHA256=[0-9a-f]{64} (flock -n /tmp/relay-(post-close-pipeline|performance-canonical)\.lock )#\1#
+    s#env RELAYCTL_BIN=/[A-Za-z0-9_./-]+ RELAYCTL_SHA256=[0-9a-f]{64} (flock -n /tmp/relay-(post-close-pipeline|performance-canonical|snapshot-[0-9]+)\.lock )#\1#
+    s#(flock -n /tmp/relay-snapshot-[0-9]+\.lock )'"$JOB_PIN_RE"' snapshot #\1snapshot #
     s#(flock -n /tmp/relay-pre-open-init\.lock )'"$JOB_PIN_RE"' pre-open #\1python3 -m relay.jobs.pre_open_init #
     s#(flock -n /tmp/relay-post-close-pipeline\.lock )'"$JOB_PIN_RE"' post-close #\1$RELAY_HOME/scripts/run-post-close-pipeline.sh #
     s#(flock -n /tmp/relay-performance-canonical\.lock )'"$JOB_PIN_RE"' canonical #\1$RELAY_HOME/scripts/run-canonical-performance.sh #
@@ -38,6 +39,7 @@ without_release_pin() {
 
 check_current_jobs() {
   local -a pins
+  local expected=5
   sed -n "/^${MARKER_BEGIN}$/,/^${MARKER_END}$/p" "$1" > "$2"
   if grep -Fq 'trading-job-release.py' "$2"; then
     if [[ -z "${RELAY_JOB_DIR:-}" ]]; then
@@ -45,7 +47,14 @@ check_current_jobs() {
       return 1
     fi
     mapfile -t pins < <(grep -oE "$JOB_PIN_RE" "$2")
-    if [[ "${#pins[@]}" != 5 || "$(printf '%s\n' "${pins[@]}" | sort -u | wc -l)" != 1 ]]; then
+    if grep -q ' snapshot ' "$2"; then
+      if [[ "$(grep -c ' snapshot ' "$2")" != 2 || -z "${RELAY_SNAPSHOT_ACCOUNT:-}" ]]; then
+        echo "relay cron: incomplete snapshot pair or missing snapshot configuration" >&2
+        return 1
+      fi
+      expected=7
+    fi
+    if [[ "${#pins[@]}" != "$expected" || "$(printf '%s\n' "${pins[@]}" | sort -u | wc -l)" != 1 ]]; then
       echo "relay cron: incomplete or inconsistent job release pins" >&2
       return 1
     fi
@@ -72,7 +81,15 @@ install_cron() (
     post="$runner post-close"
     canonical="$runner canonical"
   fi
-  # Limit these variables to the two publisher jobs, including every canonical poll.
+  local catalog="${RELAY_SNAPSHOT_CATALOG:-}" profile="${RELAY_SNAPSHOT_PROFILE:-}" account="${RELAY_SNAPSHOT_ACCOUNT:-}"
+  if [[ -n "$catalog$profile$account" ]]; then
+    if [[ -z "${runner:-}" || ! "$catalog" =~ ^/[A-Za-z0-9_./-]+$ || ! -f "$catalog" ||
+          ! "$profile" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ || ! "$account" =~ ^[0-9]+$ ]]; then
+      echo "relay cron: snapshots require a pinned job release, absolute catalog, profile and account" >&2
+      exit 2
+    fi
+  fi
+  # Limit release variables to jobs that call relayctl.
   release="env RELAYCTL_BIN=$RELAYCTL_BIN RELAYCTL_SHA256=$RELAYCTL_SHA256"
   staging="$(mktemp -d)"
   trap 'rm -rf "$staging"' EXIT
@@ -102,8 +119,17 @@ RELAY_TRANSIENT_QUERY_RETRY_SECONDS=5
 10,20,30,40,50 17 * * 1-5 cd \$RELAY_HOME && $release flock -n /tmp/relay-performance-canonical.lock $canonical >> $CRON_LOG_DIR/performance_canonical.log 2>&1
 */10 18 * * 1-5 cd \$RELAY_HOME && $release flock -n /tmp/relay-performance-canonical.lock $canonical >> $CRON_LOG_DIR/performance_canonical.log 2>&1
 0,10 19 * * 1-5 cd \$RELAY_HOME && $release flock -n /tmp/relay-performance-canonical.lock $canonical >> $CRON_LOG_DIR/performance_canonical.log 2>&1
-$MARKER_END
 EOF
+  if [[ -n "$account" ]]; then
+    local snapshot="$release flock -n /tmp/relay-snapshot-$account.lock $runner snapshot"
+    cat >> "$staging/block" <<EOF
+
+# Account-scoped snapshots run independently of production performance.
+1 9 * * 1-5 cd \$RELAY_HOME && $snapshot open $catalog $profile $account >> $CRON_LOG_DIR/snapshot-$account-open.log 2>&1
+1 15 * * 1-5 cd \$RELAY_HOME && $snapshot broker_close $catalog $profile $account >> $CRON_LOG_DIR/snapshot-$account-broker_close.log 2>&1
+EOF
+  fi
+  printf '%s\n' "$MARKER_END" >> "$staging/block"
   # Keep the block in place: moving cron environment assignments can alter
   # unrelated jobs below the original block.
   awk -v begin="$MARKER_BEGIN" -v end="$MARKER_END" -v block="$staging/block" '

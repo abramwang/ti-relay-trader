@@ -96,6 +96,31 @@ class TradingJobsCronScriptTest(unittest.TestCase):
             failed = invoke("pin-release", False, **pins, CHANGE_AFTER_WRITE="yes")
             self.assertIn("installed plan differs", failed.stderr)
 
+            plan.write_text(expected)
+            catalog = temp / "catalog.yaml"
+            catalog.touch()
+            snapshots = dict(pins, RELAY_SNAPSHOT_CATALOG=str(catalog), RELAY_SNAPSHOT_PROFILE="paper",
+                             RELAY_SNAPSHOT_ACCOUNT="00000003")
+            for name, bad in (("CATALOG", "relative"), ("ACCOUNT", ""), ("PROFILE", "paper%invalid")):
+                invoke("install", False, **{**snapshots, "RELAY_SNAPSHOT_" + name: bad})
+            invoke("pin-release", False, **snapshots)
+            self.assertEqual(plan.read_text(), expected)
+            invoke("install", **snapshots)
+            enabled = plan.read_text()
+            self.assertEqual(enabled.count(runner), 7)
+            self.assertIn("RELAY_PERFORMANCE_ACCOUNT_IDS=fixture\n", enabled)
+            for hour, kind in ((9, "open"), (15, "broker_close")):
+                lines = [line for line in enabled.splitlines() if f" snapshot {kind} " in line]
+                self.assertEqual(len(lines), 1)
+                self.assertTrue(lines[0].startswith(f"1 {hour} * * 1-5 "))
+                self.assertIn(f"relay-snapshot-00000003.lock {runner} snapshot {kind} {catalog} paper 00000003 ", lines[0])
+            invoke("check-release", **snapshots)
+            invoke("install", False, **pins)
+            invoke("pin-release", False, **{**snapshots, "RELAY_SNAPSHOT_ACCOUNT": "00000002"})
+            self.assertEqual(plan.read_text(), enabled)
+            invoke("pin-release", **{**snapshots, "RELAY_JOB_DIR": str(other)})
+            self.assertEqual(plan.read_text(), enabled.replace(str(release), str(other)))
+
     def test_installs_canonical_polling_after_meridian_parent_window(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             temp = Path(temp_dir)

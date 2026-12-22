@@ -59,6 +59,10 @@ relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$A
 
 ### 窗口内采集
 
+**普通仿真日常调度已接线，未安装。** 复用 `scripts/trading-jobs-cron.sh` 的固定任务包和校验过的 relayctl，部署时可同时指定 `RELAY_SNAPSHOT_CATALOG`（绝对路径）、`RELAY_SNAPSHOT_PROFILE`、`RELAY_SNAPSHOT_ACCOUNT`（保留前导零）。默认不新增任务。启用时需明确批准计划变更，不能用 `pin-release` 偷换时刻、配置路径或账户。只适用于已开快照的普通仿真单户，不加入实盘绩效选户。
+
+北京时间工作日 09:01、15:01 分别调用下述 `open`、`broker_close` 的 `-collect -publish`，按户共用独立运行锁；实际交易日须经 Meridian 和柜台核实。收盘查询不等于收盘估值，不自动补缺。采集时段仅约束历史快照的来源，**不限制当前持仓读取，也不是 Chronos 联调预约时间**。需要最新持仓时，由调用方直接[主动刷新](TRADING_API_SCHEMA.md#读取与刷新持仓)，不用等候采集或通过任务入口。
+
 **[12 月 21 日工具已部署](RUNTIME_PROCESSES.md#12月21日采集工具发布)，12 月 22 日手动完成一次普通户盘前采集，未安装计划。** 在上述同一工具中增加 `-collect`，与 `-batch`、`-capture-run-id` 互斥。仅用于已获快照权限的普通日盘仿真账户。生产作业、7×24、手工入口和策略权限不变。
 
 | 参数 | 柜台查询 | 快照写入 |

@@ -2,31 +2,39 @@
 
 2026-12-22，Asia/Shanghai。回应 `RELAY-SIMULATION-EXECUTION-20261222.md`。本版合并 12 月 21 日接入说明、22 日盘前回执、当前基线及本次执行需求，替代早先的接线时间表。
 
-**12 月 22 日联测结论：双方已验证同一 ID 过期，Chronos 尚未在有效期内复读。** 请 Chronos 保持 dry-run，只发 GET，不刷新、不设置、不报撤。普通单笔通路已上线，条件执行、费率预算和全渠道额度尚不齐备。请不要用普通单笔探测条件单，也不要因接口缺证绕过全站检查。
+**最新约定：仿真和实盘共用常规证券接口，持仓随时读、按需刷。** Chronos 无需预约、专用脚本或等待 Relay 准备数据。当前持仓不设有效期，也不把执行前四项核对作为读持仓或主动刷新前置。此前 180 秒联测不再作为日常流程。此调整不代表自动调仓已上线。
 
 - 主站 `http://relay-trader.quantstage.com`，证券协议 `relay.trading.v1alpha1`。固定 `test / securities / huaxin / 00030484`，账户与网关都是字符串 `00030484`。不要选列表首户、改默认环境、转投 7×24 或生产账户。
 - 门户/API 于 **14:07:38** 发布 `8e70e03`。Python 本轮最低联测版本 [0.1.45](http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.45.tar.gz)，SHA256 `0658dec3c10e82489f71be49c2566b6de647bd7ebc460644bd6e389b2b5192fc`，无需换包。Go 用现有 HTTP 客户端。
-- [Chronos 联测回执](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222)：窗口内版本 `90cd57b`，14:45:27 后为 `8cd8895`。14:19 的就绪确认不是采集完成通知。Relay 已在用户会话发出第二条消息，但未确认送达读方。Chronos 未在有效期内收到，未选择 current，不能记作 HTTP 失败，也不能用盘前 open 或 Relay 的 988 修订代替读方验收。
+- [12 月 22 日回执](http://chronos-strategy.quantstage.com/docs/RELAY-SIMULATION-EXECUTION-20261222)只验证了过期的组合基线。下文将当时的样本保留为历史记录，不是持仓查询步骤。
 
 | 事项 | 发布状态与读取方式 | 此轮验证 |
 | --- | --- | --- |
 | 单户、委托成交与原命令 | `8e70e03` 已含原统一读写；本轮用 0.1.45 | 核对单户能力及会话；已有消息号按原户回查，不发新单 |
 | 盘前基线 | `7f12604` 起、SDK 0.1.45，`positions.open_baseline.v1` | 双方已验 30 行，直接用于计划，不要求昨日 close |
-| 当前基线 | `8e70e03` 起、SDK 0.1.45，`accounts.current_baseline.v1` | 两处能力、Relay 线上复读、双方过期识别通过；待 Chronos 有效期内复读。外部插单失效另验 |
-| 生效费率 | `get_fee_rules` 可调用；仿真分库和有效预算未交付 | 空规则不是零费率，预算标为未知 |
-| 全渠道实时额度 | **未发布**，拟用 `accounts.order_traffic.v1` | 下批先交 GET；无已发布 SDK 方法 |
+| 当前持仓 | 已上线，普通账户 `positions` 与 `positions/refresh` | 不限读取时间。新版 SDK 默认自动遍历，主动刷新由调用方决定 |
+| 执行前组合核对 | `8e70e03` 起、SDK 0.1.45，`accounts.current_baseline.v1` | 仅用于当日资金、持仓、委托和成交交叉核对；可用性与持仓读取分开 |
+| 费率与报撤预算 | 按户费率 GET、`accounts.order_traffic.v1` 和 SDK 0.1.46 **源码待发布** | 空费率不是零，额度不可用也不阻断查看持仓 |
 | 条件单笔与预留 | **未发布**，拟用 `orders.conditional_submit.v1` | 再交同一报单接口的显式条件、原键取回及预留；无已发布 SDK 方法 |
 
-## 下次只读联测
+## 日常持仓与主动刷新
 
-建议下一交易日北京时间 **09:35–10:00**，尚未预约或设置定时任务。目标仅为补验有效期内的同 ID 复读，不自动重跑旧组，不安排外部插单。
+1. **现在就能读。** 在已核对账户的客户端使用 `GET /v1/accounts/00030484/positions?enrich=false&limit=500`，续读 `next_cursor` 至空。不要传日期，否则读取的是历史快照。读取不查柜台、不依赖 OC 在线或实时行情，不因收盘、换日或采集后经过几分钟失效。结果是账本最近保存的持仓，不保证已反映柜台刚发生的变化。
+2. **需要更新时由 Chronos 发起。** 使用同一账户 `POST /v1/accounts/00030484/positions/refresh` 一次。HTTP 202 是受理；按回执 `message_id` 查询 `GET /v1/command-status/{message_id}?account_id=00030484`。只轮询本条状态，核对原命令、账户、动作 `account.positions.query`、`position_page`、唯一完成末页、成功且无矛盾后，再读本户全页。不必刷新资金、委托或成交。
+3. **刷新失败或 OC 离线。** 保留上次结果并显示本次未确认，不作新快照、不判空仓、不自动补发。无持仓行不单独证明清仓。当前账本分页不是固定版本，如期间发生变更，不能当作同一时点的执行依据。
+4. **开盘和收盘**属于常规日任务，不是联测窗口。普通仿真已接入可选日任务配置，尚未安装计划。需要历史底仓时选对应日期的 `open` 或 `close`，不拿当前账本倒填。
 
-1. 双方重核当天完整 open、账户、柜台交易日、OC 新会话、全站和单户状态，保留原健康检查。请读方准备好脚本，用户确认可以实时转达；这两项都就绪后再开始。前一日的就绪回执不沿用。
-2. Relay 采集一组，首笔发出即开始 180 秒倒计时。四项成功且主站返回本组新鲜基线后，先在当前会话给出以下短消息，请用户原样转给 Chronos。不要等 Relay 自验第二种页长或完整报告。**请读方立即开始读取，同时回传收到通知的时刻**，不必等 Relay 再确认。
+```python
+from relay_sdk import RelayClient
 
-   > 采集完成，可以读取。账户 00030484，柜台日 {YYYYMMDD}，首笔 {开始时间+08:00}，截止 {valid_until+08:00}。仅选择一次 current，固定 ID 复读。超时即停。
+client = RelayClient("http://relay-trader.quantstage.com", account_id="00030484")
+positions = list(client.iter_positions(enrich=False))  # 0.1.45 即可全量读取
+# 主动刷新才调用 client.refresh_positions()，再按上文查原命令状态。
+# 0.1.46 部署后，同一客户端可直接用以下方法：
+# positions = client.get_positions_raw()              # 只读，自动翻页
+# positions = client.get_positions_raw(refresh=True)  # 只刷持仓，等成功，再翻页
+```
 
-3. Chronos 使用下方示例，目标交易日改为当日。首次用 7 行，次读默认 500 行，分别核验最终有效性。只取本组的 ID、修订和摘要，不硬编码本页旧样本。若收到时已过期、步骤中断或没有收到通知，报告卡在哪一步及时间，不持续轮询、不自动重采。
 
 ## 全站与单户健康
 
@@ -36,7 +44,7 @@
 
 - 全站检查保留，单户状态另外记录。不要将全站默认环境当成本户环境。全局检查阻断时只回传诊断，不改 Chronos 放行条件。
 - 恢复条件：逐条核实历史原文、业务归属、后续处理和位点，按既有流程核销；网关与流的 attention 数、待处理死信均归零，运行监测和其他已配置依赖正常，复读全站状态确认。暂停网关单列，不要求重开暂停账户。不靠清位点或重启转绿。
-- 在联测开始、结束时各复查一次。如当日新异常、来源变更或积压影响本户，停止本轮。未承诺窗口内修复历史异常。
+- 查询账本与交易准入分开。来源变更或积压影响执行核对时暂停执行，不因此清空可读持仓。
 
 ## 费率与证券范围
 
@@ -86,41 +94,15 @@
 
 四项日内核对通过，历史缺口仍保留。资金与本次柜台快照相符，不等于盘前余额按成交金额推算可完全复原。未将差额定性为手续费。
 
-1. Relay 采集方用同户同会话串行查询 **委托 → 成交 → 资金 → 持仓**，逐次核验唯一成功末页和编号。只认最新连续一组。Chronos 不调用 refresh。`current` 和 `validity` 不代发查询，不因读取续期。
-2. 只在通知后解析一次 `GET /v1/accounts/00030484/baselines/current?trade_date=20261222`，交易日用实际目标日的八位数字。固定 `/v1/accounts/00030484/baselines/{id}` 复读 manifest（含 cash），以及 `/positions`、`/orders`、`/fills`（原 cursor、limit 1..500），最后读 `/validity`。校验账户、券商、网关、柜台日、会话/代次、修订、页数、摘要及来源覆盖，不混用 ID。SDK 自动完成固定分页及末次复核。
+以下仅说明旧版执行前组合核对，**日常持仓不要走这条路径**：
+
+1. 同户同会话已有完整的委托、成交、资金、持仓查询证据时，`current` 和 `validity` 可用于交叉核对。读取不触发查询，也不续期。独立刷新持仓不能保证四项仍来自同组。
+2. 解析一次 `GET /v1/accounts/00030484/baselines/current?trade_date=20261222`，交易日用实际目标日的八位数字。按固定 ID 复读 manifest、三类资源和最终 `validity`，不混用 ID。
 3. 有效期自首笔发出 **180 秒**，以 `valid_until` 为准。当前只保留最近解析的一份固定版本，换版或门户重启后旧 ID 可返回 404。固定页可读不等于仍有效。过期、未决、缺页、冲突、换会话、跨日或过期 409 时停止，保留原计划，不自动换 ID。未取得基线时绝不能视为空仓。
 4. 首版只证明本户当日普通现货范围：核实完整 open、盘前加成交与现持仓、盘前可卖减卖出、订单累计与逐笔成交、当次资金回包与同采集时点账本相符，实查现金可用等于余额。仅支持当日无活动委托、无未解释责任的组；不输出可执行的未知命令清单。当日未决、采样中或之后出现新交易均会阻断复核。历史缺口另列 `simulation_day.history_warnings`，不代表已核销。
 5. `missing_security_means_zero=true` 仅用于完整、有效、同范围持仓；冻结分项缺证保留 null，不能以持仓量减可卖量推冻结量。`reconciled_current` 不是资金逐笔费用核销、柜台原子快照或无限历史连续证明。`broker_atomic=false`、`execution_ready=false`。只验证读取与内存差额。
 
-### Python 只读示例
-
-```python
-from relay_sdk import RelayClient
-
-client = RelayClient("http://relay-trader.quantstage.com",
-                     account_id="00030484", timeout=15)
-target_day = "2026-12-22"  # 换日按已核对的目标交易日修改
-global_state = client.status()  # 保留 Chronos 原全局检查
-cap = "accounts.current_baseline.v1"
-client.require_capabilities(cap)
-s = client.get_account_status(
-    expected_environment="test", required_capabilities=[cap, "positions.open_baseline.v1"])
-assert s.status == "ok" and s.account.enabled
-assert (s.account.broker_id, s.account.gateway_id) == ("huaxin", "00030484")
-r = client.get_account_readiness(expected_account=s.account)
-assert r.broker_ready and r.trade_date == target_day
-print(global_state["status"], s.status, r.trade_date)
-
-# 以下函数仅在收到新一组采集完成通知且本轮读方检查通过后调用一次。
-def verify_sample():
-    a = client.get_current_account_baseline(
-        trade_date=target_day, expected_environment="test", page_size=7)
-    b = client.get_account_baseline(
-        baseline_id=a.baseline_id, trade_date=target_day, expected_environment="test")
-    assert a.manifest == b.manifest and a.resources == b.resources
-    assert b.validity["status"] == "current" and b.manifest["execution_ready"] is False
-    return a.baseline_id, a.manifest["resources"], b.validity["status"]
-```
+组合核对使用 `client.get_current_account_baseline(...)` 与固定 ID 的 `client.get_account_baseline(...)`。它们的时效不传递到普通持仓接口。
 
 **证据与失效样例**
 
@@ -145,12 +127,12 @@ def verify_sample():
 
 ## 额度与条件执行计划
 
-**下面是对接草案，当前版本均未发布，禁止试发或转用终端管理接口。** 顺序为本轮只读验收、下一批费率选库和额度 GET、再一批条件单笔与原键取回、最后经授权联测。无已发布的条件 SDK 版本；新字段以双方验收的能力和 SDK 版本为准。无需等待条件批量。
+**额度和费率读取已在源码实现，待发布。条件提交和预留仍为草案。** 请按账户发现能力，不转用终端管理接口。详见[证券调仓只读预算](TRADING_API_SCHEMA.md#证券调仓只读预算)。
 
 ### 全渠道实时额度
 
 - 14:15:48 设置更新至修订 **5**，Relay 已独立只读核实：未暂停，单日 20,000 笔，滚动 1 秒 20 笔，撤单比例 8000 bp（80%）。采集前 1 报、0 撤，当日活动订单 0。修订 4 仅作历史记录。不是实时额度 GET 或授权，不据此改设置。
-- 拟用 `GET /v1/accounts/{id}/order-traffic`，能力 `accounts.order_traffic.v1`。返回环境、账户、券商、网关、柜台日、会话与代次、`policy_revision`、`sampled_at`、`valid_until`、`paused`、`limits.{daily,second,cancel_bp}`、`counts.{orders,cancels,second}`、`publication_unknown`、`complete` 及原因。覆盖同户所有 Relay 已发布指令，不按调用来源分桶。批量按子项，拒绝前未发布的不计，已发布被柜台拒绝仍计。未决不能算余量。
+- 新增 `GET /v1/accounts/{id}/order-traffic`，能力 `accounts.order_traffic.v1`。返回环境、账户、券商、网关、柜台日、会话与代次、`policy_revision`、`sampled_at`、`valid_until`、`paused`、`limits.{daily,second,cancel_bp}`、`counts.{orders,cancels,second}`、`publication_unknown`、`complete` 及原因。覆盖同户所有 Relay 已发布指令，不按调用来源分桶。批量按子项，拒绝前未发布的不计，已发布被柜台拒绝仍计。未决不能算余量。
 - 计划以相同基线 ID、账本修订和活跃订单集合核对撤单需求。可用撤单比例空间为 `max(0, floor(已报 × cancel_bp / 10000) − 已撤)`，再与全日及滚动秒余量取小；已有活动单每笔留一份撤单需求，未决不重复计。余量不足先延后，重新读取；不能把尚未发布的计划买单提前算进分母。暂停关新报、撤单单独判断。读取不锁额度，实际发布仍须账户级串行复核。
 
 ### 首笔撤单保障
@@ -200,4 +182,4 @@ def verify_sample():
 
 ## 请 Chronos 回传
 
-本轮只需版本、核验时刻、全站与单户状态、能力、固定 ID、修订、三资源行数和摘要、最终 validity。未成功请给步骤、HTTP 状态、错误码及请求号。不要传余额、持仓明细、密码或令牌。计划差额、资源预留、执行授权分别记录。
+请分别验证常规读持仓、按需刷新后读持仓。只需接口版本、账户、读取时间、总行数、刷新命令 ID 和实际结果。失败时给 HTTP 状态、错误码及请求号，无需发余额、明细或凭据。执行核对与预留单独验收，不影响常规读取。
