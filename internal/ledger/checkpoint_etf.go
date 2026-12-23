@@ -12,10 +12,24 @@ import (
 	"ti-relay-trader/internal/timeutil"
 )
 
+type ETFPurchaseObservation struct {
+	Order     string `json:"order"`
+	Fill      string `json:"fill"`
+	Symbol    string `json:"parent_symbol"`
+	Price     string `json:"price"`
+	Event     string `json:"event"`
+	Transfers int    `json:"transfers"`
+	Quantity  int64  `json:"parent_qty"`
+	Matched   int64  `json:"match_timestamp"`
+}
+
+// ETFDebitReview verifies an actual broker debit, not a final settlement.
+type ETFDebitReview func(account, day string, rows []ETFPurchaseObservation) (map[string]any, error)
+
 // ReviewETFArchive proves only that a page is accounted for by existing
 // ordinary fills and paired, non-booked ETF observations. Price is raw
 // evidence, never a cash amount or a calculation of settlement.
-func ReviewETFArchive(ctx context.Context, tx *sql.Tx, prefix, account, event, reply string, now time.Time) (map[string]any, error) {
+func ReviewETFArchive(ctx context.Context, tx *sql.Tx, prefix, account, event, reply string, now time.Time, review ETFDebitReview) (map[string]any, error) {
 	invalid := errors.New("ETF archive identity or coverage unverified")
 	var day, eventBody, replyBody string
 	err := tx.QueryRowContext(ctx, `SELECT e.body#>>'{payload,trade_date}',e.body_text,r.body_text
@@ -56,27 +70,34 @@ func ReviewETFArchive(ctx context.Context, tx *sql.Tx, prefix, account, event, r
 	if err != nil {
 		return nil, err
 	}
-	var retained []struct {
-		Order     string `json:"order"`
-		Fill      string `json:"fill"`
-		Symbol    string `json:"parent_symbol"`
-		Price     string `json:"price"`
-		Event     string `json:"event"`
-		Transfers int    `json:"transfers"`
-	}
+	var retained []ETFPurchaseObservation
 	if paired != 1 || total != identities || transfers != matched || json.Unmarshal(candidates, &retained) != nil ||
 		len(retained) == 0 || len(retained)+ordinary != total {
 		return nil, invalid
 	}
-	for i := range retained {
-		retained[i].Order = OrderCheckCode(retained[i].Order)
-		matched -= retained[i].Transfers
+	for _, row := range retained {
+		matched -= row.Transfers
 	}
 	if matched != 0 {
 		return nil, invalid
 	}
-	return map[string]any{"trade_date": day, "ordinary_matched": ordinary, "rows": total, "transfers_matched": transfers, "observations": retained,
-		"event_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(eventBody))), "reply_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(replyBody)))}, nil
+	facts := map[string]any{"trade_date": day, "ordinary_matched": ordinary, "rows": total, "transfers_matched": transfers,
+		"event_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(eventBody))), "reply_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(replyBody)))}
+	if review != nil {
+		debits, err := review(account, day, retained)
+		if err != nil {
+			return nil, err
+		}
+		if len(debits) == 0 {
+			return nil, invalid
+		}
+		facts["broker_debits"] = debits
+	}
+	for i := range retained {
+		retained[i].Order = OrderCheckCode(retained[i].Order)
+	}
+	facts["observations"] = retained
+	return facts, nil
 }
 
 // Both identifiers are required. Each exceptional row needs its own
@@ -111,7 +132,7 @@ const etfArchiveCoverage = `WITH items AS MATERIALIZED (
  AND t.component_symbol=p->>'component_symbol' AND t.component_exchange=p->>'component_exchange'
  AND t.component_qty=(p->>'component_qty')::numeric AND t.qty=(p->>'qty')::numeric AND t.price=(p->>'price')::numeric
 ), paired AS (
- SELECT c.g,c.f,o.symbol,m.stream_id,c.p->>'price' price,
+ SELECT c.g,c.f,o.symbol,o.order_qty,m.stream_id,c.p->>'price' price,(c.p->>'match_timestamp')::bigint matched_at,
   (SELECT count(*) FROM matched t WHERE t.g=c.g) AS transfers
  FROM candidates c JOIN orders o ON o.account_id=$1 AND o.trade_date=$2 AND o.gateway_order_id=c.g
  JOIN raw_stream_messages m ON m.account_id=$1 AND m.gateway_order_id=c.g
@@ -137,4 +158,4 @@ SELECT (SELECT count(*) FROM items),(SELECT count(DISTINCT (g,f)) FROM items),
  count(*) FILTER(WHERE stream_id=$4),
  CASE WHEN count(*)=count(DISTINCT (g,f)) AND min(transfers)>0 THEN
  jsonb_agg(jsonb_build_object('order',g,'fill',f,'event',stream_id,'parent_symbol',symbol,
- 'price',price,'transfers',transfers) ORDER BY g,f) END FROM paired`
+ 'price',price,'transfers',transfers,'parent_qty',order_qty,'match_timestamp',matched_at) ORDER BY g,f) END FROM paired`

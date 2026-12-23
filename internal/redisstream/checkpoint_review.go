@@ -47,10 +47,10 @@ func (s StreamRuntimeStatus) zeroVolumeRejection(id, body string, now time.Time)
 // ReviewHistoricalCheckpoint only changes checkpoint disposition, never
 // orders, fills, cash, source messages or stream offsets. An ETF event and
 // its full query page must succeed or fail together.
-func ReviewHistoricalCheckpoint(ctx context.Context, cfg config.Config, db *sql.DB, account, entry, reply, apply string) (map[string]any, error) {
+func ReviewHistoricalCheckpoint(ctx context.Context, cfg config.Config, db *sql.DB, account, entry, reply, apply string, review ledger.ETFDebitReview) (map[string]any, error) {
 	a, ok := cfg.AccountRoute(account)
 	if !ok || !a.Enabled || a.Simulated || a.AccountID != account || a.GatewayID != account || a.BrokerID != "huaxin" || cfg.Service.Environment != config.EnvironmentProduction ||
-		cfg.Redis.Env != "prod" || cfg.Database.ExpectedName == "" || !validCheckpointStreamID(entry) ||
+		cfg.Redis.Env != "prod" || cfg.Database.ExpectedName == "" || !validCheckpointStreamID(entry) || (reply == "" && review != nil) ||
 		a.StreamPrefix != "relay:prod:v1:huaxin:"+a.GatewayID || (reply != "" && !validCheckpointStreamID(reply)) {
 		return nil, errors.New("verified production Huaxin route and exact entry required")
 	}
@@ -121,11 +121,18 @@ func ReviewHistoricalCheckpoint(ctx context.Context, cfg config.Config, db *sql.
 		if streams[0].LastError != entry+": fill.event"+missing || streams[1].LastError != reply+": fill_page"+missing {
 			return nil, errors.New("not paired ETF fill exceptions")
 		}
-		facts, err := ledger.ReviewETFArchive(ctx, tx, a.StreamPrefix, account, entry, reply, now)
+		facts, err := ledger.ReviewETFArchive(ctx, tx, a.StreamPrefix, account, entry, reply, now, review)
 		if err != nil {
 			return nil, err
 		}
-		report["reply_entry"], report["etf_cash_substitution_candidate"] = reply, facts
+		report["reply_entry"] = reply
+		if review != nil {
+			source = "reviewed_etf_purchase_debits"
+			report["recovery_source"] = source
+			report["etf_cash_substitution_debit"] = facts
+		} else {
+			report["etf_cash_substitution_candidate"] = facts
+		}
 		report["cash_settlement_verified"] = false
 	}
 	// Bind approval to the route, exact errors and reviewed evidence. A moving

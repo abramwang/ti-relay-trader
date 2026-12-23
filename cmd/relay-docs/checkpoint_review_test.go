@@ -63,7 +63,7 @@ func TestCheckpointReviewIsolated(t *testing.T) {
 	}
 	review := func(reply, digest string, wantErr bool) map[string]any {
 		t.Helper()
-		out, err := redisstream.ReviewHistoricalCheckpoint(ctx, cfg, db, "demo", "11-0", reply, digest)
+		out, err := redisstream.ReviewHistoricalCheckpoint(ctx, cfg, db, "demo", "11-0", reply, digest, nil)
 		if (err != nil) != wantErr || (!wantErr && out["applied"] != (digest != "")) {
 			t.Fatalf("report=%v err=%v", out, err)
 		}
