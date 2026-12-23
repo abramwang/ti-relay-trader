@@ -40,6 +40,8 @@ func (q *TestReceiptQuery) OrderTraffic(ctx context.Context, day string) (OrderT
 	out.PolicyRevision, out.Limits, out.Paused, out.Revision = p.Revision, p.Limits, p.Paused, revision
 	// A registered command without a publication is not a free slot. Older
 	// publishers have only an archive, so do not require the reverse join.
+	// Observe checks same-account stream mismatches against the attributed
+	// day, including every batch child. Keep the physical stream owner check.
 	var gap bool
 	err = q.tx.QueryRowContext(ctx, `SELECT transaction_timestamp(),
 	    (SELECT count(*) FROM orders WHERE account_id=$1 AND trade_date=$2::date AND is_terminal IS NOT TRUE),
@@ -52,7 +54,7 @@ func (q *TestReceiptQuery) OrderTraffic(ctx context.Context, day string) (OrderT
 	        OR r.account_id IS DISTINCT FROM i.account_id OR r.body_text IS DISTINCT FROM i.body_text))
 	    OR EXISTS (SELECT FROM raw_stream_messages r
 	        WHERE (r.stream_key=$3 OR (r.account_id=$1 AND r.stream_role='cmd.trade'))
-	        AND (r.stream_key<>$3 OR r.account_id IS DISTINCT FROM $1 OR r.parse_error IS NOT NULL
+	        AND (r.account_id IS DISTINCT FROM $1 OR r.parse_error IS NOT NULL
 	        OR r.direction<>'in' OR r.stream_role<>'cmd.trade' OR r.action IS NULL))`,
 		q.account, day, "relay:test:v1:huaxin:"+q.account+":cmd.trade").
 		Scan(&out.SampledAt, &out.ActiveOrders, &out.PublicationUnknown, &gap)

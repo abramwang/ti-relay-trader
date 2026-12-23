@@ -137,9 +137,11 @@ unknown AS (
 // A simulated day can span midnight or be years away from wall time.
 // New orders carry their verified date; a cancel belongs to its original
 // order. Ambiguous attribution cannot be counted as spare capacity.
+// A TEST archive can contain legacy prod-prefixed imports. Only disregard
+// those when both receipt and every attributed unit predate this day's scope.
 const counterUnits = `
 units AS (
- SELECT r.action,r.received_at AS at,
+ SELECT r.stream_key,r.action,r.received_at AS at,
  CASE WHEN r.action='order.cancel' THEN (
    SELECT CASE WHEN count(*)=1 THEN min(o.trade_date)::text END FROM orders o
    WHERE o.account_id=r.account_id AND o.gateway_order_id=r.gateway_order_id
@@ -151,7 +153,12 @@ units AS (
 ),
 flow AS (SELECT action,at,1 AS n FROM units WHERE day=$3),
 unknown AS (
- SELECT EXISTS(SELECT FROM units WHERE day IS NULL OR day !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+ SELECT EXISTS(SELECT FROM units CROSS JOIN t
+ WHERE day IS NULL OR day !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+ OR (stream_key <> 'relay:test:v1:huaxin:'||$1||':cmd.trade' AND (
+     stream_key <> 'relay:prod:v1:huaxin:'||$1||':cmd.trade'
+     OR day >= $3 OR at >= date_trunc('day',t.now,'Asia/Shanghai')
+     OR action IS NULL OR action NOT IN ('order.submit','order.batch.submit','order.cancel'))))
  OR EXISTS(SELECT FROM securities_command_intents i WHERE i.environment=$2 AND i.account_id=$1
  AND NOT EXISTS(SELECT FROM securities_command_publications p WHERE p.command_id=i.command_id AND p.account_id=i.account_id)) AS pending
 )`

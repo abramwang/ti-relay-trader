@@ -196,9 +196,52 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, conditional bool)
 		t.Fatal(b)
 	}
 	status := "/v1/operations/status?account_id=" + id
+	// This TEST ledger also holds older imports for the same account number.
+	// They must neither consume today's capacity nor invalidate the SDK read.
+	legacy := strings.Replace(streams.CmdTrade, ":test:", ":prod:", 1)
+	yesterday := timeutil.Now().AddDate(0, 0, -1)
+	prev := yesterday.Format(time.DateOnly)
+	historical := fmt.Sprintf(`{"payload":{"orders":[{"trade_date":%q},{"trade_date":%q}]}}`, prev, prev)
+	if err := repo.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{
+		StreamRef: ledger.StreamRef{Key: legacy, ID: "1-0"}, ReceivedAt: yesterday,
+		Direction: "in", Role: "cmd.trade", MessageType: "command", Action: "order.batch.submit",
+		AccountID: id, BodyText: historical, Body: json.RawMessage(historical),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if v := readTraffic(); !v.Complete || v.Generation != 1 || v.Counts == nil || *v.Counts != (traffic.Counts{}) ||
 		v.Remaining == nil || v.Remaining.CancelNow != 0 || v.Remaining.Daily != 2 {
 		t.Fatal(v)
+	}
+	for _, tc := range []struct {
+		name, stream, body string
+		received           time.Time
+	}{
+		{"mixed_days", legacy, strings.Replace(historical, prev, h.day, 1), yesterday},
+		{"unattributed_child", legacy, strings.Replace(historical, prev, "", 1), yesterday},
+		{"recent_wrong_route", legacy, historical, timeutil.Now()},
+		{"wrong_account_stream", legacy + "-other", historical, yesterday},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := h.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, `INSERT INTO raw_stream_messages
+				(stream_key,stream_id,direction,stream_role,action,account_id,received_at,body,body_text)
+				VALUES ($1,'2-0','in','cmd.trade','order.batch.submit',$2,$3,$4::text::jsonb,$4)`,
+				tc.stream, id, tc.received, tc.body); err != nil {
+				t.Fatal(err)
+			}
+			scope := h.scope()
+			if _, counts, err := scope.Observe(ctx, tx); err != nil || counts != nil {
+				t.Fatalf("ambiguous archive exposed capacity: %+v, %v", counts, err)
+			}
+			if _, err := scope.Check(ctx, tx, false, 1); err != traffic.ErrUnavailable {
+				t.Fatalf("ambiguous archive admission: %v", err)
+			}
+		})
 	}
 	feePath := fees + id + "&effective_on=20261010&limit=500&status=active"
 	bodies, err := json.Marshal(map[string]json.RawMessage{
@@ -276,7 +319,6 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, conditional bool)
 	}
 	// A legacy batch is visible on the stream before its archive. Once it
 	// lands, count both current-day children but not a different day.
-	prev := timeutil.Now().AddDate(0, 0, -1).Format(time.DateOnly)
 	raw := fmt.Sprintf(`{"action":"order.batch.submit","message_id":"other-channel","payload":{"account_id":%q,"orders":[{"trade_date":%q},{"trade_date":%q},{"trade_date":%q}]}}`, id, h.day, h.day, prev)
 	entry, err := h.cache.XAdd(ctx, &redis.XAddArgs{Stream: streams.CmdTrade, Values: map[string]any{"body": raw}}).Result()
 	if err != nil {
