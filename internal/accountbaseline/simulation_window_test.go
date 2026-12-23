@@ -41,7 +41,7 @@ func TestHuaxinOrdinaryDayParity(t *testing.T) {
 		r.TradeArchiveDay.Submit = ledger.TestTradeArchiveCounts{}
 		f := r.DayFacts
 		f.Orders, f.Fills = nil, nil
-		position := json.RawMessage(`{"symbol":"000001","exchange":"SZ","quantity":100,"sellable_qty":100}`)
+		position := json.RawMessage(`{"symbol":"000001","exchange":"SZ","quantity":300,"sellable_qty":300}`)
 		f.Positions = []json.RawMessage{position}
 		f.Opening, f.OpeningCash = f.Positions, f.CurrentCash
 		for i := range r.Sample.Queries {
@@ -61,7 +61,23 @@ func TestHuaxinOrdinaryDayParity(t *testing.T) {
 			}
 			q.LogicalPages[0] = page
 		}
-		checkOrdinaryDay(t, r, 100)
+		t.Run("unexplained_prior_day_carry", func(t *testing.T) {
+			// A complete live query matching the ledger cannot correct an older open.
+			stale, facts := r, *f
+			facts.Opening = []json.RawMessage{json.RawMessage(`{"symbol":"000001","exchange":"SZ","quantity":200,"sellable_qty":200}`)}
+			stale.DayFacts = &facts
+			now := fixtureStart.Add(time.Minute)
+			review := ReviewSimulationDay(stale, now)
+			if !review.Fresh || !review.SellableMatched || !review.CashMatched ||
+				!reflect.DeepEqual(review.Blockers, []string{"day_position_delta_unverified"}) {
+				t.Fatalf("unexpected day review: %+v", review)
+			}
+			w, err := BuildSimulationWindow(stale, "00030484", "original-open", now)
+			if w != nil || !errors.Is(err, DayWindowBlock("day_position_delta_unverified")) {
+				t.Fatalf("unexplained position change did not block current: %v", err)
+			}
+		})
+		checkOrdinaryDay(t, r, 300)
 	})
 }
 
