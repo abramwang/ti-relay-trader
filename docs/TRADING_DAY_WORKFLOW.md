@@ -61,7 +61,7 @@ relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$A
 
 ### 窗口内采集
 
-**普通仿真日常调度[12 月 22 日已安装](RUNTIME_PROCESSES.md#12月22日普通仿真持仓与采集计划)，[首次自然运行](RUNTIME_PROCESSES.md#12月23日仿真监控)已收齐回包但未发布。** 复用 `scripts/trading-jobs-cron.sh` 的固定任务包和校验过的 relayctl，启用时同时指定 `RELAY_SNAPSHOT_CATALOG`（绝对路径）、`RELAY_SNAPSHOT_PROFILE`、`RELAY_SNAPSHOT_ACCOUNT`（保留前导零）。默认不新增任务。启用时需明确批准计划变更，不能用 `pin-release` 偷换时刻、配置路径或账户。只适用于已开快照的普通仿真单户，不加入实盘绩效选户。
+**普通仿真日常调度[12 月 22 日已安装](RUNTIME_PROCESSES.md#12月22日普通仿真持仓与采集计划)，[首次盘前采集](RUNTIME_PROCESSES.md#12月23日仿真监控)在修复跨主机时间校验后已用原批次补发布。** 复用 `scripts/trading-jobs-cron.sh` 的固定任务包和校验过的 relayctl，启用时同时指定 `RELAY_SNAPSHOT_CATALOG`（绝对路径）、`RELAY_SNAPSHOT_PROFILE`、`RELAY_SNAPSHOT_ACCOUNT`（保留前导零）。默认不新增任务。启用时需明确批准计划变更，不能用 `pin-release` 偷换时刻、配置路径或账户。只适用于已开快照的普通仿真单户，不加入实盘绩效选户。
 
 另须独立指定支持 `securities-snapshot` 的 `RELAY_SNAPSHOT_CTL_BIN` 和 `RELAY_SNAPSHOT_CTL_SHA256`，安装和执行时均验证。生产绩效的 `RELAYCTL_BIN` 及其摘要保持独立，不向仿真任务回退。
 
