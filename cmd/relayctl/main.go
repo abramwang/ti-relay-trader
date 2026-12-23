@@ -208,6 +208,11 @@ func main() {
 			_, _ = fmt.Fprintf(os.Stderr, "relayctl performance-fee-rules-publish: %v\n", err)
 			os.Exit(1)
 		}
+	case "checkpoint-review":
+		if err := runCheckpointReview(os.Args[2:]); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "relayctl checkpoint-review: %v\n", err)
+			os.Exit(1)
+		}
 	case "checkpoint-reconcile":
 		if err := runCheckpointReconcile(os.Args[2:]); err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "relayctl checkpoint-reconcile: %v\n", err)
@@ -762,6 +767,7 @@ func usage() {
   securities-snapshot   Ordinary TEST snapshot (-config FILE -profile NAME -account ID -trade-date YYYY-MM-DD -run-id ID -kind open|broker_close|close -batch KEY|-capture-run-id ID|-collect [-publish]; only -collect -publish sends queries)
   account-lifecycle-record  Record evidence-backed operating dates (dry-run default; no permission or NAV change)
   checkpoint-reconcile  Audit and recover a TEST reply checkpoint with four read-only queries
+  checkpoint-review  Review a historical Huaxin rejection or paired ETF event/page (default read-only)
   ledger-sync    Archive Redis reply/event streams into PostgreSQL ledger
   ledger-receipts  Plan or explicitly apply a TEST-only atomic receiver handoff
   ledger-replay  Rebuild order/fill/transfer ledgers from archived raw stream messages

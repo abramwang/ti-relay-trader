@@ -37,6 +37,38 @@ func rejectionStream() StreamRuntimeStatus {
 	}
 }
 
+func TestCheckpointReviewRequiresUnambiguousExternalRejection(t *testing.T) {
+	s := rejectionStream()
+	s.StreamKey = "relay:prod:v1:huaxin:demo:event"
+	now := time.Date(2026, 12, 16, 4, 0, 0, 0, time.UTC)
+	body := strings.NewReplacer(
+		`"env":"test"`, `"env":"prod"`,
+		`"event_name"`, `"correlation_id":"external-huaxin-fixture",
+		"adapter_context":{"nFee":0,"nDealtVol":0,"nTotalWithDrawnVol":0,"order_status_name":"fail","order_status_code":-10},
+		"event_type"`,
+		`"order_qty":200`, `"order_qty":0,"fee":0,"adapter_status_code":-10,"reject_code":"BROKER_REJECTED"`,
+		`"invalid_qty":200`, `"invalid_qty":0`,
+	).Replace(rejectedEvent)
+	if gap, id := s.zeroVolumeRejection("11-0", body, now); gap == nil || id != "external-huaxin-fixture" {
+		t.Fatal("terminal zero-volume rejection not recognized")
+	}
+	for _, delta := range [][2]string{
+		{`"fee":0,`, ""}, {`"order_qty":0`, `"order_qty":1`}, {`"leaves_qty":0`, `"leaves_qty":null`},
+		{`"nDealtVol":0`, `"nDealtVol":1`}, {`"nFee":0`, `"nFee":1`},
+		{`"order_status_code":-10`, `"order_status_code":0`},
+		{`"event_type":`, `"origin_message_id":"local","event_type":`},
+		{`"order_qty":0`, `"order_qty":0,"client_order_id":"local"`},
+	} {
+		bad := strings.Replace(body, delta[0], delta[1], 1)
+		if gap, _ := s.zeroVolumeRejection("11-0", bad, now); bad == body || gap != nil {
+			t.Errorf("unexpected evidence after replacing %q", delta[0])
+		}
+	}
+	if gap, _ := s.zeroVolumeRejection("11-0", body, now.Add(-24*time.Hour)); gap != nil {
+		t.Fatal("same-day event admitted")
+	}
+}
+
 func TestCheckpointRejectionRequiresExplicitMatchingEvidence(t *testing.T) {
 	s := rejectionStream()
 	gap := s.archivedRejection("test", "11-0", rejectedEvent)

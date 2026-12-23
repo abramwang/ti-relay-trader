@@ -2,9 +2,43 @@ package ledger
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 )
+
+// CheckIsolatedRejection uses the full external identity, not the display
+// check code or a broker order number that can recur across sessions.
+func CheckIsolatedRejection(ctx context.Context, tx *sql.Tx, ref StreamRef, account, day, order string) error {
+	var isolated bool
+	err := tx.QueryRowContext(ctx, `SELECT
+ EXISTS (SELECT FROM raw_stream_messages WHERE stream_key=$1 AND stream_id=$2
+   AND account_id=$3 AND gateway_order_id=$5 AND body_text::jsonb=body
+   AND (coalesce(origin_message_id,'')='' OR origin_message_id=body->>'message_id')
+   AND coalesce(request_id,'')='')
+ AND NOT EXISTS (SELECT FROM raw_stream_messages WHERE account_id=$3 AND gateway_order_id=$5
+   AND (stream_key,stream_id)<>($1,$2))
+ AND NOT EXISTS (SELECT FROM raw_stream_messages WHERE account_id=$3 AND stream_role='cmd.trade' AND direction='in'
+   AND received_at >= ($4::date::timestamp AT TIME ZONE 'Asia/Shanghai')
+   AND received_at < (($4::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')
+   AND (parse_error IS NOT NULL OR body#>>'{payload,gateway_order_id}'=$5
+     OR body#>'{payload,orders}' @> jsonb_build_array(jsonb_build_object('gateway_order_id',$5::text))))
+ AND NOT EXISTS (SELECT FROM orders WHERE account_id=$3 AND trade_date=$4 AND gateway_order_id=$5)
+ AND NOT EXISTS (SELECT FROM order_events WHERE account_id=$3 AND trade_date=$4 AND gateway_order_id=$5)
+ AND NOT EXISTS (SELECT FROM fills WHERE account_id=$3 AND trade_date=$4 AND gateway_order_id=$5)
+ AND NOT EXISTS (SELECT FROM cash_ledger WHERE account_id=$3 AND trade_date=$4 AND gateway_order_id=$5)
+ AND NOT EXISTS (SELECT FROM etf_component_transfers WHERE account_id=$3 AND trade_date=$4 AND gateway_order_id=$5)
+ AND NOT EXISTS (SELECT FROM order_cancel_attempts WHERE account_id=$3 AND trade_date=$4 AND gateway_order_id=$5)
+ AND NOT EXISTS (SELECT FROM reconciliation_breaks WHERE account_id=$3 AND status='open' AND object_id=$5)`,
+		ref.Key, ref.ID, account, day, order).Scan(&isolated)
+	if err != nil {
+		return err
+	}
+	if !isolated {
+		return fmt.Errorf("rejection archive unverified or related activity present")
+	}
+	return nil
+}
 
 // Structure updates error identity without advancing the worker's cursor.
 func (repo *Repository) StructureStreamCheckpointError(ctx context.Context, checkpoint StreamCheckpoint, active map[string]any) (bool, error) {

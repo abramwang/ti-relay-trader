@@ -414,6 +414,22 @@ DLQ 读取始终可用。审核动作使用以下接口，并写入不可变 `st
 
 12月20日上线：`MULTIPLE_CHECKPOINT_ERRORS` 保存的是同一收件批次中第一条错误的 ID 和信息，不能据此还原其他错误。若首条身份与时间一致且处理位点已经越过该条，可按上述条件只展示这一条，`archived_rejection.batch_first_only=true`。批次仍为 `unverified`，不可用累计错误数推断拒单笔数，也不能用一个样本核销整批。
 
+### 历史检查点专项复核
+
+`relayctl checkpoint-review` 仅处理华鑫实盘的两种已核实历史异常，默认只读。不是通用清警、重放或对账指令。每次传入明确的事件流错误 ID，不能用最新位点代替。
+
+```bash
+relayctl checkpoint-review -config "$CONFIG" -account "$ACCOUNT" -entry "$EVENT_ERROR_ID"
+relayctl checkpoint-review -config "$CONFIG" -account "$ACCOUNT" -entry "$EVENT_ERROR_ID" -etf-reply "$REPLY_ERROR_ID"
+```
+
+- 单流：外部终态拒单，委托量、累计成交、剩余量及原生费用等明确为零，原生失败状态一致。核对完整外部身份，无关联交易、资金或未决差异。不能按证券代码或短委托号合并。
+- 双流：ETF 申购的空代码回报仅作 `etf_cash_substitution_candidate`。核对原查询和唯一完成页、普通成交及组件划转逐条覆盖；每条例外须有对应原事件、已成申购委托及足额份额划转，未作为证券或现金入账。两条检查点同事务处置。原价不代表实际现金交收，`cash_settlement_verified=false`。最终归类仍待柜台申赎明细与资金凭证。
+- 每条须为 `historical_pending`，未有旧核销记录，且 Redis 非空、最新 ID 与 PG 位点相符。保留原始检查点和预演结果至受限证据目录，人工复核后另取生产写入授权。只可对相同参数追加 `-apply-sha256 <本次 review_sha256>`；摘要绑定账户、错误 ID、观测时刻与证据，不是授权本身。变更时重查资料与流尾，任一不符即停。若提交结果未知先查检查点，不自动重试。
+- 仅将对应 `metadata.active_error` 置为 null 并写入 `last_recovered_error` 及复核记录，保留错误原文、次数和收件位点。无服务重启、无 Redis 写入、无账务或权限变更。核对操作后 `/v1/operations/status` 与 `/v1/status`，不得把盘外状态当成盘中恢复。新异常按原规则告警。
+
+隔离验收：指定本地 PostgreSQL 工具和 `RELAY_BASELINE_LOCAL_REDIS_SERVER` 后运行 `RELAY_TEST_BASELINE_PATTERN=TestCheckpointReview bash scripts/test-position-baseline-postgres.sh`。
+
 ## Cron 任务管理
 
 后台批处理可以优先采用 cron 管理，适合以下任务：
