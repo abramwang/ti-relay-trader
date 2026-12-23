@@ -53,14 +53,18 @@ func (job securitiesJob) closeBatch(day, run, capture string) ledger.SecuritiesC
 		CloseScope: job.digest, CaptureScope: job.captureDigest, Routes: job.routes()}
 }
 
-func (job securitiesJob) valueClose(ctx context.Context, store securitiesClosePublisher, b ledger.SecuritiesClose) (ledger.JobRun, error) {
+func (job securitiesJob) closingQuotes(ctx context.Context, store securitiesClosePublisher, b ledger.SecuritiesClose) (map[string]positionMarketQuote, error) {
 	ids, err := store.CloseSymbols(ctx, b)
 	if err != nil {
-		return ledger.JobRun{}, err
+		return nil, err
 	}
 	priceCtx, cancel := context.WithTimeout(ctx, settlementValuationTimeout)
-	quotes, err := job.server.verifiedClosingQuotes(priceCtx, ids, b.TradeDate)
-	cancel()
+	defer cancel()
+	return job.server.verifiedClosingQuotes(priceCtx, ids, b.TradeDate)
+}
+
+func (job securitiesJob) valueClose(ctx context.Context, store securitiesClosePublisher, b ledger.SecuritiesClose) (ledger.JobRun, error) {
+	quotes, err := job.closingQuotes(ctx, store, b)
 	if err != nil {
 		return ledger.JobRun{}, err
 	}

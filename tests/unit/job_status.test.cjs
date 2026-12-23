@@ -28,6 +28,20 @@ test("simulation runs distinguish zero holdings, unconfirmed publication and abs
   assert.throws(() => render({count:1, runs:[{...run,target_trade_date:"2026-12-13"}]}));
 });
 
+test("simulation valuation needs its own recorded close and links the source capture", () => {
+  const account = "00000009", job = "post_close_settlement", day = daily.target_trade_date;
+  const scope = {environment:"test", asset_class:"securities", job_name:job, account_ids:[account]};
+  const render = runs => jobs.simulationJobCells({scope, count:runs.length, runs}, account, job, day, status);
+  const result = {run_id:"close", input_snapshot_type:"broker_close", snapshot_type:"close",
+    status:"completed", asset_snapshots:1, position_snapshots:0};
+  const run = {...daily, job_name:job, run_id:"close", report:{capture_run_id:"original", settlement_snapshot:{result}}};
+  assert.match(render([]), /暂无估值记录/);
+  assert.match(render([run]), /已完成[\s\S]*持仓 0 行[\s\S]*来源 <code>original/);
+  assert.match(render([{...run, status:"failed", error_summary:"缺收盘价"}]), /失败[\s\S]*缺收盘价/);
+  assert.match(render([{...run, report:{broker_close_snapshot:{result}}}]), /估值待核对/);
+  assert.match(render([{...run, run_id:"other"}]), /估值待核对/);
+});
+
 test("capture reports samples and verified fee pages, never placeholder settlement zeros", () => {
   const counts = {orders_count: 0, fills_count: 0, non_terminal_orders: 0, reconciliation_breaks: 0};
   const sample = {orders_scope: "sample", fills_scope: "sample", orders_count: 500, fills_count: 3,

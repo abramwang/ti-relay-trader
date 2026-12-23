@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.51
+
+- Support single-account simulation capture and valuation history in `list_job_runs`
+  with `expected_environment="test"`. Scoped reads still default to production.
+  No change to job writes, order entry, or account baseline requirements.
+
 ## 0.1.50
 
 - Add read-only `get_cancel_intent` for a conditional child's original

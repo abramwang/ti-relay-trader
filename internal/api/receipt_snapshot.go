@@ -16,6 +16,15 @@ import (
 type ReceiptSnapshot struct {
 	Account, Day, Kind, RunID, Batch, CaptureRunID string
 	Publish                                        bool
+	VerifyPrices                                   bool
+	Scheduled                                      bool
+}
+
+func (req ReceiptSnapshot) trigger() string {
+	if req.Scheduled {
+		return "cron"
+	}
+	return "manual"
 }
 
 func RunReceiptSnapshot(ctx context.Context, cfg config.Config, db *sql.DB, req ReceiptSnapshot) (ledger.JobRun, error) {
@@ -26,7 +35,8 @@ func RunReceiptSnapshot(ctx context.Context, cfg config.Config, db *sql.DB, req 
 		return empty, ledger.ErrInvalidLedgerInput
 	}
 	name := map[string]string{"open": "pre_open_init", "broker_close": "post_close_capture", "close": "post_close_settlement"}[req.Kind]
-	if name == "" || (req.Kind == "close" && (req.CaptureRunID == "" || req.Batch != "")) ||
+	if name == "" || (req.VerifyPrices && (req.Publish || req.Kind != "close")) ||
+		(req.Kind == "close" && (req.CaptureRunID == "" || req.Batch != "")) ||
 		(req.Kind != "close" && (req.Batch == "" || req.CaptureRunID != "")) {
 		return empty, ledger.ErrInvalidLedgerInput
 	}
@@ -36,7 +46,7 @@ func RunReceiptSnapshot(ctx context.Context, cfg config.Config, db *sql.DB, req 
 	if !ok {
 		return empty, ledger.ErrLedgerCaptureBinding
 	}
-	if req.Publish && req.Kind != "broker_close" {
+	if req.VerifyPrices || (req.Publish && req.Kind != "broker_close") {
 		s.market, err = market.NewMeridianClient(cfg.Market)
 		if err != nil {
 			return empty, err
@@ -49,10 +59,15 @@ func RunReceiptSnapshot(ctx context.Context, cfg config.Config, db *sql.DB, req 
 		}
 		view.Close()
 		b := job.closeBatch(req.Day, req.RunID, req.CaptureRunID)
+		b.Trigger = req.trigger()
 		if req.Publish {
 			return job.valueClose(ctx, repo, b)
 		}
-		_, err = repo.CloseSymbols(ctx, b)
+		if req.VerifyPrices {
+			_, err = job.closingQuotes(ctx, repo, b)
+		} else {
+			_, err = repo.CloseSymbols(ctx, b)
+		}
 		return empty, err
 	}
 	pair, start, err := redisstream.ArchivedRefresh(ctx, db, cfg, req.Account, req.Batch)
@@ -79,7 +94,7 @@ func (job securitiesJob) captureReport(pair redisstream.TestRefreshReport, start
 	fresh := map[string]any{"ok": true, "asset_fresh": true, "positions_fresh": true, "refresh_started_at": start,
 		"query_terminals": map[string]any{"asset": terminal(pair.Asset), "positions": terminal(*pair.Positions)}}
 	return ledger.JobRun{RunID: req.RunID, JobName: job.name, ScopeDigest: job.digest, TargetTradeDate: req.Day,
-		StartedAt: start, Status: "succeeded", Trigger: "manual", Report: map[string]any{
+		StartedAt: start, Status: "succeeded", Trigger: req.trigger(), Report: map[string]any{
 			"job": job.name, "selected_account_ids": job.ids, "ok": true, "dry_run": false, "skip_refresh": false,
 			"trading_day":   map[string]any{"target_trade_date": req.Day},
 			"account_scope": map[string]any{"environment": string(job.server.cfg.Service.Environment), "asset_class": "securities", "performance_only": false},

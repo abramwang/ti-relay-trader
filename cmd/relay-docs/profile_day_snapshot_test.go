@@ -88,6 +88,9 @@ accounts:
 	}
 	call := portal(cfg)
 	const history = "/v1/jobs/pre_open_init/runs?account_ids=" + id + "&trade_date=2026-10-12"
+	const settlements = "/v1/jobs/post_close_settlement/runs?account_ids=" + id + "&trade_date="
+	call("POST", settlements+"2026-10-12", "{}", "", 404)
+	call("GET", settlements+"2026-10-12&environment=production", "", "", 400)
 	call("GET", "/v1/jobs/pre_open_init/runs?account_ids=foreign", "", "", 400)
 	call("GET", history+"&environment=production", "", "", 400)
 	call("GET", "/v1/jobs/performance_daily/runs?account_ids="+id, "", "", 404)
@@ -237,7 +240,7 @@ accounts:
 	check(call("GET", openURL, "", "", 200), `"completeness":"unavailable"`, `"missing_security_means_zero":false`)
 	run, err := api.RunReceiptSnapshot(ctx, cfg, db, open)
 	must(err)
-	if run.Status != "succeeded" || run.Report["open_snapshot"] == nil {
+	if run.Status != "succeeded" || run.Trigger != "manual" || run.Report["open_snapshot"] == nil {
 		t.Fatal("opening publication missing")
 	}
 	check(call("GET", strings.Replace(history, "2026-10-12", open.Day, 1), "", "", 200), `"count":1`, `"position_snapshots":501`, `"status":"succeeded"`)
@@ -292,14 +295,39 @@ accounts:
 			req.Publish = false
 			_, e := api.RunReceiptSnapshot(ctx, cfg, db, req)
 			must(e)
-			req.Publish = true
+			if kind == "close" {
+				probe := req
+				probe.VerifyPrices = true
+				if tc.rows > 0 {
+					wrongDay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						fmt.Fprint(w, `{"data":[{"trade_date":"20261009","security_id":"000001.SZ","close":10}]}`)
+					}))
+					defer wrongDay.Close()
+					invalid := cfg
+					invalid.Market.BaseURL = wrongDay.URL
+					if _, e := api.RunReceiptSnapshot(ctx, invalid, db, probe); e != ledger.ErrClosePriceUnavailable {
+						t.Fatalf("invalid closing bars accepted: %v", e)
+					}
+				}
+				_, e = api.RunReceiptSnapshot(ctx, cfg, db, probe)
+				must(e)
+				probe.Publish = true
+				if _, e := api.RunReceiptSnapshot(ctx, cfg, db, probe); e != ledger.ErrInvalidLedgerInput {
+					t.Fatal("price probe must not publish")
+				}
+				check(call("GET", settlements+tc.day, "", "", 200), `"count":0`)
+			}
+			req.Publish, req.Scheduled = true, true
 			run, e := api.RunReceiptSnapshot(ctx, cfg, db, req)
 			must(e)
 			if kind == "broker_close" {
 				check(call("GET", "/v1/jobs/post_close_capture/runs?account_ids="+id+"&trade_date="+tc.day, "", "", 200), `"count":1`, fmt.Sprintf(`"position_snapshots":%d`, tc.rows))
+			} else {
+				check(call("GET", settlements+tc.day+"&limit=1", "", "", 200), `"count":1`, `"environment":"test"`,
+					`"capture_run_id":"`+req.CaptureRunID+`"`, `"snapshot_type":"close"`, fmt.Sprintf(`"position_snapshots":%d`, tc.rows))
 			}
-			if run.Status != "succeeded" {
-				t.Fatal(run.Status)
+			if run.Status != "succeeded" || run.Trigger != "cron" {
+				t.Fatal(run.Status, run.Trigger)
 			}
 			if slot("different-id") != ledger.ErrBrokerCloseConflict {
 				t.Fatal("occupied day permits a second collection")
@@ -321,6 +349,22 @@ accounts:
 			t.Fatal("invalid totals")
 		}
 		if tc.rows > 500 {
+			bodies := map[string]json.RawMessage{}
+			for _, name := range []string{"pre_open_init", "post_close_capture", "post_close_settlement"} {
+				day := tc.day
+				if name == "pre_open_init" {
+					day = open.Day
+				}
+				url := "/v1/jobs/" + name + "/runs?account_ids=" + id + "&limit=1&trade_date=" + day
+				bodies[url] = json.RawMessage(call("GET", url, "", "", 200))
+			}
+			samples, err := json.Marshal(bodies)
+			must(err)
+			sdk := exec.CommandContext(ctx, "python3", "-I", "-B", "-S", "../../tests/integration/sdk_account_discovery.py", "0.1.51", "snapshot-runs")
+			sdk.Stdin = strings.NewReader(string(samples))
+			if out, e := sdk.CombinedOutput(); e != nil {
+				t.Fatalf("SDK snapshot runs: %v: %s", e, out)
+			}
 			url := path + tc.day + "&baseline_id=" + page.Data.Baseline.BaselineID + "&cursor=" + page.Data.NextCursor
 			second := call("GET", url, "", "", 200)
 			check(second, `"count":1`, `"offset":500`, `"page_complete":true`)

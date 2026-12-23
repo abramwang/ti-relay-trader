@@ -41,9 +41,15 @@ func TestSimulationMonitorPages(t *testing.T) {
 			if w.Code != 200 || strings.Contains(body, "simulation-panel") != enabled {
 				t.Fatalf("unexpected %s monitor, simulation=%v", page, enabled)
 			}
-			if enabled && page == "jobs" && (strings.Count(body, `data-account="00000009"`) != 2 ||
-				strings.Contains(body, `data-account="00000010"`) || !strings.Contains(body, "不参与日盘采集")) {
-				t.Fatal("daily capture must only appear for the ordinary simulation account")
+			if enabled && page == "jobs" {
+				for _, name := range []string{"pre_open_init", "post_close_capture", "post_close_settlement"} {
+					if strings.Count(body, `data-account="00000009" data-job="`+name+`"`) != 1 {
+						t.Fatalf("missing or duplicate simulation job %s", name)
+					}
+				}
+				if strings.Contains(body, `data-account="00000010"`) || !strings.Contains(body, "不参与日盘采集") {
+					t.Fatal("counter-day accounts must not participate in daily jobs")
+				}
 			}
 		}
 	}

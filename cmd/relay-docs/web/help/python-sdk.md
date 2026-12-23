@@ -2,11 +2,20 @@
 
 ## 下载与校验
 
-从当前服务下载 [relay-sdk 0.1.50](/sdk/relay-sdk-0.1.50.tar.gz) 和 [SHA256 文件](/sdk/relay-sdk-0.1.50.tar.gz.sha256)。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
+从当前服务下载 [relay-sdk 0.1.51](/sdk/relay-sdk-0.1.51.tar.gz) 和 [SHA256 文件](/sdk/relay-sdk-0.1.51.tar.gz.sha256)。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
 
 ```bash
-sha256sum -c relay-sdk-0.1.50.tar.gz.sha256
-python -m pip install ./relay-sdk-0.1.50.tar.gz
+sha256sum -c relay-sdk-0.1.51.tar.gz.sha256
+python -m pip install ./relay-sdk-0.1.51.tar.gz
+```
+
+## 账户任务历史
+
+普通仿真单户可读盘前初始化、盘后采集和收盘估值。预期环境只核对响应，不影响服务端选路。没有估值记录不表示空仓，也不影响使用已确认的当日盘前基线。
+
+```python
+runs = client.list_job_runs(job_names=["post_close_settlement"], account_ids=[account_id],
+                            trade_date=trade_date, expected_environment="test", limit=1)
 ```
 
 ## 条件单与原键查询

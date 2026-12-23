@@ -120,6 +120,10 @@ func TestSecuritiesSnapshotRejectsLiveAndAmbiguousPublication(t *testing.T) {
 		{"-kind", "broker_close", "-collect", "-collect", "-publish"},
 		{"-kind", "broker_close", "-collect=false", "-publish"},
 		{"-kind", "close", "-capture-run-id", "r0", "-collect", "-publish"},
+		{"-kind", "close", "-capture-run-id", "r0", "-verify-prices"},
+		{"-kind", "close", "-capture-run-id", "r0", "-verify-prices", "-publish"},
+		{"-kind", "close", "-capture-run-id", "r0", "-verify-prices", "-verify-prices"},
+		{"-kind", "broker_close", "-collect", "-verify-prices"},
 	} {
 		var out bytes.Buffer
 		err := runSecuritiesSnapshot(append(base, extra...), &out)

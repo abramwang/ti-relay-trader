@@ -120,6 +120,8 @@ SDK 0.1.49 在 `submit_order(condition=...)` 和 `get_order_intent(...)` 接收�
 
 ### 证券分组任务
 
+**主站普通仿真仅开放历史 GET。** 已启用按户快照和标准读取的普通仿真单户使用 `GET /v1/jobs/{job}/runs?account_ids=...&trade_date=YYYY-MM-DD&limit=1`，支持盘前 `pre_open_init`、盘后 `post_close_capture`，新版增加估值 `post_close_settlement`。SDK 0.1.51 使用原 `list_job_runs(job_names=[job], account_ids=[account_id], trade_date=day, limit=1, expected_environment="test")`。环境只校验响应，缺省按原分组实盘校验，不随请求传输。估值用 `report.capture_run_id` 关联盘后采集，空列表不证明空仓。此处不开放仿真绩效、状态、任务登记或快照写入口。下述完整分组能力仍仅限实盘回环入口。
+
 仅限新回环入口，不复用全站 `/v1/status` 或 `/v1/jobs/runs`。以下请求都要求唯一参数 `account_ids=A,B`（同组、非空、不重复的逻辑 ID，顺序无关）。仅支持启用的非模拟实盘证券账户；`performance_daily`、`performance_canonical` 另要求逐户开启绩效。其他允许的任务名为 `pre_open_init`、`post_close_capture`、`post_close_settlement`。不支持客户端指定环境或物理组。
 
 - GET `/v1/jobs/{job}/status`：本组服务依赖、该批账户最近一次同名任务摘要及 `execution_enabled=false`，不执行任务。

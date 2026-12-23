@@ -764,7 +764,7 @@ func usage() {
   test-order-access     Verify or provision a private Huaxin TEST sender offline (never sends)
   test-order-trial      Read-only Huaxin TEST order preview (trade via the main /v1/orders API)
   test-receipts-query   Inspect a Huaxin TEST query or pair (-config FILE -profile NAME -account ID -batch KEY -kind asset|positions|refresh|activity [-after-orders-heartbeat ID] [-execute])
-  securities-snapshot   Ordinary TEST snapshot (-config FILE -profile NAME -account ID -trade-date YYYY-MM-DD -run-id ID -kind open|broker_close|close -batch KEY|-capture-run-id ID|-collect [-publish]; only -collect -publish sends queries)
+  securities-snapshot   Ordinary TEST snapshot (-config FILE -profile NAME -account ID -trade-date YYYY-MM-DD -run-id ID -kind open|broker_close|close -batch KEY|-capture-run-id ID|-collect [-publish]; close supports read-only -verify-prices; only -collect -publish sends queries)
   account-lifecycle-record  Record evidence-backed operating dates (dry-run default; no permission or NAV change)
   checkpoint-reconcile  Audit and recover a TEST reply checkpoint with four read-only queries
   checkpoint-review  Review a historical Huaxin rejection or paired ETF event/page (default read-only)

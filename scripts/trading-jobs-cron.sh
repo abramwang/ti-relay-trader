@@ -39,7 +39,7 @@ without_release_pin() {
 
 check_current_jobs() {
   local -a pins
-  local expected=5
+  local expected=5 close_count
   sed -n "/^${MARKER_BEGIN}$/,/^${MARKER_END}$/p" "$1" > "$2"
   if grep -Fq 'trading-job-release.py' "$2"; then
     if [[ -z "${RELAY_JOB_DIR:-}" ]]; then
@@ -48,11 +48,17 @@ check_current_jobs() {
     fi
     mapfile -t pins < <(grep -oE "$JOB_PIN_RE" "$2")
     if grep -q ' snapshot ' "$2"; then
-      if [[ "$(grep -c ' snapshot ' "$2")" != 2 || -z "${RELAY_SNAPSHOT_ACCOUNT:-}" ]]; then
-        echo "relay cron: incomplete snapshot pair or missing snapshot configuration" >&2
+      close_count="$(grep -c ' snapshot close ' "$2" || true)"
+      if [[ "$(grep -c ' snapshot open ' "$2")" != 1 || "$(grep -c ' snapshot broker_close ' "$2")" != 1 ||
+            "$close_count" -gt 1 || "$(grep -c ' snapshot ' "$2")" != $((2 + close_count)) || -z "${RELAY_SNAPSHOT_ACCOUNT:-}" ]]; then
+        echo "relay cron: incomplete snapshot schedule or missing snapshot configuration" >&2
         return 1
       fi
-      expected=7
+      if [[ "$close_count" == 1 && -z "${RELAY_SNAPSHOT_CLOSE_ENABLED:-}" ]]; then
+        echo "relay cron: existing close valuation requires explicit RELAY_SNAPSHOT_CLOSE_ENABLED=true or false" >&2
+        return 1
+      fi
+      expected=$((7 + close_count))
     fi
     if [[ "${#pins[@]}" != "$expected" || "$(printf '%s\n' "${pins[@]}" | sort -u | wc -l)" != 1 ]]; then
       echo "relay cron: incomplete or inconsistent job release pins" >&2
@@ -63,6 +69,13 @@ check_current_jobs() {
 
 install_cron() (
   local action="$1" staging release
+  local close_enabled="${RELAY_SNAPSHOT_CLOSE_ENABLED-false}"
+  local -a required=()
+  case "$close_enabled" in
+    true) required=(--require-snapshot close) ;;
+    false) ;;
+    *) echo "relay cron: RELAY_SNAPSHOT_CLOSE_ENABLED must be true or false" >&2; exit 2 ;;
+  esac
   local pre='python3 -m relay.jobs.pre_open_init' post='$RELAY_HOME/scripts/run-post-close-pipeline.sh'
   local canonical='$RELAY_HOME/scripts/run-canonical-performance.sh' runner
   if [[ ! "${RELAYCTL_BIN:-}" =~ ^/[A-Za-z0-9_./-]+$ ]]; then
@@ -75,7 +88,7 @@ install_cron() (
       echo "relay cron: supply a cron-safe absolute RELAY_JOB_DIR and RELAY_JOB_SHA256" >&2
       exit 2
     fi
-    /usr/bin/python3 -I -S "$ROOT_DIR/scripts/trading-job-release.py" check "$RELAY_JOB_DIR" "$RELAY_JOB_SHA256"
+    /usr/bin/python3 -I -S "$ROOT_DIR/scripts/trading-job-release.py" check "$RELAY_JOB_DIR" "$RELAY_JOB_SHA256" "${required[@]}"
     runner="/usr/bin/python3 -I -S $RELAY_JOB_DIR/scripts/trading-job-release.py run $RELAY_JOB_SHA256"
     pre="$runner pre-open"
     post="$runner post-close"
@@ -85,7 +98,7 @@ install_cron() (
   # The approved performance binary may predate securities-snapshot.
   # Never replace that binary to enable a simulation account.
   local snapshot_bin="${RELAY_SNAPSHOT_CTL_BIN:-}" snapshot_hash="${RELAY_SNAPSHOT_CTL_SHA256:-}"
-  if [[ -n "$catalog$profile$account$snapshot_bin$snapshot_hash" ]]; then
+  if [[ -n "$catalog$profile$account$snapshot_bin$snapshot_hash" || "$close_enabled" == true ]]; then
     if [[ -z "${runner:-}" || ! "$catalog" =~ ^/[A-Za-z0-9_./-]+$ || ! -f "$catalog" ||
           ! "$profile" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ || ! "$account" =~ ^[0-9]+$ ||
           ! "$snapshot_bin" =~ ^/[A-Za-z0-9_./-]+$ || ! "$snapshot_hash" =~ ^[0-9a-f]{64}$ ]]; then
@@ -134,6 +147,11 @@ EOF
 1 9 * * 1-5 cd \$RELAY_HOME && $snapshot open $catalog $profile $account >> $CRON_LOG_DIR/snapshot-$account-open.log 2>&1
 1 15 * * 1-5 cd \$RELAY_HOME && $snapshot broker_close $catalog $profile $account >> $CRON_LOG_DIR/snapshot-$account-broker_close.log 2>&1
 EOF
+    if [[ "$close_enabled" == true ]]; then
+      cat >> "$staging/block" <<EOF
+15 17 * * 1-5 cd \$RELAY_HOME && $snapshot close $catalog $profile $account >> $CRON_LOG_DIR/snapshot-$account-close.log 2>&1
+EOF
+    fi
   fi
   printf '%s\n' "$MARKER_END" >> "$staging/block"
   # Keep the block in place: moving cron environment assignments can alter

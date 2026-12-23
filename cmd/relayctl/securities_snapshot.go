@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"os"
 	"regexp"
 	"time"
 
@@ -22,11 +23,11 @@ import (
 var snapshotRunID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$`)
 
 func runSecuritiesSnapshot(args []string, out io.Writer) error {
-	usage := errors.New("usage: relayctl securities-snapshot -config FILE -profile NAME -account ID -trade-date YYYY-MM-DD -run-id ID (-kind open|broker_close (-batch KEY | -collect) | -kind close -capture-run-id ID) [-publish]")
+	usage := errors.New("usage: relayctl securities-snapshot -config FILE -profile NAME -account ID -trade-date YYYY-MM-DD -run-id ID (-kind open|broker_close (-batch KEY | -collect) [-publish] | -kind close -capture-run-id ID [-verify-prices | -publish])")
 	fs := flag.NewFlagSet("securities-snapshot", flag.ContinueOnError)
 	v := receiptFlags(fs, usage, "trade-date", "kind", "run-id", "batch", "capture-run-id")
-	var publish, collect bool
-	for name, target := range map[string]*bool{"publish": &publish, "collect": &collect} {
+	var publish, collect, verifyPrices bool
+	for name, target := range map[string]*bool{"publish": &publish, "collect": &collect, "verify-prices": &verifyPrices} {
 		fs.BoolFunc(name, "", func(value string) error {
 			if *target || value != "true" {
 				return usage
@@ -40,11 +41,11 @@ func runSecuritiesSnapshot(args []string, out io.Writer) error {
 	}
 	switch v["kind"] {
 	case "open", "broker_close":
-		if v["capture-run-id"] != "" || collect == (v["batch"] != "") {
+		if verifyPrices || v["capture-run-id"] != "" || collect == (v["batch"] != "") {
 			return usage
 		}
 	case "close":
-		if collect || v["batch"] != "" || !snapshotRunID.MatchString(v["capture-run-id"]) || v["capture-run-id"] == v["run-id"] {
+		if collect || (publish && verifyPrices) || v["batch"] != "" || !snapshotRunID.MatchString(v["capture-run-id"]) || v["capture-run-id"] == v["run-id"] {
 			return usage
 		}
 	default:
@@ -69,9 +70,13 @@ func runSecuritiesSnapshot(args []string, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	req := api.ReceiptSnapshot{Account: v["account"], Day: v["trade-date"], Kind: v["kind"], RunID: v["run-id"],
-		Batch: v["batch"], CaptureRunID: v["capture-run-id"], Publish: publish}
+		Batch: v["batch"], CaptureRunID: v["capture-run-id"], Publish: publish, VerifyPrices: verifyPrices,
+		Scheduled: publish && os.Getenv("RELAY_SNAPSHOT_TRIGGER") == "cron"}
 	result := map[string]any{"account_id": req.Account, "environment": cfg.Service.Environment, "snapshot_type": req.Kind,
 		"trade_date": req.Day, "run_id": req.RunID, "check_only": !publish, "command_published": false}
+	if req.Kind == "close" {
+		result["capture_run_id"] = req.CaptureRunID
+	}
 	if collect {
 		req.Batch = "daily-" + day.Format("20060102") + "-" + req.Kind
 		result["batch"] = req.Batch
@@ -106,6 +111,9 @@ func runSecuritiesSnapshot(args []string, out io.Writer) error {
 	}
 	if publish {
 		result["job_status"] = run.Status
+		result["trigger"] = run.Trigger
+	} else if verifyPrices {
+		result["price_check_passed"] = true
 	}
 	if err := json.NewEncoder(out).Encode(result); err != nil {
 		return err

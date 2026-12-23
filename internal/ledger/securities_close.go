@@ -19,6 +19,7 @@ var ErrClosePriceUnavailable = errors.New("historical closing prices unavailable
 // run IDs and the date, never the portfolio, cash balance or closing prices.
 type SecuritiesClose struct {
 	RunID, CaptureRunID, TradeDate string
+	Trigger                        string
 	CloseScope, CaptureScope       string
 	Routes                         []BrokerCloseRoute
 }
@@ -188,7 +189,7 @@ func (repo *Repository) PublishSecuritiesClose(ctx context.Context, b Securities
 		status, publication = "failed", "failed"
 	}
 	const job = "post_close_settlement"
-	run := JobRun{RunID: b.RunID, JobName: job, ScopeDigest: b.CloseScope, TargetTradeDate: b.TradeDate, Status: status, StartedAt: started, FinishedAt: finished,
+	run := JobRun{RunID: b.RunID, JobName: job, ScopeDigest: b.CloseScope, TargetTradeDate: b.TradeDate, Status: status, Trigger: b.Trigger, StartedAt: started, FinishedAt: finished,
 		Report: map[string]any{
 			"job": job, "ok": complete, "selected_account_ids": ids, "snapshot_account_ids": published, "capture_run_id": b.CaptureRunID,
 			"account_scope": map[string]any{"environment": b.Routes[0].snapshotEnvironment(), "asset_class": "securities", "performance_only": false},

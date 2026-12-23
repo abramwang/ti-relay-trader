@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SNAPSHOT_KINDS = ("open", "broker_close", "close")
 PIPES = {
     "post-close": "scripts/run-post-close-pipeline.sh",
     "canonical": "scripts/run-canonical-performance.sh",
@@ -27,13 +28,13 @@ FILES = {
         "performance_daily", "performance_canonical", "performance_evidence", "relayctl_release",
     )),
     *(f"sdk/python/relay_sdk/{name}.py" for name in (
-        "__init__", "client", "models", "errors", "streaming", "account_baseline", "position_baseline", "order_traffic",
+        "__init__", "client", "models", "errors", "streaming", "account_baseline", "position_baseline", "order_traffic", "conditional",
     )),
 }
 DIRECTORIES = {str(parent) for name in FILES for parent in Path(name).parents}
 
 
-def release_digest(root: Path) -> str:
+def release_digest(root: Path, *, allow_legacy: bool = False) -> str:
     """Include revision, path and exact content. Extra importable files are not allowed."""
     if not root.is_absolute() or root.resolve() != root:
         raise ValueError("expected a canonical absolute release directory")
@@ -55,7 +56,11 @@ def release_digest(root: Path) -> str:
                     or stat.S_IMODE(attrs.st_mode) != 0o400):
                 raise ValueError(f"invalid release file: {name}")
             found[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-    if found.keys() != FILES | {"REVISION"}:
+    expected = FILES | {"REVISION"}
+    # Read-only validation of the previous fixed package still checks its
+    # exact external digest and imports. New builds and launches require all files.
+    legacy = expected - {"sdk/python/relay_sdk/conditional.py"}
+    if found.keys() != expected and not (allow_legacy and found.keys() == legacy):
         raise ValueError("incomplete job release")
     manifest = "".join(f"{found[name]}  {name}\n" for name in sorted(found))
     return hashlib.sha256(manifest.encode()).hexdigest()
@@ -115,25 +120,29 @@ def run_snapshot(args: list[str], env: dict[str, str]) -> None:
     if len(args) != 4:
         raise ValueError("scheduled snapshot requires kind, catalog, profile and account")
     kind, catalog, profile, account = args
-    if (kind not in {"open", "broker_close"} or not Path(catalog).is_absolute()
+    if (kind not in SNAPSHOT_KINDS or not Path(catalog).is_absolute()
             or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", profile)
             or not re.fullmatch(r"[0-9]+", account)):
         raise ValueError("invalid scheduled snapshot arguments")
-    # Use only the verified release. relayctl checks the actual counter day,
-    # trading calendar, ordinary TEST account, window and durable daily batch.
+    # Collection checks the live counter window. Valuation must use only the
+    # original published batch, even when OC has already stopped for the day.
     sys.dont_write_bytecode = True
     sys.path[:0] = [str(ROOT / "src"), str(ROOT / "sdk/python")]
     from relay.jobs.relayctl_release import ReleaseError, verified_release
 
     day = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    prefix = f"daily-{day:%Y%m%d}-{account}"
+    source = ["-capture-run-id", f"{prefix}-broker_close"] if kind == "close" else ["-collect"]
     env["RELAY_CONFIG_PATH"] = catalog
+    # Process-local provenance only; older pinned CLIs may ignore this label.
+    env["RELAY_SNAPSHOT_TRIGGER"] = "cron"
     env.pop("RELAY_PERFORMANCE_ACCOUNT_IDS", None)
     try:
         with verified_release() as (fd, _):
             subprocess.run([
                 f"/proc/self/fd/{fd}", "securities-snapshot", "-config", catalog, "-profile", profile,
                 "-account", account, "-kind", kind, "-trade-date", day.isoformat(),
-                "-run-id", f"daily-{day:%Y%m%d}-{account}-{kind}", "-collect", "-publish",
+                "-run-id", f"{prefix}-{kind}", *source, "-publish",
             ], pass_fds=(fd,), cwd=ROOT, env=env, check=True)
     except ReleaseError as exc:
         raise ValueError(f"snapshot not started: {exc}") from exc
@@ -166,6 +175,8 @@ def main() -> None:
     verify = commands.add_parser("check")
     verify.add_argument("directory", type=Path)
     verify.add_argument("sha256")
+    verify.add_argument("--require-snapshot", choices=SNAPSHOT_KINDS,
+                        help="require this scheduled snapshot capability in the pinned runner")
     launch = commands.add_parser("run")
     launch.add_argument("sha256")
     launch.add_argument("job", choices=["pre-open", "snapshot", *PIPES])
@@ -175,11 +186,16 @@ def main() -> None:
     if opts.action == "build":
         digest = build(root, opts.revision)
     else:
-        digest = release_digest(root)
+        digest = release_digest(root, allow_legacy=opts.action == "check")
         if opts.sha256 != digest:
             raise ValueError("job release SHA256 mismatch")
     revision = (root / "REVISION").read_text().strip()
     if opts.action != "run":
+        if opts.action == "check" and opts.require_snapshot and root != ROOT:
+            # Probe the verified runner, not the checkout installing the plan.
+            subprocess.run([sys.executable, "-I", "-S", root / "scripts/trading-job-release.py",
+                            "check", root, digest, "--require-snapshot", opts.require_snapshot], check=True)
+            return
         check(root)
     print(f"job release: revision={revision} sha256={digest}", flush=True)
     if opts.action == "run":

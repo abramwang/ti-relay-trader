@@ -1408,6 +1408,34 @@ class RelayClientTest(unittest.TestCase):
                 self.client.list_job_runs(job_names=[job], account_ids=["a", "b"])
             self.assertEqual(err.exception.code, "ACCOUNT_SCOPE_MISMATCH")
 
+    def test_simulation_snapshot_history_is_read_only_and_scope_checked(self):
+        for job in ("pre_open_init", "post_close_capture", "post_close_settlement"):
+            ids = ["00000009"]
+            scope = {"environment": "test", "asset_class": "securities", "performance_only": False}
+            report = {"selected_account_ids": ids, "account_scope": scope}
+            run = {"job_name": job, "report": report}
+            response = {"scope": dict(scope, job_name=job, account_ids=ids), "runs": [run], "count": 1}
+            args = dict(job_names=[job], account_ids=ids, trade_date="2026-12-23", limit=1)
+            with patch.object(self.client, "_request", return_value=response) as call:
+                self.assertEqual(self.client.list_job_runs(**args, expected_environment="test"), [run])
+                call.assert_called_once_with("GET", f"/v1/jobs/{job}/runs", query={
+                    "account_ids": ids[0], "trade_date": "2026-12-23", "limit": 1,
+                }, json_body=None)
+                with self.assertRaises(RelayError):
+                    self.client.list_job_runs(**args)
+                call.return_value = dict(response, scope=dict(response["scope"], environment="production"))
+                with self.assertRaises(RelayError):
+                    self.client.list_job_runs(**args, expected_environment="test")
+                call.return_value = response
+                report["account_scope"] = dict(scope, environment="production")
+                with self.assertRaises(RelayError):
+                    self.client.list_job_runs(**args, expected_environment="test")
+        with patch.object(self.client, "_request") as call:
+            for ids, job in ((None, "pre_open_init"), (["a", "b"], "pre_open_init"), (["a"], "performance_daily")):
+                with self.assertRaises(ValueError):
+                    self.client.list_job_runs(job_names=[job], account_ids=ids, expected_environment="test")
+            call.assert_not_called()
+
     def test_grouped_open_validates_previous_close_and_per_account_failures(self):
         job = "pre_open_init"
         scope = {"job_name": job, "environment": "production", "asset_class": "securities",

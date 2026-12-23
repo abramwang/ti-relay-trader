@@ -35,17 +35,18 @@
   {{if .Simulation}}
   <section class="jobs-panel simulation-panel" id="simulationJobs">
     <div class="jobs-panel-head">
-      <h2>仿真账户 · 每日采集</h2>
+      <h2>仿真账户 · 每日任务</h2>
       <span id="simulationJobDate" aria-live="polite"></span>
     </div>
     <div class="jobs-table-wrap">
       <table>
-        <thead><tr><th>账户</th><th>任务</th><th>计划</th><th>状态</th><th>开始</th><th>结束</th><th>采集结果</th><th>运行编号 / 批次</th></tr></thead>
+        <thead><tr><th>账户</th><th>任务</th><th>计划</th><th>状态</th><th>开始</th><th>结束</th><th>任务结果</th><th>运行编号 / 批次</th></tr></thead>
         <tbody id="simulationJobBody">
           {{range .Simulation}}
           {{if .Daily}}
             <tr data-account="{{.AccountID}}" data-job="pre_open_init"><td>{{.AccountID}}</td><td>盘前初始化</td><td>09:01</td><td colspan="5">加载中...</td></tr>
             <tr data-account="{{.AccountID}}" data-job="post_close_capture"><td>{{.AccountID}}</td><td>盘后采集</td><td>15:01</td><td colspan="5">加载中...</td></tr>
+            <tr data-account="{{.AccountID}}" data-job="post_close_settlement"><td>{{.AccountID}}</td><td>收盘估值</td><td>17:15（选配）</td><td colspan="5">加载中...</td></tr>
           {{else}}
             <tr><td>{{.AccountID}}</td><td colspan="7">{{if .CounterDay}}华鑫 7×24 · 不参与日盘采集{{else}}未启用每日采集{{end}}</td></tr>
           {{end}}

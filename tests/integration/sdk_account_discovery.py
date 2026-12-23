@@ -139,6 +139,23 @@ def check(version, bodies):
         assert transport.requests == [key], "must not retry against the default production directory"
 
 
+def check_snapshot_runs(bodies):
+    from relay_sdk import RelayClient
+
+    transport = Directory(bodies)
+    client = RelayClient("http://relay.invalid", opener=transport)
+    for job in ("pre_open_init", "post_close_capture", "post_close_settlement"):
+        day = "2026-10-13" if job == "pre_open_init" else "2026-10-12"
+        runs = client.list_job_runs(job_names=[job], account_ids=["00000009"], limit=1,
+                                    trade_date=day, expected_environment="test")
+        assert len(runs) == 1 and runs[0]["status"] == "succeeded"
+        if job == "post_close_capture":
+            source = runs[0]["run_id"]
+        if job == "post_close_settlement":
+            assert runs[0]["report"]["capture_run_id"] == source
+    assert len(transport.requests) == 3
+
+
 def check_baseline(pages, kind):
     from relay_sdk import RelayClient
 
@@ -201,7 +218,7 @@ def check_day_failure(url, day):
 def check_refresh(bodies, sdk):
     from relay_sdk import RelayClient
 
-    explicit_key = sdk in ("0.1.47", "0.1.48", "0.1.49", "0.1.50")
+    explicit_key = sdk in ("0.1.47", "0.1.48", "0.1.49", "0.1.50", "0.1.51")
 
     class Refresh(Directory):
         def open(self, request, *, timeout):
@@ -233,7 +250,7 @@ def check_refresh(bodies, sdk):
         assert transport.requests[11:] == [
             path + "/refresh", f"/v1/command-status/{msg}?account_id={client.account_id}", path + "?enrich=false&limit=500",
         ]
-    if sdk in ("0.1.48", "0.1.49", "0.1.50"):
+    if sdk in ("0.1.48", "0.1.49", "0.1.50", "0.1.51"):
         path = next(k for k in bodies if "/fees?" in k)
         day = dict(parse_qsl(urlsplit(path).query))["trade_date"]
         page, = client.iter_order_fee_pages(trade_date=day, gateway_order_id="sample-filled")
@@ -297,6 +314,8 @@ if __name__ == "__main__":
         sys.path.insert(0, str(source))
         if sys.argv[2:] in (["close"], ["open"]):
             check_baseline(json.load(sys.stdin), sys.argv[2])
+        elif sys.argv[2:] == ["snapshot-runs"]:
+            check_snapshot_runs(json.load(sys.stdin))
         elif sys.argv[2:] == ["day"]:
             check_day(json.load(sys.stdin))
         elif sys.argv[2:3] == ["day-error"]:

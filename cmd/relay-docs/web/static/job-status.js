@@ -782,18 +782,27 @@
         scope.account_ids?.length !== 1 || scope.account_ids[0] !== account || !Array.isArray(data.runs) ||
         data.runs.length !== data.count || data.runs.length > 1) throw new Error("任务范围不匹配");
     const run = data.runs[0];
+    const valuation = name === "post_close_settlement";
     const schedule = jobSchedule({}, name);
     if (run && (!runMatchesTradeDate(run, day) || run.job_name !== name)) throw new Error("任务日期不匹配");
     const view = {...status, trading_day: {date: day}};
     if (currentTradeDate(status) === day) view.trading_day = status.trading_day;
     let state = dailyState(run, schedule, view);
-    if (!run && (currentTradeDate(status) !== day || typeof status.trading_day?.is_trading_day !== "boolean")) {
+    if (valuation && !run && !isNonTradingDay(view)) {
+      state = {className:"skipped", label:"暂无估值记录"};
+    } else if (!run && (currentTradeDate(status) !== day || typeof status.trading_day?.is_trading_day !== "boolean")) {
       state = {className:"skipped", label:"暂无记录"};
     } else if (!run && state.label === "今日未完成") {
       state = {className:"review", label:"未见回写"};
     }
-    const snapshot = snapshotResult(run);
-    const collection = !run && data.collection;
+    const snapshot = valuation ? run?.report?.settlement_snapshot?.result : snapshotResult(run);
+    const collection = !valuation && !run && data.collection;
+    const capture = valuation && run?.report?.capture_run_id;
+    if (valuation && state.className === "succeeded" &&
+        (snapshot?.snapshot_type !== "close" || snapshot.input_snapshot_type !== "broker_close" ||
+         snapshot.status !== "completed" || !capture || snapshot.run_id !== run.run_id)) {
+      state = {className:"review", label:"估值待核对"};
+    }
     if (collection) {
       if (collection.state === "unavailable") throw new Error("采集状态不可用");
       if (collection.trade_date !== day || !["collected", "incomplete"].includes(collection.state)) throw new Error("采集记录不匹配");
@@ -809,7 +818,8 @@
     const clock = t => !t || t.startsWith("0001-") ? "--" : formatTime(t).split(" ").pop();
     return `<td><span class="status-badge ${escapeHTML(state.className)}">${escapeHTML(state.label)}</span></td>
       <td>${escapeHTML(clock(run?.started_at || collection?.started_at))}</td><td>${escapeHTML(clock(run?.finished_at))}</td>
-      <td>${escapeHTML(summary)}</td><td><code>${escapeHTML(run?.run_id || collection?.batch || "--")}</code></td>`;
+      <td>${escapeHTML(summary)}</td><td><code>${escapeHTML(run?.run_id || collection?.batch || "--")}</code>
+      ${capture ? `<br>来源 <code>${escapeHTML(capture)}</code>` : ""}</td>`;
   }
 
   async function loadSimulationJobs(status, day, filter, request) {

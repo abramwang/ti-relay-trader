@@ -100,13 +100,15 @@ func bindSecuritiesJobs(mux *http.ServeMux, accounts map[string]*Server) {
 	bindJobHistory(mux, accounts, false)
 }
 
-// The mixed portal may inspect the two scheduled simulation captures only.
+// The mixed portal may inspect simulation capture and valuation history only.
 // It does not own a snapshot publisher or a performance job in that ledger.
 func bindJobHistory(mux *http.ServeMux, accounts map[string]*Server, portal bool) {
 	bind := func(pattern string, status bool) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
-			if portal && (r.Method != http.MethodGet || (r.PathValue("job") != "pre_open_init" && r.PathValue("job") != "post_close_capture")) {
+			if portal && (r.Method != http.MethodGet || !slices.Contains([]string{
+				"pre_open_init", "post_close_capture", "post_close_settlement",
+			}, r.PathValue("job"))) {
 				httpx.WriteNotFound(w, r)
 				return
 			}

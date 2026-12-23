@@ -72,7 +72,7 @@ from .conditional import (CAPABILITIES as CONDITIONAL_CAPABILITIES, ENVIRONMENT_
 
 
 TERMINAL_STATUSES = {"filled", "cancelled", "rejected"}
-SDK_VERSION = "0.1.50"
+SDK_VERSION = "0.1.51"
 _REFRESH_ACTIONS = {**QUERY_ACTIONS, "fees": "fee.list.query"}
 _REFRESH_RESULTS = {
     "account.asset.query": "asset_page", "account.positions.query": "position_page",
@@ -1392,9 +1392,9 @@ class RelayClient:
         return sorted(ids)
 
     @staticmethod
-    def _check_job_scope(data: Mapping[str, Any], job: str, ids: list[str]) -> None:
+    def _check_job_scope(data: Mapping[str, Any], job: str, ids: list[str], expected_environment: str = "production") -> None:
         scope = data.get("scope")
-        if (not isinstance(scope, Mapping) or scope.get("environment") != "production"
+        if (not isinstance(scope, Mapping) or scope.get("environment") != expected_environment
                 or scope.get("asset_class") != "securities" or scope.get("account_ids") != ids
                 or scope.get("job_name") != job or scope.get("performance_only") is not job.startswith("performance_")):
             raise RelayError("unverified job scope", code="ACCOUNT_SCOPE_MISMATCH")
@@ -1408,10 +1408,18 @@ class RelayClient:
         payload: Mapping[str, Any] | None = None,
         trade_date: str | None = None,
         limit: int | None = None,
+        expected_environment: str = "production",
     ) -> Mapping[str, Any]:
         if job not in _DAILY_JOBS:
             raise ValueError("one daily job name and a list of logical accounts required")
         ids = self._job_account_ids(account_ids)
+        if expected_environment not in ("production", "test"):
+            raise ValueError("expected_environment must be production or test")
+        if expected_environment == "test" and (
+            payload is not None or resource != "runs" or len(ids) != 1
+            or job not in ("pre_open_init", "post_close_capture", "post_close_settlement")
+        ):
+            raise ValueError("simulation history requires a single account and a snapshot job")
         query: dict[str, Any] = {"account_ids": ",".join(ids)}
         if trade_date is not None:
             query["trade_date"] = trade_date
@@ -1426,7 +1434,7 @@ class RelayClient:
         data = self._request(
             "GET" if payload is None else "POST", f"/v1/jobs/{job}/{resource}", query=query, json_body=payload,
         )
-        self._check_job_scope(data, job, ids)
+        self._check_job_scope(data, job, ids, expected_environment)
         if resource in {"runs", "snapshots"}:
             mismatch = RelayError("unverified job scope", code="ACCOUNT_SCOPE_MISMATCH")
             rows = [data.get("run")] if payload is not None else data.get("runs")
@@ -1439,6 +1447,11 @@ class RelayClient:
                 selected = report.get("selected_account_ids") if isinstance(report, Mapping) else None
                 if not isinstance(selected, list) or not all(isinstance(i, str) for i in selected) or sorted(selected) != ids:
                     raise mismatch
+                if expected_environment == "test":
+                    account_scope = report.get("account_scope")
+                    if (not isinstance(account_scope, Mapping) or account_scope.get("environment") != "test"
+                            or account_scope.get("asset_class") != "securities" or account_scope.get("performance_only") is not False):
+                        raise mismatch
         return data
 
     def publish_securities_open(
@@ -1603,14 +1616,20 @@ class RelayClient:
         account_ids: Iterable[str] | None = None,
         trade_date: str | None = None,
         limit: int | None = None,
+        expected_environment: str | None = None,
     ) -> list[Mapping[str, Any]]:
-        """Return daily-job runs, optionally scoped to one trade date."""
+        """Read daily runs. A scoped read expects production unless explicitly set to test."""
 
         if account_ids is not None:
             names = list(job_names or [])
             if len(names) != 1:
                 raise ValueError("scoped history requires one job name")
-            return self._scoped_job_request(names[0], account_ids, "runs", trade_date=trade_date, limit=limit)["runs"]
+            return self._scoped_job_request(
+                names[0], account_ids, "runs", trade_date=trade_date, limit=limit,
+                expected_environment="production" if expected_environment is None else expected_environment,
+            )["runs"]
+        if expected_environment is not None:
+            raise ValueError("expected_environment requires scoped account_ids")
         data = self._request(
             "GET",
             "/v1/jobs/runs",

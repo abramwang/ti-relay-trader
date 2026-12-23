@@ -13,7 +13,7 @@ python -m pip install -e sdk/python
 Internal package install:
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.50.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.51.tar.gz"
 ```
 
 ## Conditional securities orders
@@ -309,6 +309,15 @@ for attempt in client.iter_cancel_attempts(
 An `ORDER_NOT_FOUND` attempt never means the original order was cancelled.
 
 ## Grouped Job Reports
+
+For a single enabled simulation account, read `pre_open_init`, `post_close_capture` or
+`post_close_settlement` through the same client. The expected environment is a
+response check, not a routing override. An empty history does not prove zero holdings.
+
+```python
+runs = client.list_job_runs(job_names=["post_close_settlement"], account_ids=[account_id],
+                            trade_date=trade_date, expected_environment="test", limit=1)
+```
 
 On the opt-in grouped securities API, use `client.get_job_status("post_close_capture", account_ids=ids)`
 and `client.list_job_runs(job_names=["post_close_capture"], account_ids=ids)`.

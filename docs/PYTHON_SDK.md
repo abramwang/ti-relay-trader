@@ -18,7 +18,9 @@ SDK 的定位：
 
 0.1.49 条件提交和原键查询共用 `account_id`、`expected_environment`（`test` 或 `production`）。来自调用方配置并随原单保存，恢复时不得从当前选择或返回路由推断。省略环境仍只认仿真；这不是实盘授权。普通委托不传该参数。
 
-源码包位于 `sdk/python/relay_sdk`，源码版本 `0.1.50`（已发布）。新增[条件单撤单发布凭证只读取回](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#撤单发布凭证恢复)，仅在门户与单户均声明 `orders.cancel_intent_lookup.v1` 后启用；不改 0.1.49 提交或恢复行为。以下为已上线能力。新增[当日盘前基线](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日盘前调仓接线)，不要求昨日收盘持仓。0.1.48 新增 `submit_order(condition=...)` 和 `get_order_intent(idempotency_key=...)`。仅在门户和账户均声明条件报单及原键取回能力时使用，见[串行接入示例](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#条件单笔与原命令取回)。不带条件的存量调用不变。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
+源码包位于 `sdk/python/relay_sdk`，源码版本 `0.1.51`（待发布），增加[单户仿真任务历史](TRADING_API_SCHEMA.md#证券分组任务)只读校验。无需为原调仓逻辑更新 SDK。
+
+已发布 0.1.50 新增[条件单撤单发布凭证只读取回](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#撤单发布凭证恢复)，仅在门户与单户均声明 `orders.cancel_intent_lookup.v1` 后启用；不改 0.1.49 提交或恢复行为。以下为已上线能力。新增[当日盘前基线](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日盘前调仓接线)，不要求昨日收盘持仓。0.1.48 新增 `submit_order(condition=...)` 和 `get_order_intent(idempotency_key=...)`。仅在门户和账户均声明条件报单及原键取回能力时使用，见[串行接入示例](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#条件单笔与原命令取回)。不带条件的存量调用不变。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
 
 0.1.44 `client.list_accounts()` 返回的 `Account` 包含 `environment`、`asset_class` 和可选 `performance_enabled`。旧服务未提供时分别为空字符串、空字符串和 None。账户目录不是下单授权，筛选不会更改后续请求的账户。
 
