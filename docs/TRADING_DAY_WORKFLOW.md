@@ -43,6 +43,8 @@ PYTHONPATH=sdk/python:src .venv/bin/python -m relay.jobs.post_close_capture \
 
 ## 普通仿真按户快照
 
+**跨主机时间校验（12 月 23 日修复，待部署）。** 华鑫带连续页号并核实登录身份的查询，按 Relay 本机发送、归档和收件时间核对先后。OC 的原始 `produced_at` 可比发令最多早 1 秒，或比收件最多晚 1 秒；同代次心跳的生成时间也允许最多领先收件 1 秒。保留源时间，不延长盘前、盘后窗口，不放松页序、会话、交易日或心跳间隔检查。旧版无页号快照维持原时间限制。
+
 **[12 月 21 日普通户已上线](RUNTIME_PROCESSES.md#12月21日普通仿真基线发布)，[12 月 22 日盘前采集及发布通过](RUNTIME_PROCESSES.md#12月22日普通仿真盘前采集)，盘后待验。** 复用上述采集、估值和完整性校验。仅在华鑫普通户的专属 `test_receive_only: true` 收件目录中，对该账户显式设置 `daily_snapshots_enabled: true`。默认关闭。要求账户已启用、网关同号、账本独立；柜台模拟日的 7×24 户、实盘和期货不能设置。保持原来源、库、原生账户及收件位点。主站另须已开启该户[标准读取](ARCHITECTURE.md#主站证券统一读取)。
 
 1. 使用已经完成的「查询资券」操作 ID 或同户原 `refresh` 批次，不能把两次操作的资金和持仓拼接。核对原始指令、回报末页、收件位点及覆盖两查询的登录心跳。心跳顶层和载荷的柜台日必须相符；会话变化、缺证或间隔超过 30 秒拒绝。北京时间 `open` 须在 09:15 前，`broker_close` 须在 15:00（含）至 15:30（不含）内完成。缺少当时的证据不补历史。
@@ -59,7 +61,7 @@ relayctl securities-snapshot -config "$CATALOG" -profile "$PROFILE" -account "$A
 
 ### 窗口内采集
 
-**普通仿真日常调度[12 月 22 日已安装](RUNTIME_PROCESSES.md#12月22日普通仿真持仓与采集计划)，首次自然运行待核验。** 复用 `scripts/trading-jobs-cron.sh` 的固定任务包和校验过的 relayctl，启用时同时指定 `RELAY_SNAPSHOT_CATALOG`（绝对路径）、`RELAY_SNAPSHOT_PROFILE`、`RELAY_SNAPSHOT_ACCOUNT`（保留前导零）。默认不新增任务。启用时需明确批准计划变更，不能用 `pin-release` 偷换时刻、配置路径或账户。只适用于已开快照的普通仿真单户，不加入实盘绩效选户。
+**普通仿真日常调度[12 月 22 日已安装](RUNTIME_PROCESSES.md#12月22日普通仿真持仓与采集计划)，[首次自然运行](RUNTIME_PROCESSES.md#12月23日仿真监控)已收齐回包但未发布。** 复用 `scripts/trading-jobs-cron.sh` 的固定任务包和校验过的 relayctl，启用时同时指定 `RELAY_SNAPSHOT_CATALOG`（绝对路径）、`RELAY_SNAPSHOT_PROFILE`、`RELAY_SNAPSHOT_ACCOUNT`（保留前导零）。默认不新增任务。启用时需明确批准计划变更，不能用 `pin-release` 偷换时刻、配置路径或账户。只适用于已开快照的普通仿真单户，不加入实盘绩效选户。
 
 另须独立指定支持 `securities-snapshot` 的 `RELAY_SNAPSHOT_CTL_BIN` 和 `RELAY_SNAPSHOT_CTL_SHA256`，安装和执行时均验证。生产绩效的 `RELAYCTL_BIN` 及其摘要保持独立，不向仿真任务回退。
 

@@ -567,7 +567,7 @@ func baselineAssetFactEqual(a, b *trading.Asset) bool {
 		a.CashAvailable == b.CashAvailable && a.CashTotal == b.CashTotal && a.NetAsset == b.NetAsset && a.MarketValue == b.MarketValue && a.StockValue == b.StockValue && a.FundValue == b.FundValue && a.ReverseRepoReceivable == b.ReverseRepoReceivable && a.Commission == b.Commission && a.Credit == b.Credit
 }
 
-func baselineCashObservationLinked(query PositionBaselineQuery, close, broker baselineSnapshot, archived *trading.Asset, started time.Time) bool {
+func baselineCashObservationLinked(query PositionBaselineQuery, close, broker baselineSnapshot, archived *trading.Asset, started time.Time, page baselineRawReply) bool {
 	source := broker.Raw.Asset
 	if source == nil {
 		source = broker.Raw.BrokerAsset
@@ -581,7 +581,7 @@ func baselineCashObservationLinked(query PositionBaselineQuery, close, broker ba
 		// observation timestamps must still match to the original precision.
 		capturedAt = capturedAt.Truncate(time.Microsecond)
 	}
-	if !close.Exists || !broker.Exists || close.Raw.InputSnapshotType != "broker_close" || source.AccountID != query.AccountID || !baselineAssetFactEqual(source, close.Raw.BrokerAsset) || !baselineAssetFactEqual(source, archived) || close.Raw.Asset == nil || close.Raw.Asset.AccountID != query.AccountID || !close.Raw.Asset.UpdatedAt.Equal(source.UpdatedAt) || !close.CapturedAt.Equal(capturedAt) || !close.Raw.ReverseRepo.CashObservedAt.Equal(source.UpdatedAt) || started.IsZero() || source.UpdatedAt.After(broker.CapturedAt) {
+	if !close.Exists || !broker.Exists || close.Raw.InputSnapshotType != "broker_close" || source.AccountID != query.AccountID || !baselineAssetFactEqual(source, close.Raw.BrokerAsset) || !baselineAssetFactEqual(source, archived) || close.Raw.Asset == nil || close.Raw.Asset.AccountID != query.AccountID || !close.Raw.Asset.UpdatedAt.Equal(source.UpdatedAt) || !close.CapturedAt.Equal(capturedAt) || !close.Raw.ReverseRepo.CashObservedAt.Equal(source.UpdatedAt) || started.IsZero() || !page.observedBy(source.UpdatedAt, broker.CapturedAt) {
 		return false
 	}
 	at := source.UpdatedAt.In(timeutil.Location())
@@ -817,7 +817,7 @@ func assemblePositionBaseline(query PositionBaselineQuery, closeSnapshot, broker
 	if err != nil {
 		return out, err
 	}
-	cashLinked := meta.Proof["asset_archive_closed"] && baselineCashObservationLinked(query, closeSnapshot, broker, archivedAsset, startedAt)
+	cashLinked := meta.Proof["asset_archive_closed"] && len(assetReplies) == 1 && baselineCashObservationLinked(query, closeSnapshot, broker, archivedAsset, startedAt, assetReplies[0])
 	meta.Proof["cash_observation_time_linked"] = cashLinked
 	meta.Proof["source_generation_verified"] = closeSnapshot.Raw.InputSnapshotType == "broker_close" && (closeSnapshot.CapturedAt.Equal(broker.CapturedAt) || cashLinked)
 	if cashLinked {

@@ -74,8 +74,9 @@ func verifyDayCapture(ctx context.Context, db Queryer, route BrokerCloseRoute, k
 				Produced time.Time `json:"produced_at"`
 				Date     string    `json:"trade_date"`
 			}
-			if !inWindow(page.ReceivedAt) || json.Unmarshal(page.Body, &header) != nil ||
-				!inWindow(header.Produced) || header.Produced.Before(cmd.Sent) ||
+			if !inWindow(page.ReceivedAt) || page.ReceivedAt.Before(at) || json.Unmarshal(page.Body, &header) != nil ||
+				!inWindow(header.Produced) || !page.withinQueryWindow(cmd.Sent, header.Produced) ||
+				(page.login != nil && !page.observedBy(header.Produced, page.ReceivedAt)) ||
 				(header.Date != "" && header.Date != day && header.Date != strings.ReplaceAll(day, "-", "")) {
 				return "", nil
 			}
@@ -103,6 +104,10 @@ func captureLogin(ctx context.Context, db Queryer, key string, route BrokerClose
 	}
 	defer rows.Close()
 	date := strings.ReplaceAll(day, "-", "")
+	clockLead := time.Microsecond // legacy receipt precision
+	if generation > 0 {
+		clockLead = HuaxinClockSkew
+	}
 	next := last
 	for rows.Next() {
 		var raw []byte
@@ -129,7 +134,7 @@ func captureLogin(ctx context.Context, db Queryer, key string, route BrokerClose
 			hb.Protocol != "relay.stream.v1" || hb.MessageType != "heartbeat" || hb.MessageID == "" ||
 			hb.Route.Env != "test" || hb.Route.BrokerID != route.BrokerID || hb.Route.GatewayID != route.GatewayID ||
 			hb.Route.AccountID != route.AccountID || hb.Payload.Managed != route.AccountID ||
-			hb.ProducedAt.After(at.Add(time.Microsecond)) || next.Sub(hb.ProducedAt) > gap ||
+			hb.ProducedAt.After(at.Add(clockLead)) || next.Sub(hb.ProducedAt) > gap ||
 			hb.Date != date || hb.Payload.Date != date || hb.Payload.State != "UP" || !hb.Payload.Broker || !hb.Payload.Redis ||
 			hb.Generation != generation || hb.Payload.Generation != generation ||
 			generation > 0 && hb.CounterSessionID != session ||

@@ -311,7 +311,7 @@ func review(src ledger.CurrentBaselineSources, started time.Time, resource strin
 			valid = false
 			p.flag("reply_request_id_conflict")
 		}
-		if r.ReceivedAt.Before(sent) || w.ProducedAt.Before(sent.Add(-time.Second)) {
+		if r.ReceivedAt.Before(sent) || w.ProducedAt.Before(sent.Add(-ledger.HuaxinClockSkew)) {
 			valid = false
 			p.flag("reply_before_query")
 		}

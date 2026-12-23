@@ -60,6 +60,44 @@ func TestOpeningEvidenceCutoff(t *testing.T) {
 	}
 }
 
+func TestBrokerCaptureOCClockSkew(t *testing.T) {
+	for _, kind := range []string{"open", "broker_close"} {
+		hour := 9
+		if kind == "broker_close" {
+			hour = 15
+		}
+		start := time.Date(2026, 12, 23, hour, 1, 5, 704385396, timeutil.Location())
+		for _, tc := range []struct {
+			name               string
+			produced, received time.Duration
+			want               bool
+		}{
+			{"observed", -11385396 * time.Nanosecond, 13 * time.Millisecond, true},
+			{"boundary", -time.Second, time.Millisecond, true},
+			{"old", -time.Second - time.Nanosecond, time.Millisecond, false},
+			{"early local receipt", -time.Millisecond, -time.Microsecond, false},
+			{"ahead boundary", time.Second + time.Millisecond, time.Millisecond, true},
+			{"ahead too far", time.Second + time.Millisecond + time.Nanosecond, time.Millisecond, false},
+			{"late local receipt", time.Second + time.Millisecond, time.Second + time.Millisecond, false},
+			{"future", 2 * time.Second, time.Millisecond, false},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				at := start.Add(tc.produced)
+				page := baselineRawReply{ReceivedAt: start.Add(tc.received), login: &huaxinPageKey{Generation: 1},
+					Body: []byte(`{"produced_at":"` + baselineTime(at) + `","chunk":{"is_last":true},"payload":{"items":[]}}`)}
+				var obs brokerObservation
+				if obs.collect(page, kind, "2026-12-23", start, start.Add(time.Second)) != tc.want {
+					t.Fatal("unexpected capture window result")
+				}
+				page.login = nil
+				if obs.collect(page, kind, "2026-12-23", start, start.Add(time.Second)) {
+					t.Fatal("legacy page accepted outside strict window")
+				}
+			})
+		}
+	}
+}
+
 func TestOpeningCaptureExplicitTradeDate(t *testing.T) {
 	at := time.Date(2026, 10, 12, 9, 1, 0, 0, timeutil.Location())
 	const doc = `{"trade_date":"20261012","produced_at":"2026-10-12T09:01:00+08:00","chunk":{"is_last":true},"payload":{"items":[{"quantity":5,"sellable_qty":3,"trade_date":"2026-10-12"}]}}`

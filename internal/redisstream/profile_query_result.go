@@ -144,7 +144,7 @@ func testQueryPage(cfg config.Config, streams Streams, cmd CommandEnvelope, repl
 	e, err := DecodeEntry(streams.Reply, msg.ID, msg.Values)
 	if err != nil || e.MessageID != reply.MessageID || e.OriginMessageID != cmd.MessageID || e.RequestID != cmd.RequestID ||
 		e.Action != cmd.Action || e.Status != reply.Status || e.ResultType != reply.ResultType ||
-		e.ProducedAt.IsZero() || e.ProducedAt.Before(parseTime(cmd.SentAt).Add(-time.Second)) {
+		e.ProducedAt.IsZero() || e.ProducedAt.Before(parseTime(cmd.SentAt).Add(-ledger.HuaxinClockSkew)) {
 		return 0, false
 	}
 	if e.Status == "failed" || e.Status == "rejected" {

@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+// HuaxinClockSkew applies to OC timestamps compared with Relay's clock.
+// It never extends local receipt or trading windows.
+const HuaxinClockSkew = time.Second
+
 // HuaxinQueryPages tracks logical pages of ONE origin on ONE reply stream.
 // A second XADD of the same bytes is still a separate physical observation.
 type HuaxinQueryPages struct {

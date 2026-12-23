@@ -363,7 +363,7 @@ func readBrokerObservation(ctx context.Context, tx Queryer, route BrokerCloseRou
 			return brokerObservation{}, "invalid_" + kind + "_page", nil
 		}
 	}
-	if len(obs.positions) != len(expected) || asset.UpdatedAt.After(obs.capturedAt) {
+	if len(obs.positions) != len(expected) || !assets[0].observedBy(asset.UpdatedAt, obs.capturedAt) {
 		return brokerObservation{}, "source_generation_mismatch", nil
 	}
 	if len(obs.positions) == 0 && asset.MarketValue > 0 {
@@ -381,6 +381,28 @@ func captureBusinessTime(kind, day string, at time.Time) bool {
 		return local.Hour()*60+local.Minute() < 9*60+15
 	}
 	return kind == "broker_close" && local.Hour() >= 15
+}
+
+// Only verified, numbered Huaxin replies have a login-bound request identity.
+// Keep legacy bounds otherwise. Always order receipts on Relay's clock.
+func (raw baselineRawReply) withinQueryWindow(sent, produced time.Time) bool {
+	if raw.ReceivedAt.Before(sent) {
+		return false
+	}
+	if raw.login != nil {
+		sent = sent.Add(-HuaxinClockSkew)
+	}
+	return !produced.Before(sent)
+}
+
+func (raw baselineRawReply) observedBy(produced, cutoff time.Time) bool {
+	if raw.ReceivedAt.After(cutoff) {
+		return false
+	}
+	if raw.login != nil {
+		return !produced.After(raw.ReceivedAt.Add(HuaxinClockSkew))
+	}
+	return !produced.After(cutoff)
 }
 
 // The legacy projection uses zero-valued fields. On new publication, require
@@ -407,7 +429,8 @@ func (o *brokerObservation) collect(raw baselineRawReply, kind, day string, star
 		} `json:"payload"`
 	}
 	if ValidateCurrentBaselineSourceJSON(raw.Body) != nil || json.Unmarshal(raw.Body, &page) != nil || page.Chunk.Last == nil ||
-		!captureBusinessTime(kind, day, raw.ReceivedAt) || !captureBusinessTime(kind, day, page.ProducedAt) || page.ProducedAt.Before(start) || page.ProducedAt.After(now) {
+		!captureBusinessTime(kind, day, raw.ReceivedAt) || !captureBusinessTime(kind, day, page.ProducedAt) ||
+		!raw.withinQueryWindow(start, page.ProducedAt) || !raw.observedBy(page.ProducedAt, now) {
 		return false
 	}
 	matchesDay := func(explicit string) bool {

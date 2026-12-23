@@ -147,14 +147,24 @@ accounts:
 		if variant == "open" {
 			at = at.Add(-6 * time.Hour)
 		}
+		indexed := variant == "open" || variant == "skew" || variant == "receipt-before-command" || variant == "wrong-generation" || variant == "future-heartbeat"
 		heartbeat := func(ts time.Time, session string) {
 			d := ts.Format("20060102")
 			if variant == "wrong-day" {
 				d = "20261001"
 			}
-			archive("hb", ts, encode(map[string]any{"protocol": "relay.stream.v1", "message_id": "h-" + session + day, "message_type": "heartbeat",
-				"routing": wire, "produced_at": ts, "trade_date": d, "payload": map[string]any{"state": "UP", "trade_date": d,
-					"broker_ready": true, "redis_ready": true, "managed_account_id": id, "counter_session_id": session}}))
+			payload := map[string]any{"state": "UP", "trade_date": d,
+				"broker_ready": true, "redis_ready": true, "managed_account_id": id, "counter_session_id": session}
+			hb := map[string]any{"protocol": "relay.stream.v1", "message_id": "h-" + session + day, "message_type": "heartbeat",
+				"routing": wire, "produced_at": ts, "trade_date": d, "payload": payload}
+			if indexed {
+				hb["counter_session_id"], hb["connection_generation"], payload["connection_generation"] = session, 1, 1
+				hb["produced_at"] = ts.Add(15 * time.Millisecond)
+				if variant == "future-heartbeat" {
+					hb["produced_at"] = ts.Add(2 * time.Second)
+				}
+			}
+			archive("hb", ts, encode(hb))
 		}
 		if variant != "no-heartbeat" {
 			heartbeat(at, "s1")
@@ -181,9 +191,24 @@ accounts:
 				return
 			}
 			ts := sent.Add(time.Second)
-			archive("reply", ts, encode(map[string]any{"protocol": "relay.stream.v1", "message_type": "reply", "message_id": "reply-" + message,
+			reply := map[string]any{"protocol": "relay.stream.v1", "message_type": "reply", "message_id": "reply-" + message,
 				"origin_message_id": message, "request_id": request, "routing": wire, "produced_at": ts, "action": action, "result_type": result,
-				"status": "completed", "chunk": map[string]bool{"is_last": true}, "payload": payload}))
+				"status": "completed", "chunk": map[string]bool{"is_last": true}, "payload": payload}
+			if indexed {
+				reply["counter_session_id"], reply["connection_generation"], reply["trade_date"] = "s1", 1, at.Format("20060102")
+				reply["chunk"] = map[string]any{"index": 0, "is_last": true}
+				reply["produced_at"] = sent.Add(-12 * time.Millisecond)
+				if kind == "positions" {
+					reply["produced_at"] = ts.Add(15 * time.Millisecond)
+				}
+				if variant == "receipt-before-command" && kind == "positions" {
+					ts = sent.Add(-2 * time.Millisecond)
+				}
+				if variant == "wrong-generation" {
+					reply["connection_generation"] = 2
+				}
+			}
+			archive("reply", ts, encode(reply))
 		}
 		step("asset", "account.asset.query", "asset_page", 1, map[string]any{"account": map[string]any{"account_id": id,
 			"cash_total": 100, "cash_available": 80, "market_value": n * 10, "net_asset": 100 + n*10}})
@@ -198,7 +223,7 @@ accounts:
 		step("positions", "account.positions.query", "position_page", 3, map[string]any{"items": items})
 		return api.ReceiptSnapshot{Account: id, Day: day, Kind: "broker_close", RunID: "capture-" + day, Batch: batch}
 	}
-	for i, variant := range []string{"wrong-day", "switched", "late", "missing", "no-heartbeat", "during-dispatch", "wrong-position-day"} {
+	for i, variant := range []string{"wrong-day", "switched", "late", "missing", "no-heartbeat", "during-dispatch", "wrong-position-day", "receipt-before-command", "wrong-generation", "future-heartbeat"} {
 		req := fixture(fmt.Sprintf("2026-09-%02d", i+1), variant, 1)
 		req.Publish = true
 		if _, e := api.RunReceiptSnapshot(ctx, cfg, db, req); e == nil {
@@ -225,6 +250,9 @@ accounts:
 		Data ledger.PositionBaselinePage `json:"data"`
 	}
 	must(json.Unmarshal([]byte(first), &opening))
+	if opening.Data.Baseline.CashObservedAt != "2026-10-13T09:01:00.988+08:00" {
+		t.Fatal("original OC cash observation time changed", opening.Data.Baseline.CashObservedAt)
+	}
 	fixed := "&baseline_id=" + opening.Data.Baseline.BaselineID
 	second := call("GET", openURL+fixed+"&cursor="+opening.Data.NextCursor, "", "", 200)
 	check(second, `"count":1`, `"offset":500`, `"page_complete":true`)
@@ -245,7 +273,11 @@ accounts:
 		day  string
 		rows int
 	}{{"2026-10-09", 0}, {"2026-10-12", 501}} {
-		req := fixture(tc.day, "", tc.rows)
+		variant := ""
+		if tc.rows > 0 {
+			variant = "skew"
+		}
+		req := fixture(tc.day, variant, tc.rows)
 		slot := func(id string) error {
 			view, e := ledger.BeginProfileReview(ctx, db, cfg.Database.ExpectedName)
 			must(e)
