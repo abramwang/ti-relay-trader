@@ -477,7 +477,7 @@ scripts/trading-jobs-cron.sh check-release
 
 [12 月 22 日起](RUNTIME_PROCESSES.md#12月22日普通仿真持仓与采集计划)另有两条普通仿真采集计划，核对 7 条同一任务包。执行上面预检或固定版本切换前还需导出 `RELAY_SNAPSHOT_CATALOG`、`RELAY_SNAPSHOT_PROFILE`、`RELAY_SNAPSHOT_ACCOUNT`、`RELAY_SNAPSHOT_CTL_BIN`、`RELAY_SNAPSHOT_CTL_SHA256`，见[采集参数](TRADING_DAY_WORKFLOW.md#窗口内采集)。保留原账户路径和审批过的独立程序摘要，另持有对应 `/tmp/relay-snapshot-<账户>.lock`。不能把生产绩效 CLI 当作仿真采集 CLI。
 
-新版本可选第 8 条[普通仿真收盘估值](TRADING_DAY_WORKFLOW.md#普通仿真收盘估值)。需单独批准计划变更；在原 7 条参数下先做正常 `check-release`，再按审批用 `RELAY_SNAPSHOT_CLOSE_ENABLED=true` 和 `install` 增加第 8 条。启用后所有预检和换版必须同样指定 `true`，不能漏传；明确停用时才以 `false` 安装回 7 条。`pin-release` 不能增删任务。保留原 crontab，检查同一任务包、原 5 条实盘参数和独立 CLI 摘要、账户锁及时间，写后再次 `check-release`。旧包不支持 `close`，不得在保留 8 条时回退为旧包。
+[12 月 23 日已启用](RUNTIME_PROCESSES.md#12月23日普通仿真收盘估值发布)第 8 条[普通仿真收盘估值](TRADING_DAY_WORKFLOW.md#普通仿真收盘估值)。首次安装需单独批准计划变更；在原 7 条参数下先做正常 `check-release`，再按审批用 `RELAY_SNAPSHOT_CLOSE_ENABLED=true` 和 `install` 增加第 8 条。启用后所有预检和换版必须同样指定 `true`，不能漏传；明确停用时才以 `false` 安装回 7 条。`pin-release` 不能增删任务。保留原 crontab，检查同一任务包、原 5 条实盘参数和独立 CLI 摘要、账户锁及时间，写后再次 `check-release`。旧包不支持 `close`，不得在保留 8 条时回退为旧包。
 
 任务在原锁内启动，先验证包的文件集合、模式、摘要，再从包内导入。目录 `0500`、文件 `0400`，使用任务所属用户，父目录和启动器必须可信。保留原 `RELAY_HOME`、外部配置、告警文件、日志和报告路径；计划中原 `PYTHONPATH` 不影响新入口。核对下次自然运行日志中的 `job release: revision=... sha256=...` 及逐户结果，预检通过不等于发布业务成功。
 

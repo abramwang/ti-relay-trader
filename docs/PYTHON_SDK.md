@@ -1,6 +1,6 @@
 # relay Python SDK 当前实现
 
-账户接入：`2026-12-22`。当前主站公开安装包为 `0.1.50`，已启用普通仿真单户读取，见[调用方兼容性与切换条件](SDK_ACCOUNT_MIGRATION_20261215.md)。[Chronos 统一接入](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md)沿用实盘证券客户端与方法，不新增仿真 SDK。文中示例账号不代表当前主站已接管该户。
+账户接入：`2026-12-23`。当前主站公开安装包为 `0.1.51`，已启用普通仿真单户读取，见[调用方兼容性与切换条件](SDK_ACCOUNT_MIGRATION_20261215.md)。[Chronos 统一接入](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md)沿用实盘证券客户端与方法，不新增仿真 SDK。文中示例账号不代表当前主站已接管该户。
 
 ## 目标
 
@@ -18,7 +18,7 @@ SDK 的定位：
 
 0.1.49 条件提交和原键查询共用 `account_id`、`expected_environment`（`test` 或 `production`）。来自调用方配置并随原单保存，恢复时不得从当前选择或返回路由推断。省略环境仍只认仿真；这不是实盘授权。普通委托不传该参数。
 
-源码包位于 `sdk/python/relay_sdk`，源码版本 `0.1.51`（待发布），增加[单户仿真任务历史](TRADING_API_SCHEMA.md#证券分组任务)只读校验。无需为原调仓逻辑更新 SDK。
+源码包位于 `sdk/python/relay_sdk`，源码版本 `0.1.51`（已发布），增加[单户仿真任务历史](TRADING_API_SCHEMA.md#证券分组任务)只读校验。无需为原调仓逻辑更新 SDK。
 
 已发布 0.1.50 新增[条件单撤单发布凭证只读取回](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#撤单发布凭证恢复)，仅在门户与单户均声明 `orders.cancel_intent_lookup.v1` 后启用；不改 0.1.49 提交或恢复行为。以下为已上线能力。新增[当日盘前基线](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#12月22日盘前调仓接线)，不要求昨日收盘持仓。0.1.48 新增 `submit_order(condition=...)` 和 `get_order_intent(idempotency_key=...)`。仅在门户和账户均声明条件报单及原键取回能力时使用，见[串行接入示例](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#条件单笔与原命令取回)。不带条件的存量调用不变。当前实现不依赖第三方 Python 包，使用标准库 HTTP 客户端，便于策略机在内网环境直接 editable 安装或通过 tar.gz 包安装。
 
@@ -54,7 +54,7 @@ catalog = client.list_accounts(environment="all")  # 显式列出所有证券账
 13. `scripts/build-python-sdk.py` 打包脚本。
 14. SDK 发布检查脚本：`scripts/check-python-sdk-release.py`。
 15. `record_settlement_snapshot()`，用于收盘任务固化 close 资产/持仓快照和 reconciliation run。
-16. 9092 `/sdk/relay-sdk-0.1.50.tar.gz` 和 `.sha256` 下载入口。
+16. 9092 `/sdk/relay-sdk-0.1.51.tar.gz` 和 `.sha256` 下载入口。
 17. `AccountReadiness` 暴露 OC 托管凭据的非敏感状态、版本、Key ID、来源和账户身份；SDK 不提供凭据写入能力。
 17. `record_job_run()` 支持显式 `target_trade_date`、`timezone`、`duration_ms` 参数，并兼容 `status="completed"` 到 `succeeded`。
 18. `get_performance_daily()`、`get_performance_series()`、`get_performance_series_csv()`、`get_performance_contributions()`、`get_trade_quality()`、`preview_cost_ledger()`、`rebuild_cost_ledger()`、`preview_economic_nav()`、`rebuild_economic_nav()`、`preview_economic_nav_reconciliation()`、`rebuild_economic_nav_reconciliation()`、`confirm_nav_reconciliation()`、`block_nav_reconciliation()`、`list_economic_nav()`、`list_nav_reconciliations()`、`list_reconciliation_breaks()` 和 `get_meridian_bars()`，覆盖 P8 新增 HTTP 能力；绩效序列支持 `benchmark_security_id` 基准对照，贡献接口按证券和策略返回只读归因结果，交易质量接口按日或区间返回成交率、撤单率、拒单率、拒单原因覆盖和真正的账本异常。`trade_quality.v5` 不把有完整原因的业务拒单或 ETF 申赎独立执行记录计为普通成交异常。
@@ -117,15 +117,15 @@ python -m pip install "http://meridian-data.quantstage.com/sdk/meridian-data-sdk
 relay SDK 当前命令：
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.50.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.51.tar.gz"
 ```
 
 校验文件：
 
 ```bash
-curl -O http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.50.tar.gz
-curl -O http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.50.tar.gz.sha256
-sha256sum -c relay-sdk-0.1.50.tar.gz.sha256
+curl -O http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.51.tar.gz
+curl -O http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.51.tar.gz.sha256
+sha256sum -c relay-sdk-0.1.51.tar.gz.sha256
 ```
 
 本机工作区 editable 安装：
