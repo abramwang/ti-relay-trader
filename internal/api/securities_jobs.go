@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/httpx"
@@ -96,9 +97,19 @@ func bindSecuritiesJobs(mux *http.ServeMux, accounts map[string]*Server) {
 	mux.HandleFunc("GET /v1/jobs/performance_daily/plan", func(w http.ResponseWriter, r *http.Request) {
 		performancePlan(w, r, accounts)
 	})
+	bindJobHistory(mux, accounts, false)
+}
+
+// The mixed portal may inspect the two scheduled simulation captures only.
+// It does not own a snapshot publisher or a performance job in that ledger.
+func bindJobHistory(mux *http.ServeMux, accounts map[string]*Server, portal bool) {
 	bind := func(pattern string, status bool) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
+			if portal && (r.Method != http.MethodGet || (r.PathValue("job") != "pre_open_init" && r.PathValue("job") != "post_close_capture")) {
+				httpx.WriteNotFound(w, r)
+				return
+			}
 			q, err := url.ParseQuery(r.URL.RawQuery)
 			bad := func() {
 				httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "invalid securities job selection or filters", nil)
@@ -144,8 +155,11 @@ func bindSecuritiesJobs(mux *http.ServeMux, accounts map[string]*Server) {
 			job.read(w, r, query, status)
 		})
 	}
-	bind("GET /v1/jobs/{job}/status", true)
 	bind("GET /v1/jobs/{job}/runs", false)
+	if portal {
+		return
+	}
+	bind("GET /v1/jobs/{job}/status", true)
 	bind("POST /v1/jobs/{job}/runs", false)
 	bind("POST /v1/jobs/{job}/snapshots", false)
 }
@@ -173,7 +187,13 @@ func (job securitiesJob) read(w http.ResponseWriter, r *http.Request, query ledg
 		}
 	}
 	if !status {
-		httpx.WriteOK(w, r, http.StatusOK, map[string]any{"scope": job.scope(), "runs": runs, "count": len(runs)})
+		result := map[string]any{"scope": job.scope(), "runs": runs, "count": len(runs)}
+		if len(runs) == 0 && job.server.archivedPair != nil && query.TradeDate != "" {
+			if evidence := job.dailyCollection(r.Context(), query.TradeDate); evidence != nil {
+				result["collection"] = evidence
+			}
+		}
+		httpx.WriteOK(w, r, http.StatusOK, result)
 		return
 	}
 	// Check only the selected group's infrastructure. Do not call the
@@ -188,6 +208,38 @@ func (job securitiesJob) read(w http.ResponseWriter, r *http.Request, query ledg
 		"scope": job.scope(), "environment": job.server.cfg.Service.Environment, "status": statusFromDependencies(deps),
 		"dependencies": deps, "job_runs": summary, "execution_enabled": false,
 	})
+}
+
+// Collection can complete before (or without) snapshot publication. Only
+// inspect the scheduled pair for this account and day, never synthesize a run.
+func (job securitiesJob) dailyCollection(ctx context.Context, day string) map[string]any {
+	date, err := time.Parse(time.DateOnly, day)
+	kind := map[string]string{"pre_open_init": "open", "post_close_capture": "broker_close"}[job.name]
+	if err != nil || kind == "" || len(job.ids) != 1 {
+		return nil
+	}
+	batch := "daily-" + date.Format("20060102") + "-" + kind
+	pair, start, err := job.server.archivedPair(ctx, batch)
+	if err != nil && !errors.Is(err, ledger.ErrLedgerCaptureConflict) {
+		return map[string]any{"state": "unavailable"}
+	}
+	if pair.Asset.State == "" {
+		return nil
+	}
+	if pair.Batch != batch || pair.Asset.Account != job.ids[0] || pair.Positions == nil ||
+		(pair.Positions.Account != "" && pair.Positions.Account != job.ids[0]) {
+		return map[string]any{"state": "unavailable"}
+	}
+	result := map[string]any{"state": "incomplete", "batch": batch, "trade_date": day}
+	if !start.IsZero() {
+		result["started_at"] = start
+	}
+	if err == nil && pair.State == "completed" && pair.Asset.Rows != nil && pair.Positions.Rows != nil {
+		result["state"] = "collected"
+		result["asset_rows"] = *pair.Asset.Rows
+		result["position_rows"] = *pair.Positions.Rows
+	}
+	return result
 }
 
 type brokerClosePublisher interface {

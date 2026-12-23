@@ -101,6 +101,32 @@ accounts:
 		return h
 	}
 	regular, anytime := terminal(day), terminal(all)
+	t.Run("simulation_gateways", func(t *testing.T) {
+		s := portalServer{testAccounts: []config.AccountRouteConfig{day.cfg.Accounts[0], all.cfg.Accounts[0], {AccountID: "unbound", Enabled: true}},
+			controls:      map[string]*accountControls{"test/" + regular.account: {paper: regular}, "test/" + anytime.account: {paper: anytime}},
+			standardReads: map[string]bool{regular.account: true}}
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /operations/simulation", s.handleSimulationGateways)
+		call := profileRequest(t, mux)
+		call("GET", "/operations/simulation?environment=production", "", "", 400)
+		call("POST", "/operations/simulation", "", "", 405)
+		raw := call("GET", "/operations/simulation", "", "", 200)
+		var response struct {
+			Data struct{ Gateways []simulationGateway }
+		}
+		if json.Unmarshal([]byte(raw), &response) != nil || len(response.Data.Gateways) != 3 || strings.Contains(raw, "credential") || strings.Contains(raw, "redis://") {
+			t.Fatal("unexpected simulation gateway response")
+		}
+		rows := response.Data.Gateways
+		if !rows[0].Daily || rows[1].Daily || rows[0].TradeDate != "2026-12-18" || rows[1].TradeDate != "2046-08-16" ||
+			rows[0].Session != "s"+regular.account || rows[1].Session != "s"+anytime.account ||
+			rows[0].Status != "online" || rows[1].Status != "online" || rows[2].Status != "unavailable" || rows[2].Broker != nil {
+			t.Fatal("simulation accounts not isolated", rows)
+		}
+		if client.XLen(ctx, day.streams.CmdQuery).Val() != 0 || client.XLen(ctx, all.streams.CmdQuery).Val() != 0 || len(regular.records)+len(anytime.records) != 0 {
+			t.Fatal("monitor touched account controls")
+		}
+	})
 	check := func(h *hxTerminal, date, problem string) {
 		t.Helper()
 		v := h.snapshot(ctx)

@@ -8,7 +8,7 @@ const source = fs.readFileSync(path.join(__dirname, "../../cmd/relay-docs/web/st
 function context(snapshot) {
   const ctx = vm.createContext({ state: { snapshot, accountID: "" }, elements: { gatewayCount: {}, gatewayBody: {} } });
   for (const name of ["escapeHTML", "formatNumber", "formatTime", "renderOverview", "allGateways", "futuresStatusDetails", "futuresIssue", "filteredGateways", "renderGateways",
-    "filteredStreams", "checkpointState", "checkpointDetail", "renderStreams"]) {
+    "filteredStreams", "checkpointState", "checkpointDetail", "renderStreams", "simulationRow", "simulationFutures"]) {
     const match = new RegExp(`^  function ${name}\\(`, "m").exec(source);
     const rest = source.slice(match.index + match[0].length);
     const end = /^  (?:async )?function /m.exec(rest);
@@ -17,6 +17,20 @@ function context(snapshot) {
   ctx.statusBadge = (status) => status;
   return ctx;
 }
+
+test("simulation heartbeats retain counter dates but never advertise stale trading flags", () => {
+  const ctx = context({});
+  const account = {account_id:"00000009", status:"online", trade_date:"2046-08-16", counter_session_id:"current",
+    counter_trade_date:true, accepting_trade_commands:true, accepting_cancel_commands:false};
+  assert.match(ctx.simulationRow(account), /华鑫 7×24[\s\S]*2046-08-16[\s\S]*就绪[\s\S]*未就绪/);
+  assert.match(ctx.simulationRow({status:"broker_not_ready"}), /<td>ok<\/td>[\s\S]*broker_not_ready/);
+  const a = {route:{account_id:account.account_id,env:"test"}, account_id:account.account_id,
+    connection_state:"stale", heartbeat:{...account,broker_ready:true}};
+  const [stale] = ctx.simulationFutures({accounts:[a]});
+  assert.doesNotMatch(ctx.simulationRow(stale), /就绪|2046|current/);
+  a.route.env = "production";
+  assert.throws(() => ctx.simulationFutures({accounts:[a]}));
+});
 
 test("checkpoint filters compose, keep expanded evidence by observation and never treat last_error as active", () => {
   const error = {code: "CHECKPOINT_ERROR", stream_id: "123-9", observed_at: "2026-12-15T15:00:00Z"};

@@ -180,7 +180,8 @@
       const label = gateway.alias ? `${gateway.alias} (${gateway.account_id})` : gateway.account_id;
       return `<option value="${escapeHTML(gateway.account_id)}">${escapeHTML(label)}</option>`;
     });
-    elements.accountFilter.innerHTML = `<option value="">全部账户</option>${options.join("")}`;
+    const all = document.getElementById("simulationGateways") ? "全部实盘账户" : "全部账户";
+    elements.accountFilter.innerHTML = `<option value="">${all}</option>${options.join("")}`;
     elements.accountFilter.value = gateways.some((gateway) => gateway.account_id === current) ? current : "";
     state.accountID = elements.accountFilter.value;
   }
@@ -621,7 +622,66 @@
     await Promise.all([loadSnapshot(true), loadDeadLetters()]);
   }
 
+  function simulationRow(g) {
+    const active = g.status === "online" || g.status === "broker_not_ready";
+    const flag = v => !active || typeof v !== "boolean" ? "--" : v ? "就绪" : "未就绪";
+    const session = active ? g.counter_session_id : "";
+    const id = String(g.account_id || "--");
+    const title = g.alias && !g.alias.includes(id) ? g.alias : "";
+    const name = g.counter || (g.counter_trade_date ? "华鑫 7×24" : "华鑫普通仿真");
+    return `<tr>
+      <td title="${escapeHTML(title)}">${escapeHTML(id)}</td><td>${escapeHTML(name)}</td>
+      <td>${statusBadge(active ? "ok" : g.status)}</td><td>${escapeHTML(formatTime(g.last_heartbeat_at, true))}</td>
+      <td>${active ? statusBadge(g.status) : "--"}</td>
+      <td>${escapeHTML(active && g.trade_date || "--")}</td>
+      <td>${flag(g.accepting_trade_commands)}</td><td>${flag(g.accepting_cancel_commands)}</td>
+      <td title="${escapeHTML(session)}">${session ? escapeHTML(session.slice(-10)) + " / " + escapeHTML(g.connection_generation || "--") : "--"}</td>
+    </tr>`;
+  }
+
+  function simulationFutures(data) {
+    return data.accounts.map(a => {
+      if (a.route?.env !== "test" || !a.account_id || a.route.account_id !== a.account_id) throw new Error("仿真期货路由不匹配");
+      const h = a.heartbeat;
+      const current = h && ["execution", "assessment", "read_only", "not_ready", "expired", "waiting"].includes(a.connection_state);
+      return {
+        account_id: a.account_id, alias: a.alias, counter: "期货 · CTP",
+        status: current ? (h.broker_ready === true ? "online" : "broker_not_ready")
+          : ["stale", "stopped", "missing"].includes(a.connection_state) ? a.connection_state : "unavailable",
+        last_heartbeat_at: h?.produced_at, trade_date: h?.trade_date,
+        counter_session_id: h?.counter_session_id, connection_generation: h?.connection_generation,
+        accepting_trade_commands: h?.accepting_trade_commands, accepting_cancel_commands: h?.accepting_cancel_commands,
+      };
+    });
+  }
+
+  let simulationLoading = false;
+  async function loadSimulationGateways() {
+    const panel = document.getElementById("simulationGateways");
+    if (!panel || simulationLoading) return;
+    simulationLoading = true;
+    const request = path => getJSON(path, {signal: AbortSignal.timeout(6000)});
+    try {
+      const [securities, futures] = await Promise.all([
+        panel.dataset.securities === "true" ? request("/operations/simulation").then(data => {
+          if (data.environment !== "test" || !Array.isArray(data.gateways)) throw new Error();
+          return data.gateways;
+        }).catch(() => [{counter: "华鑫 · 读取失败", status: "unavailable"}]) : [],
+        panel.dataset.futures === "true" ? request("/futures-test/v1/futures/terminal").then(simulationFutures)
+          .catch(() => [{counter: "期货 · 读取失败", status: "unavailable"}]) : [],
+      ]);
+      const rows = securities.concat(futures);
+      document.getElementById("simulationGatewayCount").textContent =
+        `柜台在线 ${rows.filter(g => g.status === "online").length} · 更新 ${formatTime(new Date())}`;
+      document.getElementById("simulationGatewayBody").innerHTML = rows.map(simulationRow).join("") ||
+        '<tr><td colspan="9">未配置仿真账户</td></tr>';
+    } finally {
+      simulationLoading = false;
+    }
+  }
+
   async function refreshAll(force = false) {
+    loadSimulationGateways();
     try {
       await Promise.all([loadSnapshot(force), loadAccountRoutes()]);
       await loadDeadLetters();

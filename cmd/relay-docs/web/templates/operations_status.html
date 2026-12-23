@@ -7,7 +7,7 @@
     </div>
     <div class="operations-actions">
       <label>
-        账户
+        {{if or .Simulation .FuturesTest}}实盘账户{{else}}账户{{end}}
         <select id="operationsAccountFilter">
           <option value="">全部账户</option>
         </select>
@@ -23,7 +23,7 @@
       <small id="monitoringReason">等待服务状态</small>
     </div>
     <div>
-      <span>在线网关</span>
+      <span>{{if or .Simulation .FuturesTest}}实盘{{end}}在线网关</span>
       <strong id="gatewayOnline">--</strong>
       <small id="gatewayAttention">--</small>
     </div>
@@ -39,10 +39,28 @@
     </div>
   </div>
 
+  {{if or .Simulation .FuturesTest}}
+  <section class="operations-panel simulation-panel" id="simulationGateways" data-securities="{{.Simulation}}" data-futures="{{.FuturesTest}}">
+    <div class="operations-panel-head">
+      <h2>仿真账户 · OC 心跳</h2>
+      <span id="simulationGatewayCount" aria-live="polite">读取中</span>
+    </div>
+    <div class="operations-table-wrap">
+      <table>
+        <thead><tr>
+          <th>账户</th><th>柜台</th><th>心跳状态</th><th>最后心跳</th><th>柜台登录</th><th>柜台交易日</th>
+          <th>OC 报单</th><th>OC 撤单</th><th>会话 / 代次</th>
+        </tr></thead>
+        <tbody id="simulationGatewayBody"><tr><td colspan="9">加载中...</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+  {{end}}
+
   <section class="operations-panel gateway-panel">
     <div class="operations-panel-head">
       <div>
-        <h2>Gateway 状态</h2>
+        <h2>{{if or .Simulation .FuturesTest}}实盘账户 · {{end}}Gateway 状态</h2>
         <span>按 broker / gateway / account 聚合最新心跳</span>
       </div>
       <span id="gatewayCount">--</span>

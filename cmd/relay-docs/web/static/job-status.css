@@ -221,6 +221,26 @@
   cursor: pointer;
 }
 
+.jobs-status > .simulation-panel {
+  flex: 0 0 auto;
+}
+
+.simulation-panel .jobs-table-wrap tr {
+  cursor: default;
+}
+
+.simulation-panel .jobs-table-wrap td,
+.simulation-panel .jobs-table-wrap th {
+  padding: 8px 12px;
+  white-space: nowrap;
+}
+
+.simulation-panel .jobs-panel-head span,
+.simulation-panel td[colspan="7"] {
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .jobs-table-wrap tr:hover td {
   background: #f8fbff;
 }

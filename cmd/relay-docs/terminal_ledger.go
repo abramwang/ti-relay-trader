@@ -96,7 +96,7 @@ func (s *portalServer) bindTerminalLedger(mux *http.ServeMux, path string, notif
 	mux.Handle(terminalLedgerPrefix+"/", http.StripPrefix(terminalLedgerPrefix, handler))
 	if listener != nil {
 		s.readLedger = &api.SecuritiesProfile{Config: cfg, Dependencies: api.Dependencies{
-			Orders: orders, Settlements: repo, DatabasePing: db.PingContext,
+			Orders: orders, Settlements: repo, Jobs: repo, DatabasePing: db.PingContext,
 			AccountEvents: listener.AccountHub, EventBridgePing: listener.Health,
 		}}
 	}

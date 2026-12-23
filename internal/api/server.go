@@ -235,6 +235,7 @@ func (err *performanceScopeConflict) Unwrap() error { return errPerformanceScope
 
 type Server struct {
 	simulationBaseline *simulationReader
+	archivedPair       ArchivedPairReader
 
 	readOnlyProfile bool
 	singleTrades    *SecuritiesTrading

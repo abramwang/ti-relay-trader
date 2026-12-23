@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"ti-relay-trader/internal/api"
 	"ti-relay-trader/internal/config"
@@ -58,6 +59,11 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 			p.Config.Redis.ProfileSourceID = h.receiver.Redis.ProfileSourceID
 			a.NativeAccountID = route.NativeAccountID
 			a.ProfileDailySnapshotSource = route.ProfileDailySnapshotSource
+			if h.db != nil {
+				p.ArchivedPair = func(ctx context.Context, batch string) (redisstream.TestRefreshReport, time.Time, error) {
+					return redisstream.ArchivedRefresh(ctx, h.db, h.receiver, id, batch)
+				}
+			}
 		}
 		p.Config.Accounts = []config.AccountRouteConfig{a}
 		if requested[id] {

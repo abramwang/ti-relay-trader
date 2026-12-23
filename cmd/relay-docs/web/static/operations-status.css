@@ -253,6 +253,11 @@
   overflow: auto;
 }
 
+.simulation-panel td:last-child {
+  font-family: ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
 .operations-status table {
   width: 100%;
   border-collapse: collapse;

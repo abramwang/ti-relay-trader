@@ -78,15 +78,20 @@ accounts:
 	defer cache.Close()
 	portal := func(receiver config.Config) profileCall {
 		s := portalServer{cfg: live, controls: map[string]*accountControls{"test/" + id: {paper: &hxTerminal{
-			account: id, receiver: receiver, cache: cache, verify: func(context.Context, string) error { return nil },
+			account: id, receiver: receiver, cache: cache, db: db, verify: func(context.Context, string) error { return nil },
 		}}}, testQueryScopes: map[string]string{id: terminalquery.Scope(cfg, id)},
-			readLedger: &api.SecuritiesProfile{Config: reader, Dependencies: api.Dependencies{Orders: orders, Settlements: repo,
+			readLedger: &api.SecuritiesProfile{Config: reader, Dependencies: api.Dependencies{Orders: orders, Settlements: repo, Jobs: repo,
 				DatabasePing: db.PingContext, AccountEvents: func(string) *events.Hub { return nil }, EventBridgePing: db.PingContext}}}
 		handler, e := s.securitiesAPI(api.Dependencies{}, id, "")
 		must(e)
 		return profileRequest(t, handler)
 	}
 	call := portal(cfg)
+	const history = "/v1/jobs/pre_open_init/runs?account_ids=" + id + "&trade_date=2026-10-12"
+	call("GET", "/v1/jobs/pre_open_init/runs?account_ids=foreign", "", "", 400)
+	call("GET", history+"&environment=production", "", "", 400)
+	call("GET", "/v1/jobs/performance_daily/runs?account_ids="+id, "", "", 404)
+	call("POST", history, "{}", "", 404)
 	check := func(body string, parts ...string) {
 		t.Helper()
 		for _, p := range parts {
@@ -96,6 +101,7 @@ accounts:
 		}
 	}
 	check(call("GET", path+"20261012", "", "", 200), `"completeness":"unavailable"`, `"missing_security_means_zero":false`)
+	check(call("GET", history, "", "", 200), `"count":0`, `"environment":"test"`)
 	check(call("GET", "/v1/accounts/"+id+"/status", "", "", 200), `"positions.close_baseline.v1"`, `"positions.open_baseline.v1"`, `"trading_enabled":false`)
 	call("GET", path+"20261012&account_ids="+id, "", "", 400)
 	call("POST", "/v1/accounts/"+id+"/positions/refresh", "", "", 404)
@@ -160,9 +166,13 @@ accounts:
 			// The new login arrives after sent_at, before command archival.
 			heartbeat(at.Add(time.Second-500*time.Microsecond), "s2")
 		}
+		batch := day
+		if variant == "open" {
+			batch = "daily-" + at.Format("20060102") + "-open"
+		}
 		step := func(kind, action, result string, second int, payload any) {
 			sent := at.Add(time.Duration(second) * time.Second)
-			request := "hx-" + day + "-" + kind
+			request := "hx-" + batch + "-" + kind
 			key := kind + ":query:" + id + ":" + request
 			message := fmt.Sprintf("msg-%s-query-%d-%s", kind, sent.UnixNano(), hash(key)[:16])
 			cmd := redisstream.NewCommandEnvelope(action, message, request, request, key, map[string]string{"account_id": id}, sent)
@@ -186,7 +196,7 @@ accounts:
 			items = append(items, item)
 		}
 		step("positions", "account.positions.query", "position_page", 3, map[string]any{"items": items})
-		return api.ReceiptSnapshot{Account: id, Day: day, Kind: "broker_close", RunID: "capture-" + day, Batch: day}
+		return api.ReceiptSnapshot{Account: id, Day: day, Kind: "broker_close", RunID: "capture-" + day, Batch: batch}
 	}
 	for i, variant := range []string{"wrong-day", "switched", "late", "missing", "no-heartbeat", "during-dispatch", "wrong-position-day"} {
 		req := fixture(fmt.Sprintf("2026-09-%02d", i+1), variant, 1)
@@ -198,12 +208,15 @@ accounts:
 	open := fixture("2026-10-13", "open", 501)
 	open.Kind, open.Publish = "open", true
 	openURL := path + open.Day + "&snapshot_type=open"
+	check(call("GET", strings.Replace(history, "2026-10-12", open.Day, 1), "", "", 200), `"count":0`, `"state":"collected"`, `"position_rows":501`)
 	check(call("GET", openURL, "", "", 200), `"completeness":"unavailable"`, `"missing_security_means_zero":false`)
 	run, err := api.RunReceiptSnapshot(ctx, cfg, db, open)
 	must(err)
 	if run.Status != "succeeded" || run.Report["open_snapshot"] == nil {
 		t.Fatal("opening publication missing")
 	}
+	check(call("GET", strings.Replace(history, "2026-10-12", open.Day, 1), "", "", 200), `"count":1`, `"position_snapshots":501`, `"status":"succeeded"`)
+	check(call("GET", history, "", "", 200), `"count":0`)
 	// No close or broker_close has been published, even for the preceding day.
 	first := call("GET", openURL, "", "", 200)
 	check(first, `"snapshot_type":"open"`, `"completeness":"complete"`, `"open_snapshot_published":true`,
@@ -250,6 +263,9 @@ accounts:
 			req.Publish = true
 			run, e := api.RunReceiptSnapshot(ctx, cfg, db, req)
 			must(e)
+			if kind == "broker_close" {
+				check(call("GET", "/v1/jobs/post_close_capture/runs?account_ids="+id+"&trade_date="+tc.day, "", "", 200), `"count":1`, fmt.Sprintf(`"position_snapshots":%d`, tc.rows))
+			}
 			if run.Status != "succeeded" {
 				t.Fatal(run.Status)
 			}

@@ -56,6 +56,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 	legacy := live.routes()
 	servers := []*Server{live}
 	accounts := map[string]*Server{}
+	snapshotReaders := map[string]*Server{}
 	hasWindows, hasFeeRules, hasTraffic := false, live.feeReader() != nil, false
 	hasConditional, hasCancelLookup := false, false
 	for _, a := range cfg.Accounts {
@@ -79,6 +80,10 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 		c.Accounts = []config.AccountRouteConfig{a}
 		s := newServer(c, live.logger, d)
 		s.readOnlyProfile = true
+		if _, ok := c.ProfileJobAccount(a.AccountID, false); ok && s.jobs != nil {
+			s.archivedPair = p.ArchivedPair
+			snapshotReaders[a.AccountID] = s
+		}
 		hasFeeRules = hasFeeRules || s.feeReader() != nil
 		if p.Refresh != nil {
 			if _, ok := c.ProfileJobAccount(a.AccountID, false); !ok || p.Refresh.Account != a.AccountID ||
@@ -157,6 +162,9 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 		})
 	}
 	bindSecuritiesReads(bind)
+	if len(snapshotReaders) > 0 {
+		bindJobHistory(mux, snapshotReaders, true)
+	}
 	bind("GET /v1/performance/fee-rules", (*Server).handlePerformanceFeeRules)
 	if hasWindows || hasFeeRules || hasTraffic {
 		mux.HandleFunc("GET /v1/schema", func(w http.ResponseWriter, r *http.Request) {

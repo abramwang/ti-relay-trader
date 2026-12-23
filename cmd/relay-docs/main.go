@@ -460,6 +460,9 @@ func runDocsPortal(absRoot string, cfg relayconfig.Config, flagAddr string, addr
 	}
 	mux.HandleFunc("/jobs", server.handleJobStatus)
 	mux.HandleFunc("/operations", server.handleOperationsStatus)
+	if len(server.testAccounts) != 0 {
+		mux.HandleFunc("GET /operations/simulation", server.handleSimulationGateways)
+	}
 
 	logger.Info("relay_service_listening",
 		"mode", cfg.Service.Mode,
@@ -1313,8 +1316,9 @@ func (s *portalServer) handleJobStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body bytes.Buffer
-	if err := jobStatusTemplate.Execute(&body, map[string]string{
-		"PublicURL": publicURL,
+	if err := jobStatusTemplate.Execute(&body, map[string]any{
+		"PublicURL":  publicURL,
+		"Simulation": s.simulationDirectory(),
 	}); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1324,9 +1328,9 @@ func (s *portalServer) handleJobStatus(w http.ResponseWriter, r *http.Request) {
 		Title:   "任务状态",
 		Active:  "jobs",
 		Summary: "Daily jobs and background process monitor",
-		Head:    template.HTML(`<link rel="stylesheet" href="/assets/job-status.css?v=20261220-01">`),
+		Head:    template.HTML(`<link rel="stylesheet" href="/assets/job-status.css?v=20261223-01">`),
 		Content: template.HTML(body.String()),
-		Scripts: template.HTML(`<script defer src="/assets/job-status.js?v=20261221-02"></script>`),
+		Scripts: template.HTML(`<script defer src="/assets/job-status.js?v=20261223-01"></script>`),
 	})
 }
 
@@ -1338,6 +1342,8 @@ func (s *portalServer) handleOperationsStatus(w http.ResponseWriter, r *http.Req
 
 	var body bytes.Buffer
 	if err := operationsStatusTemplate.Execute(&body, map[string]any{
+		"Simulation":             len(s.testAccounts) > 0,
+		"FuturesTest":            s.cfg.Service.FuturesTestViewerURL != "",
 		"PublicURL":              publicURL,
 		"Environment":            serviceEnvironment,
 		"CredentialAdminEnabled": s.credentialAdminAvailable,
@@ -1350,9 +1356,9 @@ func (s *portalServer) handleOperationsStatus(w http.ResponseWriter, r *http.Req
 		Title:   "运行运维",
 		Active:  "operations",
 		Summary: "Gateway heartbeat, Redis Stream lag and dead-letter operations",
-		Head:    template.HTML(`<link rel="stylesheet" href="/assets/operations-status.css?v=20261216-1">`),
+		Head:    template.HTML(`<link rel="stylesheet" href="/assets/operations-status.css?v=20261223-01">`),
 		Content: template.HTML(body.String()),
-		Scripts: template.HTML(`<script defer src="/assets/operations-status.js?v=20261220-1"></script>`),
+		Scripts: template.HTML(`<script defer src="/assets/operations-status.js?v=20261223-01"></script>`),
 	})
 }
 
@@ -1439,7 +1445,7 @@ func (s *portalServer) handleDoc(w http.ResponseWriter, r *http.Request) {
 func (s *portalServer) render(w http.ResponseWriter, data pageData) {
 	data.Generated = timeutil.Now().Format("2006-01-02 15:04:05")
 	data.EnvironmentLabel, data.EnvironmentClass = environmentView(s.cfg.Service.Environment)
-	if len(s.testAccounts) > 0 && data.Active == "home" {
+	if len(s.testAccounts) > 0 && (data.Active == "home" || data.Active == "operations" || data.Active == "jobs") {
 		data.EnvironmentLabel, data.EnvironmentClass = "实盘 / 仿真", "mixed"
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

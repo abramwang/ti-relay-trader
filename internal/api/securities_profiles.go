@@ -27,7 +27,10 @@ type SecuritiesProfile struct {
 	Refresh        *SecuritiesRefresh
 	Trading        *SecuritiesTrading
 	BaselineSource func(context.Context) (redisstream.TestBaselineSources, error)
+	ArchivedPair   ArchivedPairReader
 }
+
+type ArchivedPairReader func(context.Context, string) (redisstream.TestRefreshReport, time.Time, error)
 
 func NewSecuritiesHandler(profiles []SecuritiesProfile, logger *slog.Logger) (http.Handler, error) {
 	accounts := make(map[string]*Server)

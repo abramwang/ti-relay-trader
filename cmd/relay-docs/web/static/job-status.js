@@ -776,18 +776,85 @@
     els.reviewBody.innerHTML = `<tr><td colspan="10">${escapeHTML(error.message)}</td></tr>`;
   }
 
+  function simulationJobCells(data, account, name, day, status) {
+    const scope = data.scope;
+    if (scope?.environment !== "test" || scope.asset_class !== "securities" || scope.job_name !== name ||
+        scope.account_ids?.length !== 1 || scope.account_ids[0] !== account || !Array.isArray(data.runs) ||
+        data.runs.length !== data.count || data.runs.length > 1) throw new Error("任务范围不匹配");
+    const run = data.runs[0];
+    const schedule = jobSchedule({}, name);
+    if (run && (!runMatchesTradeDate(run, day) || run.job_name !== name)) throw new Error("任务日期不匹配");
+    const view = {...status, trading_day: {date: day}};
+    if (currentTradeDate(status) === day) view.trading_day = status.trading_day;
+    let state = dailyState(run, schedule, view);
+    if (!run && (currentTradeDate(status) !== day || typeof status.trading_day?.is_trading_day !== "boolean")) {
+      state = {className:"skipped", label:"暂无记录"};
+    } else if (!run && state.label === "今日未完成") {
+      state = {className:"review", label:"未见回写"};
+    }
+    const snapshot = snapshotResult(run);
+    const collection = !run && data.collection;
+    if (collection) {
+      if (collection.state === "unavailable") throw new Error("采集状态不可用");
+      if (collection.trade_date !== day || !["collected", "incomplete"].includes(collection.state)) throw new Error("采集记录不匹配");
+      state = {className: "review", label: collection.state === "collected" ? "快照未确认" : "回包未齐"};
+    }
+    let summary = run?.error_summary || "--";
+    const count = n => Number.isSafeInteger(n) && n >= 0 ? n : "--";
+    if (snapshot && !run.error_summary) {
+      summary = `资金 ${count(snapshot.asset_snapshots)} 条 · 持仓 ${count(snapshot.position_snapshots)} 行`;
+    } else if (collection?.state === "collected") {
+      summary = `回包：资金 ${count(collection.asset_rows)} 条 · 持仓 ${count(collection.position_rows)} 行`;
+    }
+    const clock = t => !t || t.startsWith("0001-") ? "--" : formatTime(t).split(" ").pop();
+    return `<td><span class="status-badge ${escapeHTML(state.className)}">${escapeHTML(state.label)}</span></td>
+      <td>${escapeHTML(clock(run?.started_at || collection?.started_at))}</td><td>${escapeHTML(clock(run?.finished_at))}</td>
+      <td>${escapeHTML(summary)}</td><td><code>${escapeHTML(run?.run_id || collection?.batch || "--")}</code></td>`;
+  }
+
+  async function loadSimulationJobs(status, day, filter, request) {
+    const body = document.getElementById("simulationJobBody");
+    if (!body || !day) return;
+    document.getElementById("simulationJobDate").textContent = day;
+    const names = filter.split(",").map(s => s.trim());
+    await Promise.all(Array.from(body.querySelectorAll("tr[data-job]"), async row => {
+      const {account, job} = row.dataset;
+      row.hidden = !!filter && !names.includes(job);
+      if (row.hidden) return;
+      const update = html => {
+        if (request !== jobsRequest || els.tradeDate.value !== day) return;
+        while (row.cells.length > 3) row.deleteCell(3);
+        row.insertAdjacentHTML("beforeend", html);
+        row.dataset.day = day;
+      };
+      if (row.dataset.day !== day) update('<td colspan="5">读取中...</td>');
+      const params = new URLSearchParams({account_ids: account, trade_date: day, limit:"1"});
+      try {
+        const data = await getJSON(`/v1/jobs/${encodeURIComponent(job)}/runs?${params}`);
+        update(simulationJobCells(data, account, job, day, status));
+      } catch {
+        update('<td colspan="5"><span class="status-badge failed">读取失败</span></td>');
+      }
+    }));
+  }
+
+  let jobsRequest = 0;
   async function loadJobs() {
+    const request = ++jobsRequest;
     els.refresh.disabled = true;
     try {
-      const status = await getJSON("/v1/status");
+      const status = await getJSON("/v1/status").catch(() => null);
+      if (request !== jobsRequest) return;
       const tradingDay = status && status.trading_day || {};
       if (!els.tradeDate.value) {
         const fallback = tradingDay.is_trading_day === false
           ? normalizeDate(tradingDay.previous_or_current_trading_date)
           : normalizeDate(tradingDay.date);
-        els.tradeDate.value = fallback || "";
+        els.tradeDate.value = fallback || new Intl.DateTimeFormat("sv-SE", {timeZone: "Asia/Shanghai"}).format(new Date());
       }
       const filter = els.filter.value.trim();
+      loadSimulationJobs(status || {}, els.tradeDate.value, filter, request);
+      if (!status) throw new Error("服务状态不可用");
       const params = new URLSearchParams();
       if (filter) params.set("job_name", filter);
       if (els.tradeDate.value) params.set("trade_date", els.tradeDate.value);
@@ -798,6 +865,7 @@
         getJSON(`/v1/jobs/runs?${params.toString()}`),
         getJSON(`/v1/reconciliations/review-report?${reviewParams.toString()}`),
       ]);
+      if (request !== jobsRequest) return;
       const rawRuns = Array.isArray(jobs.runs) ? jobs.runs : [];
       const collapsed = collapseWatermarkPollRuns(rawRuns);
       const runs = collapsed.runs;
@@ -810,9 +878,9 @@
       renderTable(status, runs, collapsed.collapsedCount);
       renderReview(review);
     } catch (error) {
-      renderError(error);
+      if (request === jobsRequest) renderError(error);
     } finally {
-      els.refresh.disabled = false;
+      if (request === jobsRequest) els.refresh.disabled = false;
     }
   }
 

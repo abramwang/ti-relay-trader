@@ -9,10 +9,24 @@ const end = source.indexOf("  els.refresh.addEventListener(");
 assert.ok(end > 0);
 const nodes = {};
 const document = { getElementById(id) { return nodes[id] = { querySelectorAll: () => [] }; } };
-const jobs = vm.runInNewContext(source.slice(0, end) + "return {renderCards, renderTable, renderReview, finalResult, dailyState}; })()", { document });
+const jobs = vm.runInNewContext(source.slice(0, end) + "return {renderCards, renderTable, renderReview, finalResult, dailyState, simulationJobCells}; })()", { document });
 const status = { trading_day: { date: "20261214" } };
 const daily = { job_name: "performance_daily", target_trade_date: "2026-12-14", status: "succeeded" };
 const canonical = { ...daily, job_name: "performance_canonical" };
+
+test("simulation runs distinguish zero holdings, unconfirmed publication and absent history", () => {
+  const account = "00000009", job = "pre_open_init", day = daily.target_trade_date;
+  const scope = {environment:"test", asset_class:"securities", job_name:job, account_ids:[account]};
+  const render = data => jobs.simulationJobCells({scope, count:0, runs:[], ...data}, account, job, day, status);
+  const run = {...daily, job_name:job, report:{open_snapshot:{result:{asset_snapshots:1, position_snapshots:0}}}};
+  assert.match(render({count:1, runs:[run]}), /已完成.*[\s\S]*持仓 0 行/);
+  assert.match(render({}), /暂无记录/);
+  const pending = render({collection:{trade_date:day, state:"collected", asset_rows:1, position_rows:30}});
+  assert.match(pending, /快照未确认[\s\S]*回包：资金 1 条 · 持仓 30 行/);
+  assert.doesNotMatch(pending, /已完成/);
+  assert.throws(() => render({scope:{...scope, environment:"production"}}));
+  assert.throws(() => render({count:1, runs:[{...run,target_trade_date:"2026-12-13"}]}));
+});
 
 test("capture reports samples and verified fee pages, never placeholder settlement zeros", () => {
   const counts = {orders_count: 0, fills_count: 0, non_terminal_orders: 0, reconciliation_breaks: 0};
