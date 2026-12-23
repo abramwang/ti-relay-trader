@@ -206,8 +206,9 @@ func TestSimulationSDKReadOnly(t *testing.T) {
 	db := stdlib.OpenDB(*pg)
 	defer db.Close()
 	verify := worker.ProfileBindingCheckURL(cfg.Worker.HealthURL, string(cfg.Service.Environment), cfg.AccountProfile())
+	readLatest := redisstream.NewSimulationDayReader(cfg, account, verify)
 	read := func(ctx context.Context) (redisstream.TestBaselineSources, error) {
-		out, err := redisstream.ReviewLatestSimulationDay(ctx, cfg, account, verify)
+		out, err := readLatest(ctx)
 		if err != nil {
 			t.Error("TEST collection not available")
 		} else {

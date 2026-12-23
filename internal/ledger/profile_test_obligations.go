@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 )
@@ -58,6 +59,56 @@ type TestCancelGroup struct {
 }
 
 func (q *TestReceiptQuery) ReviewObligations(ctx context.Context, binding string) (TestObligations, error) {
+	return q.reviewObligations(ctx, binding, nil)
+}
+
+// TestArchiveProof retains the grouped rows (including unresolved ones),
+// never the decision about whether they block the current trading day.
+type TestArchiveProof struct {
+	key    testArchiveKey
+	groups *archiveGroups
+}
+
+type testArchiveKey struct {
+	ledger, stream, account, binding string
+	revision                         CurrentBaselineRevisionEvidence
+}
+
+type archiveGroups struct {
+	commands []TestCommandGroup
+	orders   []TestOrderGroup
+}
+
+func (q *TestReceiptQuery) ReviewBaselineObligations(ctx context.Context, binding string, prior TestArchiveProof) (TestObligations, TestArchiveProof, error) {
+	revision, err := q.BaselineRevision(ctx)
+	if err != nil {
+		return TestObligations{}, TestArchiveProof{}, err
+	}
+	next := TestArchiveProof{key: testArchiveKey{q.IdentityDigest(), q.stream, q.account, binding, revision}}
+	// Revision triggers follow row ownership, while history follows physical
+	// keys. A foreign, unscoped or mislabeled heartbeat row cannot be reused.
+	var scoped bool
+	prefix := strings.TrimSuffix(q.stream, ":cmd.query")
+	err = q.tx.QueryRowContext(ctx, `SELECT NOT EXISTS (
+		SELECT 1 FROM raw_stream_messages
+		WHERE stream_key IN ($1||':cmd.query',$1||':cmd.trade',$1||':reply',$1||':event',$1||':dlq')
+		AND (account_id IS DISTINCT FROM $2 OR stream_role IS NULL OR stream_role='hb'))`, prefix, q.account).Scan(&scoped)
+	if err != nil {
+		return TestObligations{}, TestArchiveProof{}, err
+	}
+	if scoped && prior.key == next.key {
+		next.groups = prior.groups
+	}
+	report, err := q.reviewObligations(ctx, binding, next.groups)
+	if !scoped || err != nil {
+		next = TestArchiveProof{}
+	} else if next.groups == nil {
+		next.groups = &archiveGroups{slices.Clone(report.CommandGroups), slices.Clone(report.Orders)}
+	}
+	return report, next, err
+}
+
+func (q *TestReceiptQuery) reviewObligations(ctx context.Context, binding string, groups *archiveGroups) (TestObligations, error) {
 	var report TestObligations
 	if q.writable {
 		return report, ErrLedgerCaptureBinding
@@ -98,11 +149,23 @@ func (q *TestReceiptQuery) ReviewObligations(ctx context.Context, binding string
 	if report.Unpublished, err = q.Unpublished(ctx, q.account); err != nil {
 		return TestObligations{}, err
 	}
-	if err = q.reviewUnresolvedCommands(ctx, prefix, &report); err != nil {
-		return TestObligations{}, err
-	}
-	if err = q.reviewOpenOrders(ctx, prefix, &report); err != nil {
-		return TestObligations{}, err
+	if groups != nil {
+		report.CommandGroups = slices.Clone(groups.commands)
+		report.Orders = slices.Clone(groups.orders)
+		for _, g := range report.Orders {
+			report.NonterminalOrders += g.Count
+		}
+		for _, g := range report.CommandGroups {
+			report.UnresolvedCommandRows += g.Count
+		}
+		report.UnresolvedCommands = report.UnresolvedCommandRows > 0
+	} else {
+		if err = q.reviewUnresolvedCommands(ctx, prefix, &report); err != nil {
+			return TestObligations{}, err
+		}
+		if err = q.reviewOpenOrders(ctx, prefix, &report); err != nil {
+			return TestObligations{}, err
+		}
 	}
 	if err = q.reviewCancels(ctx, prefix, &report); err != nil {
 		return TestObligations{}, err

@@ -10,6 +10,7 @@ import (
 )
 
 type requestIDKey struct{}
+type accessLogKey struct{}
 
 var requestSeq atomic.Uint64
 
@@ -40,10 +41,10 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 		logger = slog.Default()
 	}
 	return func(next http.Handler) http.Handler {
-		return WithRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		logged := WithRequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-			next.ServeHTTP(recorder, r)
+			next.ServeHTTP(recorder, r.WithContext(context.WithValue(r.Context(), accessLogKey{}, true)))
 			logger.Info("http_request",
 				"request_id", RequestID(r),
 				"method", r.Method,
@@ -54,6 +55,14 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 				"remote_addr", r.RemoteAddr,
 			)
 		}))
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// The portal can delegate to another complete API handler.
+			if r.Context().Value(accessLogKey{}) == true {
+				next.ServeHTTP(w, r)
+				return
+			}
+			logged.ServeHTTP(w, r)
+		})
 	}
 }
 

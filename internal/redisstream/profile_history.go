@@ -100,9 +100,9 @@ func validateHistoricalBody(cfg config.Config, key, role, account string, entry 
 
 // Plain XREAD never joins a consumer group or acknowledges work. Compare
 // every entry with its archive, not just the latest retained message.
-func (h *ProfileHistory) compare(ctx context.Context, view *ledger.ProfileReview, conn *redis.Conn, cfg config.Config, role string, command bool) {
+func (h *ProfileHistory) compare(ctx context.Context, view *ledger.ProfileReview, conn *redis.Conn, cfg config.Config, role string, command bool) string {
 	if h.Problem != "" {
-		return
+		return ""
 	}
 	direction := "out"
 	if command {
@@ -112,6 +112,7 @@ func (h *ProfileHistory) compare(ctx context.Context, view *ledger.ProfileReview
 	var page []ledger.LedgerStreamInput
 	cursor := "0-0"
 	digest := sha256.New()
+	retained := sha256.New()
 	count, err := view.CompareHistory(ctx, h.Stream, role, direction, func(id, account, hash string) error {
 		if cfg.TestReceiveOnly() && h.RetainedFrom != "" {
 			cmp, e := ledger.CompareCurrentBaselineStreamIDs(id, h.RetainedFrom)
@@ -141,14 +142,16 @@ func (h *ProfileHistory) compare(ctx context.Context, view *ledger.ProfileReview
 			return ledger.ErrLedgerCaptureConflict
 		}
 		fmt.Fprintf(digest, "%s:%s\n", id, hash)
+		fmt.Fprintf(retained, "%s:%s\n", id, hash)
 		cursor, page = id, page[1:]
 		return nil
 	})
 	if err != nil || count-h.EarlierArchived != h.Rows || len(page) != 0 || (h.Rows > 0 && cursor != h.Tail) {
 		h.Problem = "history_archive_mismatch"
-		return
+		return ""
 	}
 	h.Digest = hex.EncodeToString(digest.Sum(nil))
+	return hex.EncodeToString(retained.Sum(nil))
 }
 
 // With a live OC, heartbeats keep arriving during review. Anchor only the

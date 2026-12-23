@@ -134,9 +134,12 @@ func (r *ProfileReview) Boundary(ctx context.Context, key string) (ProfileBounda
 	} else if !errors.Is(err, ErrStreamCheckpointNotFound) {
 		return b, err
 	}
+	// Find the numeric tail using just the (stream_key, stream_id) index
+	// before fetching its envelope. Do not sort the entire heartbeat bodies.
 	err = r.tx.QueryRowContext(ctx, `SELECT stream_id,coalesce(account_id,''),stream_role,direction,coalesce(body_text,''),parse_error IS NOT NULL
-		FROM raw_stream_messages WHERE stream_key=$1
-		ORDER BY split_part(stream_id,'-',1)::numeric DESC,split_part(stream_id,'-',2)::numeric DESC LIMIT 1`, key).
+		FROM raw_stream_messages WHERE stream_key=$1 AND stream_id=(
+		SELECT stream_id FROM raw_stream_messages WHERE stream_key=$1
+		ORDER BY split_part(stream_id,'-',1)::numeric DESC,split_part(stream_id,'-',2)::numeric DESC LIMIT 1)`, key).
 		Scan(&b.ArchiveID, &b.AccountID, &b.Role, &b.Direction, &b.Body, &b.ParseFailed)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil

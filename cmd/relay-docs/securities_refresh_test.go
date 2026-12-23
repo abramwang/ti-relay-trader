@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -194,19 +195,49 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 			"currency":"CNY","fee_as_of":%q,"total_fee":0.15,"fee_source":"broker_order_fund_detail"}]}`, id, feeDay, observedAt)},
 	}
 	queries := map[string]string{}
+	readDay := redisstream.NewSimulationDayReader(h.receiver, id, h.verify)
 	for i, item := range results {
 		path, key := base+item.kind+"/refresh", "sdk-"+item.kind
 		if item.kind == "fees" {
 			// The preceding four commands share the sdk- prefix. Select
 			// their real message IDs, not the earlier standalone queries.
 			pulse(today)
-			group, err := redisstream.ReviewLatestSimulationDay(ctx, h.receiver, id, h.verify)
+			group, err := readDay(ctx)
 			if err != nil || group.DayFacts == nil || group.Sample == nil || group.Sample.Window == nil || len(group.Sample.Queries) != 4 {
 				t.Fatal("latest four-command group unavailable", err, group.Problems)
 			}
 			for _, q := range group.Sample.Queries {
 				if q.Problem != "" || q.MessageID != queries[q.Resource] {
 					t.Fatal("wrong query selected", q.Resource, q.Problem)
+				}
+			}
+			again, err := readDay(ctx)
+			if err != nil || !again.ReusedHistory || !slices.Equal(again.History, group.History) || len(again.Problems) != 0 {
+				t.Fatal("stable archive proof not reused", err, again.Problems)
+			}
+			generation++
+			pulse(today)
+			changed, err := readDay(ctx)
+			if err != nil || changed.ConnectionGeneration != int64(generation) || changed.Sample == nil ||
+				!strings.Contains(strings.Join(changed.Problems, ","), "sample_reply_context_conflict") {
+				t.Fatal("new connection certified stale query pages", err, changed.Problems)
+			}
+			generation--
+			pulse(today)
+			for _, owner := range []string{id, ""} {
+				if _, err = readDay(ctx); err != nil {
+					t.Fatal(err)
+				}
+				warm, err := readDay(ctx)
+				if err != nil || !warm.ReusedHistory {
+					t.Fatal("archive not ready before mutation", err)
+				}
+				if _, err := db.ExecContext(ctx, `SELECT advance_account_baseline_revision($1,'test','UPDATE')`, owner); err != nil {
+					t.Fatal(err)
+				}
+				rechecked, err := readDay(ctx)
+				if err != nil || rechecked.ReusedHistory || rechecked.RevisionBefore == warm.RevisionBefore {
+					t.Fatal("revision did not force full review", owner, err)
 				}
 			}
 			beforeFees = revision()
@@ -301,7 +332,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	if cache.XLen(ctx, streams.CmdQuery).Val() != int64(len(results)) || cache.XLen(ctx, streams.CmdTrade).Val() != 0 {
 		t.Fatal("unexpected command publication")
 	}
-	if _, err := redisstream.ReviewLatestSimulationDay(ctx, h.receiver, id, h.verify); !errors.Is(err, ledger.ErrDayQueryGroupMissing) ||
+	if _, err := readDay(ctx); !errors.Is(err, ledger.ErrDayQueryGroupMissing) ||
 		!errors.Is(err, ledger.ErrCurrentBaselineUnavailable) {
 		t.Fatal("fee query must invalidate the latest four-command group", err)
 	}

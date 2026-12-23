@@ -73,9 +73,7 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 				return nil, errors.New("refresh requires an authorized ordinary simulation receiver")
 			}
 			p.Refresh = &api.SecuritiesRefresh{Account: id, Allow: c.allowsRefresh, Query: h.refreshAccount}
-			p.BaselineSource = func(ctx context.Context) (redisstream.TestBaselineSources, error) {
-				return redisstream.ReviewLatestSimulationDay(ctx, h.receiver, id, h.verify)
-			}
+			p.BaselineSource = redisstream.NewSimulationDayReader(h.receiver, id, h.verify)
 			delete(requested, id)
 		}
 		if c.grant.UnifiedOrders {

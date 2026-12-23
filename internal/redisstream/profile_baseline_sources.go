@@ -16,6 +16,7 @@ import (
 // This comparison describes a bounded observation, not a transaction spanning
 // PG, Redis and the counter. A clean comparison never authorizes execution.
 type TestBaselineSources struct {
+	ReusedHistory         bool                                    `json:"-"`
 	Obligations           ledger.TestObligations                  `json:"ledger"`
 	Commands              *ledger.CurrentBaselineCommandInventory `json:"commands"`
 	TradeArchiveDay       ledger.TestTradeArchiveDay              `json:"trade_archive_day"`
@@ -44,14 +45,18 @@ func ReviewTestBaselineSources(ctx context.Context, cfg config.Config, account s
 }
 
 func ReviewTestBaselineSample(ctx context.Context, cfg config.Config, account string, ids TestBaselineSampleIDs, verify func(context.Context, string) error) (TestBaselineSources, error) {
-	return reviewBaselineSources(ctx, cfg, account, ids, false, verify)
+	return reviewBaselineSources(ctx, cfg, account, ids, false, verify, nil)
 }
 
 func ReviewLatestSimulationDay(ctx context.Context, cfg config.Config, account string, verify func(context.Context, string) error) (TestBaselineSources, error) {
-	return reviewBaselineSources(ctx, cfg, account, TestBaselineSampleIDs{}, true, verify)
+	return reviewBaselineSources(ctx, cfg, account, TestBaselineSampleIDs{}, true, verify, nil)
 }
 
-func reviewBaselineSources(ctx context.Context, cfg config.Config, account string, ids TestBaselineSampleIDs, latest bool, verify func(context.Context, string) error) (TestBaselineSources, error) {
+func reviewBaselineSources(ctx context.Context, cfg config.Config, account string, ids TestBaselineSampleIDs, latest bool, verify func(context.Context, string) error, cache *baselineHistoryProof) (TestBaselineSources, error) {
+	var prior baselineHistoryProof
+	if cache != nil {
+		prior, *cache = *cache, baselineHistoryProof{}
+	}
 	result := TestBaselineSources{Problems: []string{}, Unobserved: []string{}}
 	a, ok := cfg.ProfileJobAccount(account, false)
 	if !ok || !cfg.TestReceiveOnly() || verify == nil || !ids.Valid() {
@@ -87,15 +92,37 @@ func reviewBaselineSources(ctx context.Context, cfg config.Config, account strin
 	if err != nil {
 		return TestBaselineSources{}, err
 	}
-	result.Obligations, err = q.ReviewObligations(ctx, binding)
+	next := baselineHistoryProof{source: proof, ids: ids, streams: make(map[string]streamHistoryProof, 5), samples: make(sampleSummaries)}
+	if cache != nil {
+		if prior.source != proof || prior.ids != ids {
+			prior = baselineHistoryProof{}
+		}
+		result.Obligations, next.archive, err = q.ReviewBaselineObligations(ctx, binding, prior.archive)
+		result.ReusedHistory = next.archive != (ledger.TestArchiveProof{}) && prior.archive == next.archive
+		if result.ReusedHistory {
+			next.samples = prior.samples
+		}
+	} else {
+		result.Obligations, err = q.ReviewObligations(ctx, binding)
+	}
 	if err != nil {
 		return result, err
 	}
 	o := result.Obligations
 	result.TradeArchiveDay.Date = timeutil.InBusinessLocation(o.AsOf).Format(time.DateOnly)
-	result.Commands, err = q.CommandInventory(ctx, &result.TradeArchiveDay)
-	if err != nil || result.Commands == nil {
-		return result, ledger.ErrCurrentBaselineTracking
+	// Only the digest pass uses Redis while the owner reads the PG snapshot.
+	// Join before touching the connection again, even on SQL failure.
+	var verified chan bool
+	if result.ReusedHistory {
+		verified = make(chan bool, 1)
+		go func() { verified <- prior.recheck(ctx, conn, cfg) }()
+	}
+	err = result.readDayArchive(ctx, q, cfg, ids, next.samples)
+	if verified != nil && !<-verified {
+		return TestBaselineSources{}, ledger.ErrLedgerCaptureConflict
+	}
+	if err != nil {
+		return TestBaselineSources{}, err
 	}
 	result.Problems = append(result.Problems, result.Commands.Reasons()...)
 	if o.PublisherBound || o.PublisherBusy {
@@ -109,9 +136,22 @@ func reviewBaselineSources(ctx context.Context, cfg config.Config, account strin
 	for _, role := range []string{SuffixCmdTrade, SuffixCmdQuery, SuffixReply, SuffixEvent, SuffixDLQ} {
 		key := a.StreamPrefix + ":" + role
 		command := role == SuffixCmdTrade || role == SuffixCmdQuery
-		h := baselineHistoryBoundary(ctx, conn, cfg, key, command)
-		boundaries = append(boundaries, h)
-		h.compare(ctx, q.ProfileReview, conn, cfg, role, command)
+		var h ProfileHistory
+		if result.ReusedHistory {
+			p := prior.streams[key]
+			h = p.boundary
+			boundaries = append(boundaries, h)
+			h.Digest, h.EarlierArchived = p.digest, p.earlier
+			next.streams[key] = p
+		} else {
+			h = baselineHistoryBoundary(ctx, conn, cfg, key, command)
+			boundaries = append(boundaries, h)
+			boundary := h
+			retained := h.compare(ctx, q.ProfileReview, conn, cfg, role, command)
+			if retained != "" {
+				next.streams[key] = streamHistoryProof{boundary, h.Digest, retained, h.EarlierArchived}
+			}
+		}
 		if h.Problem == "" && !command {
 			b, e := q.Boundary(ctx, key)
 			cp := b.Checkpoint
@@ -141,19 +181,6 @@ func reviewBaselineSources(ctx context.Context, cfg config.Config, account strin
 		}
 		result.History = append(result.History, h)
 	}
-	if ids.Asset != "" {
-		result.Sample, err = readBaselineSample(ctx, q, cfg, ids, o.AsOf)
-		if err != nil {
-			return TestBaselineSources{}, err
-		}
-		if ids.Orders != "" && !a.CounterTradeDate && result.Sample.Window != nil {
-			facts, err := q.DayFacts(ctx, o.AsOf)
-			if err != nil {
-				return TestBaselineSources{}, err
-			}
-			result.DayFacts = &facts
-		}
-	}
 	if err := result.reviewBaselineIntake(ctx, cfg, q, conn, binding); err != nil {
 		return TestBaselineSources{}, err
 	}
@@ -181,7 +208,7 @@ func reviewBaselineSources(ctx context.Context, cfg config.Config, account strin
 	if result.Sample != nil {
 		result.checkSample()
 		if result.DayFacts != nil && assetErrorID != "" &&
-			result.supersedesAssetError(ctx, cfg, q, assetErrorID) {
+			result.supersedesAssetError(ctx, cfg, q, assetErrorID, next.samples) {
 			result.SupersededAssetError = assetErrorID
 			result.ActiveCheckpointError = false
 		}
@@ -190,12 +217,48 @@ func reviewBaselineSources(ctx context.Context, cfg config.Config, account strin
 	if err != nil || current != proof || verify(ctx, current) != nil {
 		return TestBaselineSources{}, ledger.ErrLedgerCaptureBinding
 	}
+	if cache != nil && len(next.streams) == 5 && result.RevisionBefore == result.RevisionAfter &&
+		result.ConnectionGeneration > 0 && result.DayFacts != nil && result.Sample.Window != nil &&
+		!result.ActiveCheckpointError && !o.PublisherBound && !o.PublisherBusy && o.Unpublished == 0 {
+		complete := true
+		for _, x := range result.Sample.Queries {
+			if x.Problem != "" {
+				complete = false
+			}
+		}
+		if complete {
+			*cache = next
+		}
+	}
 	return result, nil
+}
+
+func (r *TestBaselineSources) readDayArchive(ctx context.Context, q *ledger.TestReceiptQuery, cfg config.Config, ids TestBaselineSampleIDs, summaries sampleSummaries) error {
+	var err error
+	r.Commands, err = q.CommandInventory(ctx, &r.TradeArchiveDay)
+	if err != nil || r.Commands == nil {
+		return ledger.ErrCurrentBaselineTracking
+	}
+	if ids.Asset == "" {
+		return nil
+	}
+	r.Sample, err = readBaselineSample(ctx, q, cfg, ids, r.Obligations.AsOf, summaries)
+	if err != nil {
+		return err
+	}
+	if ids.Orders != "" && !cfg.Accounts[0].CounterTradeDate && r.Sample.Window != nil {
+		facts, err := q.DayFacts(ctx, r.Obligations.AsOf)
+		if err != nil {
+			return err
+		}
+		r.DayFacts = &facts
+	}
+	return nil
 }
 
 // Only a prior single-page cash query may be superseded. Re-validate the
 // original command and reply with the corrected reader; leave PG untouched.
-func (r TestBaselineSources) supersedesAssetError(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, id string) bool {
+func (r TestBaselineSources) supersedesAssetError(ctx context.Context, cfg config.Config, q *ledger.TestReceiptQuery, id string, summaries sampleSummaries) bool {
 	raw, err := q.Reply(ctx, id)
 	var body struct {
 		Origin string `json:"origin_message_id"`
@@ -203,7 +266,7 @@ func (r TestBaselineSources) supersedesAssetError(ctx context.Context, cfg confi
 	if err != nil || json.Unmarshal(raw, &body) != nil || body.Origin == "" {
 		return false
 	}
-	a, found, err := q.SampleArchive(ctx, body.Origin)
+	a, found, err := summaries.lookup(ctx, q, body.Origin)
 	if err != nil || !found || a.Pages != 1 || a.Bytes > 64<<20 || !a.LastReceivedAt.Before(r.Sample.Window.FirstSentAt) {
 		return false
 	}

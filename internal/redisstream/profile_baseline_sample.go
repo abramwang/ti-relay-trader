@@ -80,7 +80,7 @@ type TestSampleQuery struct {
 	Received        []time.Time     `json:"-"`
 }
 
-func readBaselineSample(ctx context.Context, q *ledger.TestReceiptQuery, cfg config.Config, ids TestBaselineSampleIDs, asOf time.Time) (*TestBaselineSample, error) {
+func readBaselineSample(ctx context.Context, q *ledger.TestReceiptQuery, cfg config.Config, ids TestBaselineSampleIDs, asOf time.Time, summaries sampleSummaries) (*TestBaselineSample, error) {
 	sample := &TestBaselineSample{}
 	w := TestSampleWindow{AsOf: asOf}
 	complete := true
@@ -92,7 +92,7 @@ func readBaselineSample(ctx context.Context, q *ledger.TestReceiptQuery, cfg con
 			continue
 		}
 		x := TestSampleQuery{Resource: key.resource, MessageID: key.id}
-		a, found, err := q.SampleArchive(ctx, key.id)
+		a, found, err := summaries.lookup(ctx, q, key.id)
 		if err != nil {
 			return nil, err
 		}
