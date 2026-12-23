@@ -41,9 +41,9 @@ Relay 使用[只读持仓对照](../scripts/sql/huaxin-position-comparison.sql)�
 
 ## 联测继续方式
 
-**源码已实现，尚未部署或启用。** 不新增接口或 SDK 参数。已知差异只影响当日普通仿真账户的比较基准，不写入原始 open、持仓或成交。旧计划和旧 ID 留档，不在原计划上追加卖 100 股。若已进入下一交易日，直接走当日正常流程，无需为 23 日部署或补录差异。
+**12 月 23 日 14:02 已部署并启用，Chronos 可重新采集。** 本机和域名 SDK 对旧组均返回 409，原因仅为 `collection_expired`。未代发查询，不代表新组已验收。无需更换 SDK、接口或参数。已知差异只影响当日普通仿真账户的比较基准，不写入原始 open、持仓或成交。旧计划和旧 ID 留档，不在原计划上追加卖 100 股。下一交易日直接走当日正常流程。
 
-1. **Relay**：当日如需继续，在已有私有账户配置对应 TEST 项中指定 `simulation_carry`。仅绑定 `account_id`、`trade_date`（YYYY-MM-DD）、完整 `opening_baseline_id`、`security_id`、`opening_qty` 和 `reviewed_qty`。本次仅限 23 日浦发 200 → 300，原持仓与可卖必须都为 200。跨日自动失效，未配置照旧，不能用于实盘或 7×24。
+1. **Relay**：已在该账户私有 TEST 配置中指定 `simulation_carry`。仅绑定 `account_id`、`trade_date`（YYYY-MM-DD）、完整 `opening_baseline_id`、`security_id`、`opening_qty` 和 `reviewed_qty`。本次仅限 23 日浦发 200 → 300，原持仓与可卖必须都为 200。跨日自动失效，未配置照旧，不能用于实盘或 7×24。
 2. **Chronos**：启用后由原 SDK 重新采集委托、成交、资金、持仓，固定并复读新 `current`，不得复用 13:32 组。按返回的实际持仓和可卖重算目标差额、限价、费用和预算，更新计划修订；不能将旧 200 股计划直接送出。交易权限、额度和执行条件另验。
 3. **核对口径**：查询数量仍须等于 300 加当日买入减卖出，可卖须等于 300 减当日卖出，且两者都与账本一致。其余证券、现金、未决命令、会话、查询时效等检查不变。差异不重复计入，查询若再变回 200 且无成交，也不再匹配。
 4. **追溯**：`consistency.fill_coverage` 保留 `position_deltas_matched=false`，另列 `simulation_carry` 和 `position_deltas_matched_after_carry=true`。该信息参与版本摘要。持仓页显示柜台实际数量，不把差异当成交；CLI 原始对照仍报告未调整差异。
