@@ -120,6 +120,7 @@ type dayRows map[string][]ledger.CurrentBaselineRecord
 // Only a verified reader can supply the day facts to the shared calculation.
 type dayEvidence struct {
 	Environment          string
+	Carry                *SimulationCarry
 	TradeDate            string
 	CounterSessionID     string
 	ConnectionGeneration int64

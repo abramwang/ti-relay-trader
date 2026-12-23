@@ -45,6 +45,7 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 		p := *s.readLedger
 		p.Refresh, p.Trading = nil, nil
 		p.BaselineSource = nil
+		p.SimulationCarry = c.grant.SimulationCarry
 		a, ok := p.Config.AccountRoute(id)
 		if !ok || h.account != id || !h.receiver.TestReceiveOnly() || h.cache == nil || h.verify == nil ||
 			s.testQueryScopes[id] == "" || s.testQueryScopes[id] != terminalquery.Scope(h.receiver, id) {

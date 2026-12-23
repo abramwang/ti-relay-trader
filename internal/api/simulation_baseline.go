@@ -21,6 +21,7 @@ import (
 type simulationReader struct {
 	mu    sync.Mutex
 	read  func(context.Context) (redisstream.TestBaselineSources, error)
+	carry *accountbaseline.SimulationCarry
 	fixed *accountbaseline.DayWindow
 }
 
@@ -108,7 +109,7 @@ func (s *Server) simulationWindow(ctx context.Context, id string) (*accountbasel
 		b.SnapshotType != "open" || b.TradeDate != src.TradeDate || b.GatewayID != id || b.BrokerID != "huaxin" || b.BaselineID == "" || b.TotalRows != len(src.DayFacts.Opening) {
 		return nil, accountbaseline.DayWindowBlock("opening_baseline_unverified")
 	}
-	return accountbaseline.BuildSimulationWindow(src, id, b.BaselineID, time.Now())
+	return accountbaseline.BuildSimulationWindow(src, id, b.BaselineID, time.Now(), s.simulationBaseline.carry)
 }
 
 func (s *Server) handleSimulationBaseline(w http.ResponseWriter, r *http.Request) {

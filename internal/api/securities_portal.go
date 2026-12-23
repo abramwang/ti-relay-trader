@@ -102,11 +102,14 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 			// receiver's read-only configuration or the ledger account.
 			s.cfg.Accounts[0].TradingEnabled = true
 		}
+		if p.SimulationCarry != nil && (p.BaselineSource == nil || !p.SimulationCarry.ValidFor(a.AccountID)) {
+			return nil, errors.New("invalid simulation carry binding")
+		}
 		if p.BaselineSource != nil {
 			if s.refresh == nil || !s.dayBaselineEnabled(a.AccountID) {
 				return nil, errors.New("current baseline needs ordinary simulation reads")
 			}
-			s.simulationBaseline = &simulationReader{read: p.BaselineSource}
+			s.simulationBaseline = &simulationReader{read: p.BaselineSource, carry: p.SimulationCarry}
 			hasWindows = true
 		}
 		accounts[a.AccountID] = s

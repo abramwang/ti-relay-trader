@@ -59,11 +59,14 @@ func (w *DayWindow) Matches(other *DayWindow) bool {
 
 // BuildSimulationWindow is the only deployed source adapter. No caller can
 // select a production account by changing an environment in a request.
-func BuildSimulationWindow(r redisstream.TestBaselineSources, account, openingID string, now time.Time) (*DayWindow, error) {
+func BuildSimulationWindow(r redisstream.TestBaselineSources, account, openingID string, now time.Time, carry *SimulationCarry) (*DayWindow, error) {
 	if r.TradeArchiveDay.Batch.Rows != 0 {
 		return nil, DayWindowBlock("batch_orders_not_supported")
 	}
 	evidence, checks := simulationEvidence(r)
+	if carry != nil && carry.TradeDate == r.TradeDate {
+		evidence.Carry = carry
+	}
 	return buildDayWindow(evidence, checks, account, openingID, now)
 }
 
@@ -73,6 +76,19 @@ func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, 
 	if r.Environment != "test" && r.Environment != "production" || r.SourceSHA256 == "" || r.CounterSessionID == "" ||
 		r.ConnectionGeneration <= 0 || r.TradeDate != checks.TradeDate || openingID == "" || account == "" || r.Revision.AccountRevision == "0" || len(r.History) != 5 {
 		return nil, ledger.ErrCurrentBaselineUnavailable
+	}
+	if c := r.Carry; c != nil {
+		if r.Environment != "test" || !c.ValidFor(account) || c.TradeDate != r.TradeDate || c.OpeningID != openingID || r.DayFacts == nil {
+			return nil, DayWindowBlock("simulation_carry_scope_mismatch")
+		}
+		adjusted, ok := c.comparison(r.DayFacts.Opening)
+		if !ok {
+			return nil, DayWindowBlock("simulation_carry_opening_mismatch")
+		}
+		facts := *r.DayFacts
+		facts.Opening = adjusted
+		r.DayFacts = &facts
+		checks.HistoryWarnings = append(checks.HistoryWarnings, "simulation_carry_applied")
 	}
 	v, projected, cash := reviewDay(r, checks, now)
 	if !v.SampleMatched {
@@ -86,6 +102,10 @@ func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, 
 	}
 	if !ordinarySellable(r.DayFacts.Opening, projected) {
 		return nil, DayWindowBlock("day_sellable_delta_unverified")
+	}
+	if r.Carry != nil {
+		// The adjusted comparison passed, not the original open + fills equation.
+		v.PositionsMatched = false
 	}
 	w := r.Sample.Window
 	day := strings.ReplaceAll(v.TradeDate, "-", "")
@@ -192,6 +212,9 @@ func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, 
 				// sellable amount. In particular quantity-sellable is NOT frozen_qty.
 				fields["sellable_includes_frozen_deduction"] = json.RawMessage("true")
 				fields["semantics_evidence"] = json.RawMessage(`["huaxin_net_sellable","no_active_day_orders","open_sellable_minus_sells","sellable_matched_to_ledger"]`)
+				if r.Carry != nil && text(fields["security_id"]) == r.Carry.SecurityID {
+					fields["semantics_evidence"] = json.RawMessage(`["huaxin_net_sellable","no_active_day_orders","reviewed_simulation_carry_minus_sells","sellable_matched_to_ledger"]`)
+				}
 			case "fills":
 				if !feeVerified[i] {
 					// This projection does not establish completeness of fees.
@@ -211,6 +234,10 @@ func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, 
 	if r.Environment == "test" {
 		m.Review = &v
 		m.Consistency.Coverage["scope"] = "huaxin_test_ordinary_day"
+		if r.Carry != nil {
+			m.Consistency.Coverage["simulation_carry"] = *r.Carry
+			m.Consistency.Coverage["position_deltas_matched_after_carry"] = true
+		}
 	}
 	proof, err := json.Marshal([]any{dayPolicy, m.Consistency, v})
 	if err != nil {

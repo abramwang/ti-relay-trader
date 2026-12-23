@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"ti-relay-trader/internal/accountbaseline"
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/httpx"
 	"ti-relay-trader/internal/ledger"
@@ -22,12 +23,13 @@ import (
 // One handler per profile owns its dependencies. Never mutate the active server
 // or dispatch an account-less request into the first available profile.
 type SecuritiesProfile struct {
-	Config         config.Config
-	Dependencies   Dependencies
-	Refresh        *SecuritiesRefresh
-	Trading        *SecuritiesTrading
-	BaselineSource func(context.Context) (redisstream.TestBaselineSources, error)
-	ArchivedPair   ArchivedPairReader
+	Config          config.Config
+	Dependencies    Dependencies
+	Refresh         *SecuritiesRefresh
+	Trading         *SecuritiesTrading
+	BaselineSource  func(context.Context) (redisstream.TestBaselineSources, error)
+	SimulationCarry *accountbaseline.SimulationCarry
+	ArchivedPair    ArchivedPairReader
 }
 
 type ArchivedPairReader func(context.Context, string) (redisstream.TestRefreshReport, time.Time, error)

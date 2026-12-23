@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,7 @@ func TestHuaxinOrdinaryDayParity(t *testing.T) {
 			}
 			q.LogicalPages[0] = page
 		}
+		live := checkOrdinaryDay(t, r, 300)
 		t.Run("unexplained_prior_day_carry", func(t *testing.T) {
 			// A complete live query matching the ledger cannot correct an older open.
 			stale, facts := r, *f
@@ -72,20 +74,28 @@ func TestHuaxinOrdinaryDayParity(t *testing.T) {
 				!reflect.DeepEqual(review.Blockers, []string{"day_position_delta_unverified"}) {
 				t.Fatalf("unexpected day review: %+v", review)
 			}
-			w, err := BuildSimulationWindow(stale, "00030484", "original-open", now)
+			w, err := BuildSimulationWindow(stale, "00030484", "original-open", now, nil)
 			if w != nil || !errors.Is(err, DayWindowBlock("day_position_delta_unverified")) {
 				t.Fatalf("unexplained position change did not block current: %v", err)
 			}
+			checkReviewedCarry(t, stale, now, live)
 		})
-		checkOrdinaryDay(t, r, 300)
 	})
 }
 
-func checkOrdinaryDay(t *testing.T, r redisstream.TestBaselineSources, sellable int64) {
+func checkOrdinaryDay(t *testing.T, r redisstream.TestBaselineSources, sellable int64) *DayWindow {
 	t.Helper()
+	// The production parity leg rewrites the routing on its own pages.
+	r.History = slices.Clone(r.History)
+	sample := *r.Sample
+	sample.Queries = slices.Clone(sample.Queries)
+	for i := range sample.Queries {
+		sample.Queries[i].LogicalPages = slices.Clone(sample.Queries[i].LogicalPages)
+	}
+	r.Sample = &sample
 	const account = "00030484"
 	now := fixtureStart.Add(time.Minute)
-	paper, err := BuildSimulationWindow(r, account, "opening", now)
+	paper, err := BuildSimulationWindow(r, account, "opening", now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +126,7 @@ func checkOrdinaryDay(t *testing.T, r redisstream.TestBaselineSources, sellable 
 			}
 		}
 	}
-	if _, err := BuildSimulationWindow(r, account, "opening", now); err == nil {
+	if _, err := BuildSimulationWindow(r, account, "opening", now, nil); err == nil {
 		t.Fatal("public TEST adapter accepted production pages")
 	}
 	live, err := buildDayWindow(e, checks, account, "opening", now)
@@ -152,6 +162,115 @@ func checkOrdinaryDay(t *testing.T, r redisstream.TestBaselineSources, sellable 
 		if _, err := other.Reservation(other.Manifest.Scope.Environment, c, req, now); err == nil {
 			t.Fatal("cross-environment baseline accepted")
 		}
+	}
+	return live
+}
+
+func checkReviewedCarry(t *testing.T, r redisstream.TestBaselineSources, now time.Time, live *DayWindow) {
+	t.Helper()
+	c := SimulationCarry{AccountID: "00030484", TradeDate: r.TradeDate, OpeningID: "pb-" + strings.Repeat("a", 64),
+		SecurityID: "000001.SZ", From: 200, To: 300}
+	original := string(r.DayFacts.Opening[0])
+	build := func(s redisstream.TestBaselineSources, carry SimulationCarry, at time.Time) (*DayWindow, error) {
+		return BuildSimulationWindow(s, c.AccountID, c.OpeningID, at, &carry)
+	}
+	w, err := build(r, c, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := build(r, c, now.Add(time.Second))
+	if err != nil || !w.Matches(again) || string(r.DayFacts.Opening[0]) != original {
+		t.Fatal("carry changed the source or was applied twice", err)
+	}
+	m := w.Manifest
+	proof := m.Consistency.Coverage
+	if proof["simulation_carry"] != c || proof["position_deltas_matched"] != false || proof["position_deltas_matched_after_carry"] != true ||
+		m.Review.PositionsMatched || !m.Review.SampleMatched || m.ExecutionReady {
+		t.Fatal("raw and adjusted outcomes not distinguished")
+	}
+	page, err := w.Page("positions", "", 500)
+	if err != nil || len(page.Items) != 1 || !bytes.Contains(page.Items[0], []byte("reviewed_simulation_carry_minus_sells")) {
+		t.Fatal("missing sellable provenance", err)
+	}
+	checkDaySDK(t, now, w, live)
+	req := trading.SubmitOrderRequest{AccountID: c.AccountID, TradeDate: r.TradeDate, TradeSide: "S", Symbol: "000001", Exchange: "SZ"}
+	cond := ledger.OrderCondition{BaselineID: m.BaselineID, LedgerRevision: "8"}
+	if p, err := w.Reservation("test", cond, req, now); err != nil || p.Sellable != 300 {
+		t.Fatal("wrong sellable", err)
+	}
+	cond.BaselineID = "old"
+	if _, err := w.Reservation("test", cond, req, now); err == nil {
+		t.Fatal("accepted old baseline")
+	}
+	for name, change := range map[string]func(*SimulationCarry){
+		"another day":                 func(x *SimulationCarry) { x.TradeDate = "2026-11-18" },
+		"account":                     func(x *SimulationCarry) { x.AccountID = "other" },
+		"open version":                func(x *SimulationCarry) { x.OpeningID = "pb-" + strings.Repeat("b", 64) },
+		"another security":            func(x *SimulationCarry) { x.SecurityID = "600000.SH" },
+		"old quantity":                func(x *SimulationCarry) { x.From = 100 },
+		"unexpected current quantity": func(x *SimulationCarry) { x.To = 400 },
+	} {
+		x := c
+		change(&x)
+		if _, err := build(r, x, now); err == nil {
+			t.Error("accepted", name)
+		}
+	}
+	if _, err := build(r, c, fixtureStart.Add(3*time.Minute)); !errors.Is(err, DayWindowBlock("collection_expired")) {
+		t.Fatal(err)
+	}
+	e, checks := simulationEvidence(r)
+	e.Environment, e.Carry = "production", &c
+	if _, err := buildDayWindow(e, checks, c.AccountID, c.OpeningID, now); !errors.Is(err, DayWindowBlock("simulation_carry_scope_mismatch")) {
+		t.Fatal("production accepted carry", err)
+	}
+	bad, facts := r, *r.DayFacts
+	bad.DayFacts = &facts
+	facts.Opening = append([]json.RawMessage{r.DayFacts.Opening[0]}, json.RawMessage(`{"symbol":"600000","exchange":"SH","quantity":100,"sellable_qty":100}`))
+	if _, err := build(bad, c, now); !errors.Is(err, DayWindowBlock("day_position_delta_unverified")) {
+		t.Fatal("masked second discrepancy", err)
+	}
+	facts.Opening = r.DayFacts.Opening
+	facts.Positions = nil
+	if _, err := build(bad, c, now); !errors.Is(err, DayWindowBlock("day_ledger_positions_differ")) {
+		t.Fatal("masked ledger discrepancy", err)
+	}
+}
+
+func TestSimulationCarryAfterBuy(t *testing.T) {
+	r := windowFixture(t)
+	now := fixtureStart.Add(time.Minute)
+	c := SimulationCarry{AccountID: "00030484", TradeDate: r.TradeDate, OpeningID: "pb-" + strings.Repeat("b", 64),
+		SecurityID: "000001.SZ", From: 200, To: 300}
+	r.DayFacts.Opening = []json.RawMessage{json.RawMessage(`{"symbol":"000001","exchange":"SZ","quantity":200,"sellable_qty":200}`)}
+	for _, sellable := range []int{300, 400, 200} {
+		pos, _ := json.Marshal(map[string]any{"symbol": "000001", "exchange": "SZ", "quantity": 400, "sellable_qty": sellable})
+		r.DayFacts.Positions = []json.RawMessage{pos}
+		for i := range r.Sample.Queries {
+			q := &r.Sample.Queries[i]
+			if q.Resource != "positions" {
+				continue
+			}
+			p := fixturePage(q.Resource, 0, true, map[string]any{"items": r.DayFacts.Positions})
+			page, err := redisstream.DecodeEntry(p.Stream, p.EntryID, map[string]any{"body": p.Body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			q.LogicalPages[0] = page
+		}
+		w, err := BuildSimulationWindow(r, c.AccountID, c.OpeningID, now, &c)
+		if sellable == 300 {
+			if err != nil || w.Manifest.Review.LedgerFills != 1 {
+				t.Fatal("expected one real buy", err)
+			}
+		} else if !errors.Is(err, DayWindowBlock("day_sellable_delta_unverified")) {
+			t.Fatalf("incorrect sellable %d: %v", sellable, err)
+		}
+	}
+	c.TradeDate = "2026-11-18"
+	next, err := BuildSimulationWindow(windowFixture(t), c.AccountID, "new-open", now, &c)
+	if err != nil || next.Manifest.Consistency.Coverage["simulation_carry"] != nil {
+		t.Fatal("carried into next day", err)
 	}
 }
 
@@ -206,7 +325,7 @@ func TestDayWindowBlockReasons(t *testing.T) {
 			if reason == "collection_expired" {
 				now = fixtureStart.Add(3 * time.Minute)
 			}
-			w, err := BuildSimulationWindow(r, "00030484", "opening", now)
+			w, err := BuildSimulationWindow(r, "00030484", "opening", now, nil)
 			if w != nil || !errors.Is(err, ledger.ErrCurrentBaselineUnavailable) || !errors.Is(err, reason) {
 				t.Fatalf("unexpected result: %v", err)
 			}
@@ -219,7 +338,7 @@ func TestSimulationWindowEvidence(t *testing.T) {
 	now := fixtureStart.Add(time.Minute)
 	build := func() *DayWindow {
 		t.Helper()
-		v, err := BuildSimulationWindow(r, "00030484", "opening", now)
+		v, err := BuildSimulationWindow(r, "00030484", "opening", now, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -260,10 +379,10 @@ func TestSimulationWindowEvidence(t *testing.T) {
 	if w.Matches(build()) {
 		t.Fatal("changed revision ignored")
 	}
-	if _, err := BuildSimulationWindow(r, "00030484", "opening", fixtureStart.Add(3*time.Minute)); err == nil {
+	if _, err := BuildSimulationWindow(r, "00030484", "opening", fixtureStart.Add(3*time.Minute), nil); err == nil {
 		t.Fatal("expired window renewed")
 	}
-	if _, err := BuildSimulationWindow(r, "other", "opening", now); err == nil {
+	if _, err := BuildSimulationWindow(r, "other", "opening", now, nil); err == nil {
 		t.Fatal("wrong account accepted")
 	}
 	for name, change := range map[string]func(*redisstream.TestBaselineSources){
@@ -290,7 +409,7 @@ func TestSimulationWindowEvidence(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := windowFixture(t)
 			change(&s)
-			if _, err := BuildSimulationWindow(s, "00030484", "opening", now); err == nil {
+			if _, err := BuildSimulationWindow(s, "00030484", "opening", now, nil); err == nil {
 				t.Fatal("missing evidence accepted")
 			}
 		})
@@ -331,7 +450,7 @@ func TestSimulationWindowPaging(t *testing.T) {
 		q.Pages = len(q.LogicalPages)
 	}
 	r.DayFacts.Opening = r.DayFacts.Positions
-	w, err := BuildSimulationWindow(r, "00030484", "opening", fixtureStart.Add(time.Minute))
+	w, err := BuildSimulationWindow(r, "00030484", "opening", fixtureStart.Add(time.Minute), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

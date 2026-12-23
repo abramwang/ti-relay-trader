@@ -17,6 +17,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"ti-relay-trader/internal/accountbaseline"
 	"ti-relay-trader/internal/api"
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/huaxin"
@@ -29,13 +30,14 @@ const controlsPrefix = "/terminal-controls/v1/"
 const controlAccountHeader = "X-Relay-Control-Account"
 
 type controlGrant struct {
-	Scope         string   `json:"scope"`
-	Account       string   `json:"account"`
-	Origins       []string `json:"origins"`
-	Routes        string   `json:"routes,omitempty"`
-	Profile       string   `json:"profile,omitempty"`
-	Sender        string   `json:"sender,omitempty"`
-	UnifiedOrders bool     `json:"unified_orders,omitempty"`
+	Scope           string                           `json:"scope"`
+	Account         string                           `json:"account"`
+	Origins         []string                         `json:"origins"`
+	Routes          string                           `json:"routes,omitempty"`
+	Profile         string                           `json:"profile,omitempty"`
+	Sender          string                           `json:"sender,omitempty"`
+	UnifiedOrders   bool                             `json:"unified_orders,omitempty"`
+	SimulationCarry *accountbaseline.SimulationCarry `json:"simulation_carry,omitempty"`
 }
 type accountControls struct {
 	grant controlGrant
@@ -135,6 +137,9 @@ func (s *portalServer) bindControls(mux *http.ServeMux, path string, deps api.De
 		}
 	}()
 	for _, g := range grants {
+		if g.SimulationCarry != nil && (g.Scope != "test" || !g.SimulationCarry.ValidFor(g.Account)) {
+			return nil, errControls
+		}
 		key := g.Scope + "/" + g.Account
 		if len(g.Origins) == 0 || g.Account == "" || g.Account == "." || g.Account == ".." || url.PathEscape(g.Account) != g.Account || handlers[key] != nil {
 			return nil, errControls
