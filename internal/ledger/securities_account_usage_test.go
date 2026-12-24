@@ -14,7 +14,7 @@ import (
 )
 
 // Use the parity fixture's two published children. Only this transaction
-// models overlapping lifetimes; the actual v1 publisher remains serial.
+// models overlapping lifetimes for the explicit serial contract.
 func checkAccountUsage(t *testing.T, ctx context.Context, db *sql.DB, scope CurrentBaselineScope, first string) {
 	t.Helper()
 	tx, err := db.BeginTx(ctx, nil)

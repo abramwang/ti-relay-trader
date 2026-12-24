@@ -41,6 +41,14 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	load := os.Getenv("RELAY_TEST_ACCOUNT_LOAD") == "1"
 	if load {
 		policy.Policy.Limits = traffic.Limits{Daily: 104, Second: 100, CancelBP: 10000}
+		if os.Getenv("RELAY_TEST_LARGE_BOOK") == "1" {
+			mutate(`INSERT INTO positions(account_id,symbol,exchange,quantity,sellable_qty,raw_payload)
+ SELECT $1,(601000+n)::text,'SH',100,100,jsonb_build_object('fixture',repeat('x',512))
+ FROM generate_series(1,622) n`, id)
+			mutate(`INSERT INTO position_snapshots(account_id,symbol,exchange,quantity,sellable_qty,raw_payload,trade_date,snapshot_type)
+ SELECT account_id,symbol,exchange,quantity,sellable_qty,raw_payload,(now() AT TIME ZONE 'Asia/Shanghai')::date,'open'
+ FROM positions WHERE account_id=$1 AND symbol BETWEEN '601001' AND '601622'`, id)
+		}
 	}
 	if err = h.scope().Save(ctx, h.db, policy.Policy); err != nil {
 		t.Fatal(err)
@@ -122,6 +130,13 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Fee rules are outside the account revision trigger set. An otherwise
+	// exact projection hit must still reject a change before publication.
+	mutate(`UPDATE performance_fee_rules SET minimum_commission=0.09 WHERE rule_id='account-buy'`)
+	if res := post(order("changed-fee", "510300"), "test"); res.Code != 409 {
+		t.Fatal("changed fee schedule", res.Code, res.Body)
+	}
+	mutate(`UPDATE performance_fee_rules SET minimum_commission=0.1 WHERE rule_id='account-buy'`)
 	h.window.Store(nil)
 	h.usage = nil
 	if err = h.resumeReservations(store); err != nil {

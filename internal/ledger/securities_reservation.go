@@ -36,6 +36,7 @@ type ConditionalRegistration struct {
 	StartingSellable                      map[string]int64
 	Previous                              *ReservationIndex
 	usage                                 accountUsage
+	extra                                 string
 	first, registeredRevision, totalDebit string
 	BasisValidUntil                       time.Time
 	ValidUntil                            time.Time

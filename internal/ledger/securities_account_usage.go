@@ -13,20 +13,23 @@ import (
 // Only the account publisher retains it. It is never a source of authority.
 type ReservationIndex struct {
 	revision                                                  CurrentBaselineRevisionEvidence
+	basis                                                     CurrentBaselineRevisionEvidence
+	cash, extra                                               string
 	account, environment, day, session, baseline, first, book string
 	generation                                                int64
 	usage                                                     accountUsage
 }
 
 func (r *ConditionalRegistration) indexKey() ReservationIndex {
-	return ReservationIndex{revision: r.Revision, account: r.Account, environment: r.Environment, day: r.Day,
+	return ReservationIndex{revision: r.Revision, basis: *r.AccountBasis, cash: r.CashAvailable, extra: r.extra, account: r.Account, environment: r.Environment, day: r.Day,
 		session: r.Session, generation: r.Generation, baseline: r.Condition.BaselineID, first: r.first, book: r.book}
 }
 
 func (i *ReservationIndex) matches(r *ConditionalRegistration) bool {
-	return i != nil && i.revision == r.Revision && i.account == r.Account && i.environment == r.Environment &&
+	return i != nil && r.AccountBasis != nil && i.basis == *r.AccountBasis && i.cash == r.CashAvailable &&
+		i.revision == r.Revision && i.account == r.Account && i.environment == r.Environment &&
 		i.session == r.Session && i.generation == r.Generation && i.day == r.Day && i.baseline == r.Condition.BaselineID &&
-		i.first == r.first && i.book == r.book
+		i.first != "" && i.book != "" && i.extra != ""
 }
 
 // ConfirmedIndex is called only after Complete committed the publication and
@@ -59,6 +62,20 @@ func (r *ConditionalRegistration) ConfirmedIndex() *ReservationIndex {
 	return &next
 }
 
+// These facts are not covered by currentBaselineRevisionTables. Compare
+// complete binary rows, including duplicate multiplicity, even on an index
+// hit. A miss uses the original book check; this digest is not persisted.
+const extraBookFacts = `(SELECT encode(sha256(coalesce(string_agg(int4send(kind)||digest,''::bytea ORDER BY kind,digest),''::bytea)),'hex')
+ FROM (
+ SELECT 1 AS kind,sha256(record_send(p)) AS digest FROM position_snapshots p
+ WHERE account_id=$1 AND trade_date=$2 AND snapshot_type='open'
+ UNION ALL SELECT 2,sha256(record_send(f)) FROM order_fee_records f WHERE account_id=$1 AND trade_date=$2
+ UNION ALL SELECT 3,sha256(record_send(f)) FROM performance_fee_rules f WHERE account_id=$1 AND status='active'
+ UNION ALL SELECT 4,sha256(record_send(ROW(stream_key,stream_id))) FROM raw_stream_messages
+ WHERE account_id=$1 AND stream_role='hb' AND parse_error IS NOT NULL
+ AND received_at>=($2::date::timestamp AT TIME ZONE 'Asia/Shanghai')
+ ) facts)`
+
 // Freeze non-attributable inputs at the first registration. Only orders
 // reserved against this exact window (and their fills) may move independently.
 // A new query, cash movement, fee observation or external trade requires a
@@ -71,6 +88,18 @@ func (r *ConditionalRegistration) accountExposure(ctx context.Context, tx *sql.T
 	}
 	var first, previous string
 	var outside bool
+	// prepare has fenced and checked the exact revision in this transaction.
+	// Only our own confirmed dispatch, publication and archive may have moved it.
+	if i := r.Previous; i.matches(r) {
+		err := tx.QueryRowContext(ctx, `SELECT `+extraBookFacts, r.Account, r.Day).Scan(&r.extra)
+		if err != nil {
+			return accountUsage{}, err
+		}
+		if i.extra == r.extra {
+			r.first, r.book = i.first, i.book
+			return i.usage, nil
+		}
+	}
 	err := tx.QueryRowContext(ctx, `WITH managed AS (
  SELECT command_id,gateway_order_id,prior_book FROM securities_reservations
  WHERE account_id=$1 AND trade_date=$2 AND condition->>'baseline_id'=$3 AND prior_book LIKE 'account.v1:%'
@@ -98,9 +127,9 @@ SELECT COALESCE((SELECT min(command_id)::text FROM managed),''),
  COALESCE((SELECT prior_book FROM managed ORDER BY command_id LIMIT 1),''),
  EXISTS(SELECT FROM others WHERE is_terminal IS NOT TRUE),
  'account.v1:'||encode(sha256(convert_to(jsonb_build_array($4::text,$5::text,$6::text,$7::text,
- (SELECT jsonb_agg(jsonb_build_array(kind,data) ORDER BY kind,data) FROM facts))::text,'UTF8')),'hex')`,
+ (SELECT jsonb_agg(jsonb_build_array(kind,data) ORDER BY kind,data) FROM facts))::text,'UTF8')),'hex'),`+extraBookFacts,
 		r.Account, r.Day, r.Condition.BaselineID, b.Epoch, b.AccountRevision, b.UnscopedRevision, r.CashAvailable).
-		Scan(&first, &previous, &outside, &r.book)
+		Scan(&first, &previous, &outside, &r.book, &r.extra)
 	if err != nil {
 		return accountUsage{}, err
 	}
@@ -122,9 +151,6 @@ SELECT COALESCE((SELECT min(command_id)::text FROM managed),''),
 		return accountUsage{}, ErrCurrentBaselineStale
 	}
 	r.first = first
-	if r.Previous.matches(r) {
-		return r.Previous.usage, nil
-	}
 	scope := CurrentBaselineScope{Environment: r.Environment, BrokerID: "huaxin", GatewayID: r.GatewayID,
 		AccountID: r.Account, TradeDate: strings.ReplaceAll(r.Day, "-", ""), CounterSessionID: r.Session, ConnectionGeneration: &r.Generation}
 	u, err := readAccountUsage(ctx, tx, scope, first)
