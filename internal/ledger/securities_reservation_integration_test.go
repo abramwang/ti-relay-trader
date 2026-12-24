@@ -137,12 +137,25 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 				if err != nil || receipt.Reservation.State != "unresolved" || receipt.Publication != "dispatch_unknown" || receipt.Order != payload {
 					t.Fatal(receipt, err)
 				}
-				if _, err := readAccountUsage(ctx, db, scope, record.ID); !errors.Is(err, ErrOrderCondition) {
-					t.Fatal("unknown dispatch allowed", err)
+				checkExposure := func(unconfirmed int64) {
+					t.Helper()
+					if err := CheckReservedOrder(ctx, db, id, ""); !errors.Is(err, ErrOrderCondition) {
+						t.Fatal("serial admission no longer blocked", err)
+					}
+					u, err := readAccountUsage(ctx, db, scope, record.ID)
+					s := u.securities[o.Symbol+".SH"]
+					if err != nil || u.openOrders != 1 || s.openOrders != 1 ||
+						u.unconfirmedOrders != unconfirmed || s.unconfirmedOrders != unconfirmed ||
+						side == "B" && strings.TrimRight(u.cashDebit, "0") != "124.4" ||
+						side == "S" && s.sellableDebit != o.OrderQty {
+						t.Fatal("unexpected original order exposure", u, err)
+					}
 				}
+				checkExposure(1)
 				if err = store.Complete(ctx, record, record.ID+"-0"); err != nil {
 					t.Fatal(err)
 				}
+				checkExposure(0)
 				receipt, err = store.LookupConditional(ctx, id, key)
 				if err != nil || receipt.StreamKey != stream || receipt.Reservation.State != "held" || receipt.Condition != proof.Condition ||
 					side == "B" && (receipt.Reservation.Resource != "cash" || strings.TrimRight(receipt.Reservation.Amount, "0") != "124.4") ||
@@ -174,15 +187,11 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 						t.Fatal("unconfirmed cancel treated as published", claim, e)
 					}
 				}
-				if _, err := readAccountUsage(ctx, db, scope, record.ID); !errors.Is(err, ErrOrderCondition) {
-					t.Fatal("unknown cancellation allowed", err)
-				}
+				checkExposure(1)
 				if err := store.Complete(ctx, c, c.ID+"-0"); err != nil {
 					t.Fatal(err)
 				}
-				if u, err := readAccountUsage(ctx, db, scope, record.ID); err != nil || u.securities[o.Symbol+".SH"].openOrders != 1 || u.openOrders != 1 {
-					t.Fatal("published cancellation released exposure", u, err)
-				}
+				checkExposure(0)
 				pub, err := store.LookupCancel(ctx, id, key)
 				if err != nil || pub.CommandID != c.ID || pub.MessageID != c.MessageID || pub.StreamKey != stream ||
 					pub.SubmitCommandID != record.ID || pub.Order.TradeDate != day || pub.Order.GatewayOrderID != o.GatewayOrderID ||

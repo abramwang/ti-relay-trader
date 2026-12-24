@@ -8,14 +8,16 @@ import (
 // Debits relative to the reconciled account state, not a balance or permission
 // to publish. No caller, strategy or basket owns a separate pool.
 type accountUsage struct {
-	cashDebit  string
-	openOrders int64
-	securities map[string]securityUsage
+	cashDebit         string
+	openOrders        int64
+	unconfirmedOrders int64
+	securities        map[string]securityUsage
 }
 
 type securityUsage struct {
-	sellableDebit int64
-	openOrders    int64
+	sellableDebit     int64
+	openOrders        int64
+	unconfirmedOrders int64
 }
 
 // firstID must be the server's first protected submit after reconciliation,
@@ -26,6 +28,8 @@ func readAccountUsage(ctx context.Context, q Queryer, scope CurrentBaselineScope
 	if firstID == "" || scope.validate() != nil {
 		return accountUsage{}, ErrOrderCondition
 	}
+	// Missing submit/cancel publication evidence marks the original order once,
+	// not one new trade per attempt. It never grants dispatch or retry rights.
 	// Retain full exposure while working (also during cancellation). After
 	// closure, charge executed buys at the limit plus the original fee budget.
 	// Never add sale proceeds or today's purchases to the starting resources.
@@ -33,16 +37,16 @@ func readAccountUsage(ctx context.Context, q Queryer, scope CurrentBaselineScope
  SELECT r.command_id, r.resource, r.amount, r.estimated_fee, o.limit_price,
  o.order_qty, o.cum_filled_qty, o.is_terminal, o.symbol, o.exchange,
  `+settled+` AS closed,
+ (p.stream_id IS NULL OR `+unresolvedCancel+`) AS unconfirmed,
  (i.environment=$3 AND r.trade_date=$4 AND r.counter_session_id=$5 AND r.connection_generation=$6
   AND i.stream_key=$7 AND i.action='order.submit'
-  AND p.stream_id IS NOT NULL AND NOT `+unresolvedCancel+`
   AND o.symbol=i.body_text::jsonb#>>'{payload,symbol}' AND o.exchange=i.body_text::jsonb#>>'{payload,exchange}'
   AND o.order_qty=(i.body_text::jsonb#>>'{payload,qty}')::bigint
   AND o.limit_price=(i.body_text::jsonb#>>'{payload,price}')::numeric
   AND ((o.trade_side='B' AND r.resource='cash') OR (o.trade_side='S' AND r.resource='sellable_qty'))
   AND o.cum_filled_qty BETWEEN 0 AND o.order_qty
   AND NOT EXISTS (SELECT FROM fills f WHERE f.account_id=r.account_id AND f.trade_date=r.trade_date
-   AND f.gateway_order_id=r.gateway_order_id AND (NULLIF(f.fill_id,'') IS NULL
+   AND f.gateway_order_id=r.gateway_order_id AND (NULLIF(f.fill_id,'') IS NULL OR f.fill_id LIKE 'relay-summary:%'
     OR (f.symbol,f.exchange,f.trade_side) IS DISTINCT FROM (o.symbol,o.exchange,o.trade_side)
     OR (o.trade_side='B' AND f.price>o.limit_price) OR (o.trade_side='S' AND f.price<o.limit_price)))) AS bound
  `+reservationJoin+`
@@ -60,7 +64,7 @@ SELECT GROUPING(symbol)=1, COALESCE(symbol,'') AS code, COALESCE(exchange,'') AS
  COALESCE(sum(CASE WHEN debit_qty=0 THEN 0 WHEN resource='sellable_qty' THEN estimated_fee
                    WHEN NOT closed THEN amount ELSE ceil((limit_price*debit_qty+estimated_fee)*100)/100 END),0)::text,
  COALESCE(sum(debit_qty) FILTER (WHERE resource='sellable_qty'),0),
- count(*) FILTER (WHERE NOT closed)
+ count(*) FILTER (WHERE NOT closed), count(*) FILTER (WHERE unconfirmed)
 FROM exposure GROUP BY GROUPING SETS ((), (symbol,exchange))`, scope.AccountID, firstID, scope.Environment,
 		scope.TradeDate, scope.CounterSessionID, *scope.ConnectionGeneration, currentBaselineStreamPrefix(scope)+":cmd.trade")
 	if err != nil {
@@ -73,11 +77,12 @@ FROM exposure GROUP BY GROUPING SETS ((), (symbol,exchange))`, scope.AccountID, 
 		var total, valid bool
 		var symbol, exchange, cash string
 		var s securityUsage
-		if err := rows.Scan(&total, &symbol, &exchange, &valid, &cash, &s.sellableDebit, &s.openOrders); err != nil {
+		if err := rows.Scan(&total, &symbol, &exchange, &valid, &cash, &s.sellableDebit, &s.openOrders, &s.unconfirmedOrders); err != nil {
 			return accountUsage{}, err
 		}
 		if total {
 			verified, u.cashDebit, u.openOrders = valid, cash, s.openOrders
+			u.unconfirmedOrders = s.unconfirmedOrders
 		} else {
 			u.securities[symbol+"."+exchange] = s
 		}

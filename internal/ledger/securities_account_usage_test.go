@@ -7,6 +7,8 @@ import (
 	"errors"
 	"math/big"
 	"testing"
+
+	"ti-relay-trader/internal/trading"
 )
 
 // Use the parity fixture's two published children. Only this transaction
@@ -104,6 +106,7 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 	proof.Revision = revisionNow(t, ctx, db, scope.AccountID)
 	proof.Condition.LedgerRevision = proof.Revision.AccountRevision
 	proof.Condition.ParentCommandID = ""
+	proof.Order.OrderQty, proof.Order.LeavesQty, proof.Request.Qty, proof.Sellable = 300, 300, 300, 300
 	in := makeIntent("other-sell", "independent")
 	rec, created, err := store.RegisterConditional(ctx, in, &proof)
 	if err != nil || !created {
@@ -116,16 +119,19 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 		t.Fatal(err)
 	}
 	u, err := readAccountUsage(ctx, db, scope, first)
-	if err != nil || u.openOrders != 1 || u.securities["510300.SH"].sellableDebit != 100 {
+	if err != nil || u.openOrders != 1 || u.securities["510300.SH"].sellableDebit != 300 {
 		t.Fatal("different basket omitted", u, err)
 	}
 	// Model overlapping sells of the same security from separate baskets.
 	execRevision(t, ctx, db, `UPDATE orders SET status='working',is_terminal=false,leaves_qty=order_qty,cancelled_qty=0
  WHERE account_id=$1 AND gateway_order_id='gw-S'`, scope.AccountID)
 	u, err = readAccountUsage(ctx, db, scope, first)
-	if err != nil || u.openOrders != 2 || u.securities["510300.SH"] != (securityUsage{sellableDebit: 200, openOrders: 2}) {
+	if err != nil || u.openOrders != 2 || u.securities["510300.SH"] != (securityUsage{sellableDebit: 400, openOrders: 2}) {
 		t.Fatal("sells did not share the account's inventory", u, err)
 	}
+	t.Run("late_fill_during_cancel", func(t *testing.T) {
+		checkLateFill(t, ctx, db, store, scope, first, proof.Order)
+	})
 	// An ordinary unreserved submit cannot be treated as zero consumption.
 	if _, created, err := store.Register(ctx, makeIntent("manual", "")); err != nil || !created {
 		t.Fatal("ordinary submit", err)
@@ -133,4 +139,60 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 	if _, err := readAccountUsage(ctx, db, scope, first); !errors.Is(err, ErrOrderCondition) {
 		t.Fatal("ordinary submit omitted", err)
 	}
+}
+
+func checkLateFill(t *testing.T, ctx context.Context, db *sql.DB, store *SecuritiesCommandStore, scope CurrentBaselineScope, first string, order trading.Order) {
+	t.Helper()
+	repo := NewRepository(db)
+	fill := func(id string, qty int64) {
+		t.Helper()
+		f := trading.Fill{AccountID: scope.AccountID, GatewayOrderID: order.GatewayOrderID, TradeDate: order.TradeDate,
+			Symbol: order.Symbol, Exchange: order.Exchange, TradeSide: order.TradeSide, Price: order.LimitPrice, FillID: id, Qty: qty}
+		if err := repo.InsertFill(ctx, f, StreamRef{}, SourceRef{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(debit, open int64) {
+		t.Helper()
+		u, err := readAccountUsage(ctx, db, scope, first)
+		// The other working sell retains 100 shares throughout.
+		want := securityUsage{sellableDebit: 100 + debit, openOrders: 1 + open}
+		if err != nil || u.securities["510300.SH"] != want {
+			t.Fatal("unexpected sell exposure", u, err)
+		}
+	}
+	execRevision(t, ctx, db, `UPDATE orders SET status='partially_filled',cum_filled_qty=100,leaves_qty=200
+ WHERE account_id=$1 AND gateway_order_id=$2`, scope.AccountID, order.GatewayOrderID)
+	fill("trade-100", 100)
+	cancel := trading.CancelOrderRequest{AccountID: scope.AccountID, GatewayOrderID: order.GatewayOrderID,
+		CancelID: "cancel-remainder", IdempotencyKey: "cancel-remainder-key"}
+	body, err := json.Marshal(map[string]any{"protocol": "relay.stream.v1", "message_type": "command",
+		"action": "order.cancel", "sent_at": order.CreatedAt, "payload": cancel, "message_id": "cancel-remainder-msg",
+		"idempotency_key": cancel.IdempotencyKey, "request_id": "cancel-remainder-req"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, created, err := store.Register(ctx, SecuritiesCommandIntent{Environment: scope.Environment, AccountID: scope.AccountID,
+		StreamKey: currentBaselineStreamPrefix(scope) + ":cmd.trade", Action: "order.cancel", MessageID: "cancel-remainder-msg",
+		IdempotencyKey: cancel.IdempotencyKey, Body: string(body)})
+	if err != nil || !created {
+		t.Fatal("cancel registration", err)
+	}
+	if err := store.Claim(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Complete(ctx, rec, rec.ID+"-0"); err != nil {
+		t.Fatal(err)
+	}
+	check(300, 1)
+	execRevision(t, ctx, db, `UPDATE orders SET status='cancelled',is_terminal=true,cum_filled_qty=150,cancelled_qty=150,leaves_qty=0
+ WHERE account_id=$1 AND gateway_order_id=$2`, scope.AccountID, order.GatewayOrderID)
+	fill("relay-summary:missing-detail", 50)
+	if _, err := readAccountUsage(ctx, db, scope, first); !errors.Is(err, ErrOrderCondition) {
+		t.Fatal("summary substituted for missing execution", err)
+	}
+	fill("trade-50", 50)
+	check(150, 0)
+	fill("trade-50", 50)
+	check(150, 0)
 }
