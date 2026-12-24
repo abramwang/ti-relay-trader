@@ -140,17 +140,28 @@ func (t *hxTerminal) apply(e hxRecord) {
 	}
 }
 
-func (t *hxTerminal) record(e hxRecord) error {
+// Only records at the same durability boundary share a sync. In particular,
+// the pre-dispatch record must be durable before publishing a command.
+func (t *hxTerminal) record(entries ...hxRecord) error {
 	if t.logErr != nil {
 		return t.logErr
 	}
-	e.At = timeutil.InBusinessLocation(time.Now())
-	e.Account = t.account
-	if json.NewEncoder(t.log).Encode(e) != nil || t.log.Sync() != nil {
+	encoder := json.NewEncoder(t.log)
+	for i := range entries {
+		entries[i].At = timeutil.InBusinessLocation(time.Now())
+		entries[i].Account = t.account
+		if encoder.Encode(entries[i]) != nil {
+			t.logErr = errHxAudit
+			return errHxAudit
+		}
+	}
+	if t.log.Sync() != nil {
 		t.logErr = errHxAudit
 		return errHxAudit
 	}
-	t.apply(e)
+	for _, e := range entries {
+		t.apply(e)
+	}
 	return nil
 }
 
@@ -304,9 +315,10 @@ func hxTargetKey(list []hxTarget) string {
 }
 
 type hxResult struct {
-	Target  string `json:"target"`
-	Status  string `json:"status"`
-	Message string `json:"message"`
+	monitoring []hxRecord
+	Target     string `json:"target"`
+	Status     string `json:"status"`
+	Message    string `json:"message"`
 }
 
 type hxResponse struct {

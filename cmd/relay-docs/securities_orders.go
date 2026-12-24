@@ -27,6 +27,7 @@ type hxCommand struct {
 	submitted        orderflow.SubmitOrderResult
 	cancelled        orderflow.CancelOrderResult
 	reservation      *ledger.ConditionalRegistration
+	monitoring       []hxRecord
 }
 
 var hxCommandID = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$`)
@@ -168,7 +169,9 @@ func (t *hxTerminal) executeSingle(ctx context.Context, cmd *hxCommand, account,
 		}
 		return err
 	}
-	t.note("交易", label+" · "+cmd.summary())
+	// Publication is already confirmed. An audit failure blocks the next
+	// send but must not turn this receipt into an invitation to retry.
+	t.record(append(cmd.monitoring, hxRecord{Category: "交易", Message: label + " · " + cmd.summary()})...)
 	return nil
 }
 

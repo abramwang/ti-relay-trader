@@ -175,9 +175,11 @@ func (t *hxTerminal) applyBatch(ctx context.Context, a hxAction, list []hxTarget
 		if result.Status != "sent" {
 			category = "错误"
 		}
-		if err := t.note(category, fmt.Sprintf("%s %s %s · %s", a.ID, a.Action, target.ID, result.Message)); err != nil {
+		entry := hxRecord{Category: category, Message: fmt.Sprintf("%s %s %s · %s", a.ID, a.Action, target.ID, result.Message)}
+		if err := t.record(append(result.monitoring, entry)...); err != nil {
 			return hxResponse{}, err
 		}
+		result.monitoring = nil
 		response.Results = append(response.Results, result)
 	}
 	name := map[string]string{"submit": "报单", "cancel": "撤单", "cancel-all": "一键撤单"}[a.Action]
@@ -192,7 +194,7 @@ func (t *hxTerminal) dispatch(ctx context.Context, sender config.Config, a hxAct
 		cmd.cancel = trading.CancelOrderRequest{AccountID: t.account, GatewayOrderID: target.ID, CancelID: req, IdempotencyKey: "cancel:" + t.account + ":" + req}
 	}
 	err := t.sendOrder(ctx, sender, &cmd)
-	result := hxResult{Target: target.ID, Status: "sent", Message: cmd.summary()}
+	result := hxResult{Target: target.ID, Status: "sent", Message: cmd.summary(), monitoring: cmd.monitoring}
 	if err != nil {
 		result.Status, result.Message = "blocked", err.Error()
 		if errors.Is(err, errHxChangedTarget) {
@@ -332,14 +334,14 @@ func (t *hxTerminal) sendOrder(ctx context.Context, sender config.Config, cmd *h
 	v, observed := cmd.reservation.PublishedTraffic(ctx, t.db, entry)
 	t.usage = cmd.reservation.ConfirmedIndex()
 	if cmd.reservation.BufferReached() {
-		t.note("监测", cmd.request+" · 触及资金缓冲（仅观测，未额外扣款）")
+		cmd.monitoring = append(cmd.monitoring, hxRecord{Category: "监测", Message: cmd.request + " · 触及资金缓冲（仅观测，未额外扣款）"})
 	}
 	if !observed {
 		v, err = t.scope().Snapshot(ctx, t.db)
 	}
 	if err == nil && v.Counts != nil {
 		c := v.Counts
-		t.note("监测", fmt.Sprintf("%s · 报单 %d，撤单 %d，单日申报 %d/%d，滚动 1 秒 %d/%d · %s", cmd.request, c.Orders, c.Cancels, c.Orders+c.Cancels, v.Limits.Daily, c.Second, v.Limits.Second, warning))
+		cmd.monitoring = append(cmd.monitoring, hxRecord{Category: "监测", Message: fmt.Sprintf("%s · 报单 %d，撤单 %d，单日申报 %d/%d，滚动 1 秒 %d/%d · %s", cmd.request, c.Orders, c.Cancels, c.Orders+c.Cancels, v.Limits.Daily, c.Second, v.Limits.Second, warning)})
 	}
 	return nil
 }

@@ -103,6 +103,45 @@ func TestHuaxinTerminalAudit(t *testing.T) {
 	}
 }
 
+func TestHuaxinTerminalPostPublicationAudit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terminal.log")
+	h := hxTerminal{account: "demo"}
+	if err := h.openLog(path); err != nil {
+		t.Fatal(err)
+	}
+	action := hxAction{ID: "operation", Action: "cancel-all"}
+	targets := []hxTarget{{ID: "one"}, {ID: "two"}}
+	result, err := h.applyBatch(t.Context(), action, targets, func(_ context.Context, i int, target hxTarget) hxResult {
+		if i > 0 && (len(h.records) != 2 || h.records[1].Category != "交易") {
+			t.Fatal("previous child audit not visible before dispatch")
+		}
+		return hxResult{Status: "sent", Target: target.ID, Message: "published",
+			monitoring: []hxRecord{{Category: "监测", Message: target.ID}}}
+	})
+	if err != nil || len(result.Results) != 2 || result.Results[0].monitoring != nil {
+		t.Fatal(result, err)
+	}
+	h.log.Close()
+	restarted := hxTerminal{account: h.account}
+	if err := restarted.openLog(path); err != nil {
+		t.Fatal(err)
+	}
+	restarted.log.Close()
+	if len(restarted.records) != 5 {
+		t.Fatal(restarted.records)
+	}
+	for i, target := range targets {
+		monitor, trade := restarted.records[2*i], restarted.records[2*i+1]
+		if monitor.Category != "监测" || monitor.Message != target.ID || trade.Category != "交易" || !strings.Contains(trade.Message, target.ID) {
+			t.Fatal(monitor, trade)
+		}
+	}
+	if err := restarted.record(hxRecord{Category: "监测"}, hxRecord{Category: "交易"}); err != errHxAudit ||
+		len(restarted.records) != 5 || restarted.logErr != errHxAudit {
+		t.Fatal("log failure did not latch", err)
+	}
+}
+
 func TestHuaxinTerminalBatchUnknown(t *testing.T) {
 	h := hxTerminal{account: "demo"}
 	if err := h.openLog(filepath.Join(t.TempDir(), "terminal.log")); err != nil {
