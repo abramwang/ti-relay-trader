@@ -24,6 +24,66 @@ import (
 	"ti-relay-trader/internal/traffic"
 )
 
+func orderTestHeartbeat(t *testing.T, h *hxTerminal, streams redisstream.Streams) string {
+	ctx, id := t.Context(), h.account
+	pulse := h.cache.XRevRangeN(ctx, streams.HB, "+", "-", 1).Val()[0]
+	ready := strings.NewReplacer("20261218", timeutil.Now().Format("20060102"), "hb-"+id, "ready-"+id,
+		`"protocol":`, `"counter_session_id":"s`+id+`","protocol":`).Replace(pulse.Values["body"].(string))
+	ready = strings.ReplaceAll(ready, `"trade_date":`, `"connection_generation":1,"trade_date":`)
+	return ready
+}
+
+func orderTestPublisher(t *testing.T, h *hxTerminal) func(string, string) {
+	ctx := t.Context()
+	repo := ledger.NewRepository(h.db)
+	put := func(key, body string) {
+		entry, err := h.cache.XAdd(ctx, &redis.XAddArgs{Stream: key, Values: map[string]any{"body": body}}).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitProfile(t, key, func() bool {
+			cp, err := repo.GetStreamCheckpoint(ctx, key)
+			return err == nil && cp.LastStreamID == entry
+		})
+	}
+	return put
+}
+
+func orderTestAsset(id string) string {
+	return fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"reply","message_id":"asset-%s","origin_message_id":"asset-query-serial-%s","request_id":"asset","produced_at":%q,"action":"account.asset.query","result_type":"asset_page","status":"completed","chunk":{"is_last":true},"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},"payload":{"account":{"account_id":%q,"cash_total":800,"cash_available":800,"net_asset":800}}}`, id, id, time.Now().Format(time.RFC3339Nano), id, id, id)
+}
+
+func checkDualSDKSeries(t *testing.T, a, b *hxTerminal) {
+	portal := testSecuritiesPortal(t, a, b)
+	meta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		security := r.URL.Query().Get("security_ids")
+		fmt.Fprint(w, strings.ReplaceAll(hxETFMeta, "515300.SH", security))
+	}))
+	defer meta.Close()
+	for _, h := range []*hxTerminal{a, b} {
+		portal.controls["test/"+h.account].grant.UnifiedOrders = true
+		var err error
+		h.market, err = market.NewMeridianClient(config.MarketConfig{BaseURL: meta.URL, TimeoutSeconds: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		streams := redisstream.NewStreams(h.receiver.Accounts[0].StreamPrefix)
+		put := orderTestPublisher(t, h)
+		put(streams.HB, orderTestHeartbeat(t, h, streams))
+		put(streams.Reply, orderTestAsset(h.account))
+		h.day = timeutil.Now().Format(time.DateOnly)
+	}
+	pair := a.account + "," + b.account
+	handler, err := portal.securitiesAPI(api.Dependencies{}, pair, pair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []*hxTerminal{a, b} {
+		setupAccountBook(t, h, true, true)
+	}
+	checkSDKThroughput(t, a, handler, a.day, b)
+}
+
 func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, protected func(*testing.T, *hxTerminal, http.Handler)) {
 	ctx, id := t.Context(), h.account
 	s := testSecuritiesPortal(t, h, other)
@@ -34,10 +94,7 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, protected func(*t
 		t.Fatal("trading without verified account")
 	}
 	streams := redisstream.NewStreams(h.receiver.Accounts[0].StreamPrefix)
-	pulse := h.cache.XRevRangeN(ctx, streams.HB, "+", "-", 1).Val()[0]
-	ready := strings.NewReplacer("20261218", timeutil.Now().Format("20060102"), "hb-"+id, "ready-"+id,
-		`"protocol":`, `"counter_session_id":"s`+id+`","protocol":`).Replace(pulse.Values["body"].(string))
-	ready = strings.ReplaceAll(ready, `"trade_date":`, `"connection_generation":1,"trade_date":`)
+	ready := orderTestHeartbeat(t, h, streams)
 	var reconnect atomic.Bool
 	loadSymbols := regexp.MustCompile(`^51[05][0-9]{3}\.SH$`)
 	meta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,16 +122,7 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, protected func(*t
 		t.Fatal("sender not isolated", err)
 	}
 	repo := ledger.NewRepository(h.db)
-	put := func(key, body string) {
-		entry, err := h.cache.XAdd(ctx, &redis.XAddArgs{Stream: key, Values: map[string]any{"body": body}}).Result()
-		if err != nil {
-			t.Fatal(err)
-		}
-		waitProfile(t, key, func() bool {
-			cp, err := repo.GetStreamCheckpoint(ctx, key)
-			return err == nil && cp.LastStreamID == entry
-		})
-	}
+	put := orderTestPublisher(t, h)
 	put(streams.HB, ready)
 	h.day = timeutil.Now().Format(time.DateOnly)
 	policy := func(paused bool) {
@@ -119,7 +167,7 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, protected func(*t
 	call(budget+"?day=20261222", "", "", 400)
 	call("/v1/accounts/"+other.account+"/order-traffic", "", "", 404)
 	if protected != nil {
-		put(streams.Reply, fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"reply","message_id":"asset-%s","origin_message_id":"asset-query-serial","request_id":"asset","produced_at":%q,"action":"account.asset.query","result_type":"asset_page","status":"completed","chunk":{"is_last":true},"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},"payload":{"account":{"account_id":%q,"cash_total":800,"cash_available":800,"net_asset":800}}}`, id, time.Now().Format(time.RFC3339Nano), id, id, id))
+		put(streams.Reply, orderTestAsset(id))
 		protected(t, h, handler)
 		return
 	}

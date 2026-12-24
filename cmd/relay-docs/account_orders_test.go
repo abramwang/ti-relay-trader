@@ -23,24 +23,26 @@ import (
 
 // Supply a verified starting view, not a broker. Exercise the real portal,
 // account lock, PG journal, Redis publisher and original-key recovery.
-func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
-	ctx, id := t.Context(), h.account
-	mutate := func(sql string, args ...any) {
+func bookMutation(t *testing.T, h *hxTerminal) func(string, ...any) {
+	return func(sql string, args ...any) {
 		t.Helper()
-		if _, err := h.db.ExecContext(ctx, sql, args...); err != nil {
+		if _, err := h.db.ExecContext(t.Context(), sql, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+func setupAccountBook(t *testing.T, h *hxTerminal, load, series bool) (accountbaseline.DayWindow, redisstream.HuaxinOrderTraffic) {
+	ctx, id := t.Context(), h.account
+	mutate := bookMutation(t, h)
 	mutate(`INSERT INTO performance_fee_rules
  (rule_id,account_id,version,status,effective_from,market,instrument_type,business_type,trade_side,commission_rate,minimum_commission)
- VALUES ('account-buy',$1,1,'active',current_date-2,'SH','etf','S','B',0.00005,0.1)`, id)
+ VALUES ('account-buy-'||$1::text,$1,1,'active',current_date-2,'SH','etf','S','B',0.00005,0.1)`, id)
 	policy, err := h.scope().Snapshot(ctx, h.db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	policy.Policy.Limits = traffic.Limits{Daily: 20, Second: 20, CancelBP: 10000}
-	series := os.Getenv("RELAY_TEST_ORDER_SERIES") == "1"
-	load := os.Getenv("RELAY_TEST_ACCOUNT_LOAD") == "1" || series
 	if load {
 		policy.Policy.Limits = traffic.Limits{Daily: 104, Second: 100, CancelBP: 10000}
 		if series {
@@ -75,7 +77,7 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	}
 	var w accountbaseline.DayWindow
 	m := &w.Manifest
-	m.BaselineID = "ab-managed"
+	m.BaselineID = "ab-managed-" + id
 	m.RevisionEvidence = &v.Revision
 	m.Scope = ledger.CurrentBaselineScope{Environment: "test", BrokerID: "huaxin", GatewayID: id, AccountID: id,
 		CounterSessionID: v.Session, ConnectionGeneration: &v.Generation, TradeDate: strings.ReplaceAll(v.TradeDate, "-", "")}
@@ -90,6 +92,15 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 		}
 	}
 	h.window.Store(&w)
+	return w, v
+}
+
+func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
+	ctx, id := t.Context(), h.account
+	mutate := bookMutation(t, h)
+	series := os.Getenv("RELAY_TEST_ORDER_SERIES") == "1"
+	load := os.Getenv("RELAY_TEST_ACCOUNT_LOAD") == "1" || series
+	w, v := setupAccountBook(t, h, load, series)
 	streams := redisstream.NewStreams(h.receiver.Accounts[0].StreamPrefix)
 	initial := h.cache.XLen(ctx, streams.CmdQuery).Val()
 	order := func(key, symbol string) trading.SubmitOrderRequest {
@@ -182,7 +193,7 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	res := post(a, "test")
 	var receipt struct{ Data ledger.ConditionalReceipt }
 	if res.Code != 202 || json.Unmarshal(res.Body.Bytes(), &receipt) != nil || !receipt.Data.AccountManaged ||
-		receipt.Data.Condition.FeeRuleID != "account-buy" || receipt.Data.Publication != "published" {
+		receipt.Data.Condition.FeeRuleID != "account-buy-"+id || receipt.Data.Publication != "published" {
 		t.Fatal(res.Code, res.Body)
 	}
 	if !slices.ContainsFunc(h.records, func(e hxRecord) bool { return e.Category == "监测" && strings.Contains(e.Message, "达到 1 笔/s") }) {
@@ -233,11 +244,11 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	mutate("DELETE FROM position_snapshots WHERE account_id=$1 AND symbol='600998'", id)
 	// Fee rules are outside the account revision trigger set. An otherwise
 	// exact projection hit must still reject a change before publication.
-	mutate(`UPDATE performance_fee_rules SET minimum_commission=0.09 WHERE rule_id='account-buy'`)
+	mutate(`UPDATE performance_fee_rules SET minimum_commission=0.09 WHERE rule_id='account-buy-'||$1::text`, id)
 	if res := post(order("changed-fee", "510300"), "test"); res.Code != 409 {
 		t.Fatal("changed fee schedule", res.Code, res.Body)
 	}
-	mutate(`UPDATE performance_fee_rules SET minimum_commission=0.1 WHERE rule_id='account-buy'`)
+	mutate(`UPDATE performance_fee_rules SET minimum_commission=0.1 WHERE rule_id='account-buy-'||$1::text`, id)
 	h.window.Store(nil)
 	h.usage = nil
 	if err = h.resumeReservations(store); err != nil {
@@ -334,7 +345,14 @@ func seriesSize() int {
 	return 208
 }
 
-func checkSDKThroughput(t *testing.T, h *hxTerminal, handler http.Handler, day string) {
+func checkSDKThroughput(t *testing.T, h *hxTerminal, handler http.Handler, day string, more ...*hxTerminal) {
+	accounts := []string{h.account}
+	byAccount := map[string]*hxTerminal{h.account: h}
+	terminals := append([]*hxTerminal{h}, more...)
+	for _, a := range more {
+		accounts = append(accounts, a.account)
+		byAccount[a.account] = a
+	}
 	t.Helper()
 	if os.Getenv("RELAY_TEST_SQL_PROFILE") == "1" {
 		if _, err := h.db.ExecContext(t.Context(), "CREATE EXTENSION pg_stat_statements; SELECT pg_stat_statements_reset()"); err != nil {
@@ -365,7 +383,10 @@ func checkSDKThroughput(t *testing.T, h *hxTerminal, handler http.Handler, day s
 		}()
 	}
 	reports := os.Getenv("RELAY_TEST_ORDER_REPORTS") == "1"
-	if os.Getenv("RELAY_TEST_ORDER_REFRESH") == "1" {
+	for _, h := range terminals {
+		if os.Getenv("RELAY_TEST_ORDER_REFRESH") != "1" {
+			break
+		}
 		stop := make(chan struct{})
 		done := make(chan int)
 		go func() {
@@ -399,9 +420,15 @@ func checkSDKThroughput(t *testing.T, h *hxTerminal, handler http.Handler, day s
 					w.WriteHeader(500)
 					return
 				}
-				result, err := h.db.ExecContext(r.Context(), `UPDATE orders SET status='working',gateway_status='working',
+				owner := byAccount[v.Data.AccountID]
+				if owner == nil || v.Data.Order.AccountID != owner.account {
+					t.Error("unknown receipt account")
+					w.WriteHeader(500)
+					return
+				}
+				result, err := owner.db.ExecContext(r.Context(), `UPDATE orders SET status='working',gateway_status='working',
  adapter_context=jsonb_build_object('counter_session_id',$3::text)
- WHERE account_id=$1 AND gateway_order_id=$2 AND is_terminal=false`, h.account, v.Data.Order.GatewayOrderID, v.Data.CounterSessionID)
+ WHERE account_id=$1 AND gateway_order_id=$2 AND is_terminal=false`, v.Data.AccountID, v.Data.Order.GatewayOrderID, v.Data.CounterSessionID)
 				if err != nil {
 					t.Error(err)
 					w.WriteHeader(500)
@@ -423,36 +450,95 @@ func checkSDKThroughput(t *testing.T, h *hxTerminal, handler http.Handler, day s
 import sys,time,urllib.request
 sys.path.insert(0,"../../sdk/python")
 from relay_sdk import RelayClient
-c=RelayClient(sys.argv[1],account_id=sys.argv[2],opener=urllib.request.build_opener(urllib.request.ProxyHandler({})))
-count=int(sys.argv[4])
-rate=int(sys.argv[5] or (40 if count>208 else 0))
-assert rate in (0,40,50,100)
-orders=[dict(symbol=str(510300+i%52),exchange="SH",trade_side="B",price=1.243,qty=100,offset_type="O",
-             trade_date=sys.argv[3],gateway_order_id=f"load-{i}",idempotency_key=f"intent-{i}") for i in range(count)]
-times=[]
-def received(i,r):
-    assert i==len(times) and r.raw["publication"]=="published" and not r.replayed
-    times.append(time.perf_counter())
-    if rate and i+1<count:
-        time.sleep(max(0,start+(i+1)/rate-time.perf_counter()))
-start=time.perf_counter()
-result=c.submit_orders(orders,expected_environment="test",on_receipt=received)
-elapsed=time.perf_counter()-start
-assert len(result)==len(times)==len({r.message_id for r in result})==len({r.raw["stream_id"] for r in result})==len(orders)
-ms=sorted((b-a)*1000 for a,b in zip([start]+times,times))
-if rate:
-    # Serial SDK: lag against intended receipt deadlines, not a server queue.
-    lag=sorted(max(0,(t-start-(i+1)/rate)*1000) for i,t in enumerate(times))
-    print(f"target {rate}/s, receipt schedule lag P95/max {lag[int(count*.95)]:.1f}/{lag[-1]:.1f}ms")
-print(f"SDK 52 symbols / {count} published: {elapsed:.3f}s, {len(result)/elapsed:.2f}/s, P50/95/99 {ms[count//2-1]:.1f}/{ms[int(count*.95)]:.1f}/{ms[int(count*.99)]:.1f}ms, per 52: "+
-      ", ".join(f"{52/(times[i+51]-(times[i-1] if i else start)):.2f}/s" for i in range(0,count,52)))
-slow=max(b-a for a,b in zip([start]+times,times[51:]))
-print(f"slowest rolling 52: {slow:.3f}s ({52/slow:.2f}/s)")
-assert slow<=2.6 and len(result)/elapsed >= 20, "SDK publication throughput below 20 orders/s"
-`, srv.URL, h.account, day, strconv.Itoa(seriesSize()), os.Getenv("RELAY_TEST_TARGET_RATE"))
+import concurrent.futures, threading
+accounts=sys.argv[2].split(",")
+barrier=threading.Barrier(len(accounts))
+def publish(account):
+    c=RelayClient(sys.argv[1],account_id=account,opener=urllib.request.build_opener(urllib.request.ProxyHandler({})))
+    count=int(sys.argv[4])
+    rate=int(sys.argv[5] or (40 if count>208 else 0))
+    assert rate in (0,40,50,100)
+    orders=[dict(symbol=str(510300+i%52),exchange="SH",trade_side="B",price=1.243,qty=100,offset_type="O",
+                 trade_date=sys.argv[3],gateway_order_id=f"load-{i}",idempotency_key=f"intent-{i}") for i in range(count)]
+    times=[]
+    def received(i,r):
+        assert i==len(times) and r.raw["publication"]=="published" and not r.replayed
+        assert r.raw["account_id"]==account and r.raw["counter_session_id"]=="s"+account
+        times.append(time.perf_counter())
+        if rate and i+1<count:
+            time.sleep(max(0,start+(i+1)/rate-time.perf_counter()))
+    barrier.wait(timeout=10)
+    start=time.perf_counter()
+    result=c.submit_orders(orders,expected_environment="test",on_receipt=received)
+    elapsed=time.perf_counter()-start
+    assert len(result)==len(times)==len({r.message_id for r in result})==len({r.raw["stream_id"] for r in result})==len(orders)
+    ms=sorted((b-a)*1000 for a,b in zip([start]+times,times))
+    if rate:
+        # Serial SDK: lag against intended receipt deadlines, not a server queue.
+        lag=sorted(max(0,(t-start-(i+1)/rate)*1000) for i,t in enumerate(times))
+        print(f"target {rate}/s, receipt schedule lag P95/max {lag[int(count*.95)]:.1f}/{lag[-1]:.1f}ms")
+    print(f"SDK {account} 52 symbols / {count} published: {elapsed:.3f}s, {len(result)/elapsed:.2f}/s, P50/95/99 {ms[count//2-1]:.1f}/{ms[int(count*.95)]:.1f}/{ms[int(count*.99)]:.1f}ms, per 52: "+
+          ", ".join(f"{52/(times[i+51]-(times[i-1] if i else start)):.2f}/s" for i in range(0,count,52)))
+    slow=max(b-a for a,b in zip([start]+times,times[51:]))
+    print(f"{account} slowest rolling 52: {slow:.3f}s ({52/slow:.2f}/s)")
+    if slow>2.6 or len(result)/elapsed<20:
+        print("below minimum:",account)
+    return start,times[-1],{r.message_id for r in result}
+if len(accounts)==1:
+    publish(accounts[0])
+else:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(accounts)) as pool:
+        runs=list(pool.map(publish,accounts))
+    assert max(r[0] for r in runs)<min(r[1] for r in runs)
+    n=len(accounts)*int(sys.argv[4])
+    assert len(set.union(*(r[2] for r in runs)))==n
+    elapsed=max(r[1] for r in runs)-min(r[0] for r in runs)
+    print(f"concurrent {len(accounts)} accounts: {n} published in {elapsed:.3f}s, {n/elapsed:.2f}/s")
+`, srv.URL, strings.Join(accounts, ","), day, strconv.Itoa(seriesSize()), os.Getenv("RELAY_TEST_TARGET_RATE"))
 	output, err := probe.CombinedOutput()
 	if err != nil {
 		t.Fatal(err, string(output))
 	}
 	t.Log(string(output))
+	if strings.Contains(string(output), "below minimum:") {
+		t.Error("SDK publication throughput below 20 orders/s")
+	}
+	for _, a := range terminals {
+		streams := redisstream.NewStreams(a.receiver.Accounts[0].StreamPrefix)
+		entries, err := a.cache.XRange(t.Context(), streams.CmdTrade, "-", "+").Result()
+		if err != nil || len(entries) != seriesSize() || a.cache.XLen(t.Context(), streams.CmdQuery).Val() != 0 {
+			t.Fatal("unexpected command streams", a.account, len(entries), err)
+		}
+		// Command routing is physical. Match every Stream entry against the
+		// immutable registration and publication for this account.
+		rows, err := a.db.QueryContext(t.Context(), `SELECT p.stream_id,i.body_text FROM securities_command_intents i
+			JOIN securities_command_publications p USING(command_id,account_id)
+			WHERE i.environment='test' AND i.account_id=$1 AND i.stream_key=$2 AND i.action='order.submit'`, a.account, streams.CmdTrade)
+		if err != nil {
+			t.Fatal(err)
+		}
+		registered := make(map[string]string, len(entries))
+		for rows.Next() {
+			var id, body string
+			if err := rows.Scan(&id, &body); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			registered[id] = body
+		}
+		rows.Close()
+		if rows.Err() != nil || len(registered) != len(entries) {
+			t.Fatal("publication count mismatch", a.account, rows.Err())
+		}
+		for i, m := range entries {
+			raw := m.Values["body"].(string)
+			var cmd struct {
+				Payload trading.SubmitOrderRequest `json:"payload"`
+			}
+			if err := json.Unmarshal([]byte(raw), &cmd); err != nil || registered[m.ID] != raw ||
+				cmd.Payload.AccountID != a.account || cmd.Payload.GatewayOrderID != fmt.Sprintf("load-%d", i) {
+				t.Fatalf("wrong account, bytes or sequence on %s at %d: %v", a.account, i, err)
+			}
+		}
+	}
 }

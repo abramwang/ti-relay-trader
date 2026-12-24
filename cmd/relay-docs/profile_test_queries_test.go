@@ -269,6 +269,24 @@ accounts:
 	t.Run("account_orders", func(t *testing.T) {
 		h := terminal(start("00000006", false))
 		h.senderFile = senderFiles[h.account]
+		if os.Getenv("RELAY_TEST_DUAL_ACCOUNTS") == "1" {
+			if os.Getenv("RELAY_TEST_ORDER_SERIES") != "1" {
+				t.Fatal("dual account test requires the SDK series")
+			}
+			second := terminal(start("00000007", false))
+			second.senderFile = senderFiles[second.account]
+			for _, a := range []*hxTerminal{h, second} {
+				pool, err := sql.Open("pgx", dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pool.SetMaxOpenConns(8)
+				t.Cleanup(func() { pool.Close() })
+				a.db = pool
+			}
+			checkDualSDKSeries(t, h, second)
+			return
+		}
 		checkSecuritiesOrders(t, h, anytime, checkAccountOrders)
 	})
 	t.Run("indexed_query_replay", func(t *testing.T) {
