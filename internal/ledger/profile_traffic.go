@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"ti-relay-trader/internal/traffic"
@@ -36,6 +37,63 @@ type submissionFlow struct {
 	active   int64
 	policy   traffic.Policy
 	reused   bool
+}
+
+// TrafficView only remembers a complete *read*. It is not used to authorize
+// a registration. An older concurrent read can at worst cause a cache miss.
+type TrafficView struct{ last atomic.Pointer[trafficSample] }
+type trafficSample struct {
+	revision              CurrentBaselineRevisionEvidence
+	day, account, session string
+	generation, active    int64
+	window                *traffic.Window
+}
+
+const cleanTradeStream = `NOT EXISTS (SELECT FROM raw_stream_messages WHERE stream_key=$1
+			AND stream_key LIKE 'relay:test:v1:huaxin:%:cmd.trade'
+			AND (stream_key IS DISTINCT FROM 'relay:test:v1:huaxin:'||account_id||':cmd.trade'
+				OR parse_error IS NOT NULL OR direction IS DISTINCT FROM 'in'
+				OR stream_role IS DISTINCT FROM 'cmd.trade' OR action IS NULL))`
+
+func (q *TestReceiptQuery) ViewTraffic(ctx context.Context, day, session string, generation int64, view *TrafficView) (OrderTraffic, error) {
+	if view == nil || session == "" || generation <= 0 {
+		return q.OrderTraffic(ctx, day)
+	}
+	if q.writable || q.stream != "relay:test:v1:huaxin:"+q.account+":cmd.query" {
+		return OrderTraffic{}, ErrLedgerCaptureBinding
+	}
+	s := view.last.Load()
+	if s != nil && s.day == day && s.account == q.account && s.session == session && s.generation == generation {
+		rev, e := q.BaselineRevision(ctx)
+		if e != nil {
+			return OrderTraffic{}, e
+		}
+		if rev == s.revision {
+			var at time.Time
+			var clean bool
+			e = q.tx.QueryRowContext(ctx, "SELECT transaction_timestamp(),"+cleanTradeStream, "relay:test:v1:huaxin:"+q.account+":cmd.trade").Scan(&at, &clean)
+			if e != nil {
+				return OrderTraffic{}, e
+			}
+			scope := traffic.Scope{Environment: "test", Account: q.account, Day: day, CounterTradeDate: true}
+			if n := s.window.At(scope, at); clean && n != nil {
+				p, err := scope.ReadPolicy(ctx, q.tx)
+				if err != nil || p.Revision <= 0 {
+					return OrderTraffic{}, traffic.ErrUnavailable
+				}
+				left := p.Limits.Remaining(*n)
+				return OrderTraffic{PolicyRevision: p.Revision, Paused: p.Paused, Limits: p.Limits, SampledAt: at,
+					Revision: rev, Counts: n, Remaining: &left, ActiveOrders: s.active, Complete: true, Reasons: []string{}}, nil
+			}
+		}
+	}
+	var sample trafficSample
+	out, err := q.readTraffic(ctx, day, nil, &sample)
+	if err == nil && out.Complete {
+		sample.session, sample.generation = session, generation
+		view.last.Store(&sample)
+	}
+	return out, err
 }
 
 // DisplayTraffic may age the last confirmed window on an unchanged ledger.
@@ -82,13 +140,9 @@ func (q *TestReceiptQuery) reuseFlow(ctx context.Context, r *ConditionalRegistra
 	err := q.tx.QueryRowContext(ctx, `SELECT transaction_timestamp(),
 		(v.revision=$2 OR (v.source_table='orders' AND v.source_operation='UPDATE'))
 		AND coalesce((to_jsonb(v)->>'exposure_changes')::bigint,0)=$3
-		AND NOT EXISTS (SELECT FROM raw_stream_messages WHERE stream_key=$4
-			AND stream_key LIKE 'relay:test:v1:huaxin:%:cmd.trade'
-			AND (stream_key IS DISTINCT FROM 'relay:test:v1:huaxin:'||account_id||':cmd.trade'
-				OR parse_error IS NOT NULL OR direction IS DISTINCT FROM 'in'
-				OR stream_role IS DISTINCT FROM 'cmd.trade' OR action IS NULL))
-		FROM account_baseline_revisions v WHERE account_id=$1`, q.account, before, i.exposureChanges,
-		"relay:test:v1:huaxin:"+q.account+":cmd.trade").Scan(&at, &ok)
+		AND `+cleanTradeStream+`
+		FROM account_baseline_revisions v WHERE account_id=$4`, "relay:test:v1:huaxin:"+q.account+":cmd.trade", before, i.exposureChanges,
+		q.account).Scan(&at, &ok)
 	if err != nil || !ok {
 		return nil, time.Time{}, err
 	}
@@ -99,6 +153,10 @@ func (q *TestReceiptQuery) reuseFlow(ctx context.Context, r *ConditionalRegistra
 }
 
 func (q *TestReceiptQuery) SubmissionTraffic(ctx context.Context, day string, r *ConditionalRegistration) (OrderTraffic, error) {
+	return q.readTraffic(ctx, day, r, nil)
+}
+
+func (q *TestReceiptQuery) readTraffic(ctx context.Context, day string, r *ConditionalRegistration, sample *trafficSample) (OrderTraffic, error) {
 	var out OrderTraffic
 	if q.writable || q.stream != "relay:test:v1:huaxin:"+q.account+":cmd.query" {
 		return out, ErrLedgerCaptureBinding
@@ -167,6 +225,9 @@ func (q *TestReceiptQuery) SubmissionTraffic(ctx context.Context, day string, r 
 	}
 	out.Complete = len(out.Reasons) == 0
 	if out.Complete {
+		if sample != nil {
+			*sample = trafficSample{revision: revision, day: day, account: q.account, window: window, active: out.ActiveOrders}
+		}
 		if r != nil {
 			r.flow = &submissionFlow{window: window, revision: revision, active: out.ActiveOrders, policy: p}
 		}

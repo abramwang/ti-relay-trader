@@ -181,17 +181,24 @@ func CheckHuaxinTerminalIntake(ctx context.Context, db *sql.DB, conn *redis.Conn
 		return ledger.ErrLedgerCaptureBinding
 	}
 	defer q.Close()
-	return checkTerminalIntake(ctx, q, conn, a, binding, nil)
+	return checkTerminalIntake(ctx, q, conn, a, binding, nil, nil)
 }
 
-func checkTerminalIntake(ctx context.Context, q *ledger.TestReceiptQuery, conn *redis.Conn, a config.AccountRouteConfig, binding string, observed *HuaxinTerminalState) error {
+func checkTerminalIntake(ctx context.Context, q *ledger.TestReceiptQuery, conn *redis.Conn, a config.AccountRouteConfig, binding string, observed *HuaxinTerminalState, tail *ledger.ProfileBoundary) error {
 	s := NewStreams(a.StreamPrefix)
 	keys := []string{s.HB, s.Reply, s.Event}
-	bounds, err := q.Boundaries(ctx, keys)
+	read := keys
+	if tail != nil {
+		read = append(read, s.CmdTrade)
+	}
+	bounds, err := q.Boundaries(ctx, read)
 	if err != nil {
 		return ledger.ErrLedgerCaptureBinding
 	}
 	pipe := conn.Pipeline()
+	if tail != nil {
+		*tail = bounds[s.CmdTrade]
+	}
 	anchors := make(map[string]*redis.XMessageSliceCmd, len(keys))
 	for _, key := range keys {
 		b := bounds[key]
@@ -255,6 +262,14 @@ func ReadHuaxinOrderTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, c
 }
 
 func ReadHuaxinSubmissionTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error, registration *ledger.ConditionalRegistration) (HuaxinOrderTraffic, error) {
+	return readHuaxinTraffic(ctx, db, conn, cfg, account, verify, registration, nil)
+}
+
+func ReadHuaxinTrafficView(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error, view *ledger.TrafficView) (HuaxinOrderTraffic, error) {
+	return readHuaxinTraffic(ctx, db, conn, cfg, account, verify, nil, view)
+}
+
+func readHuaxinTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error, registration *ledger.ConditionalRegistration, view *ledger.TrafficView) (HuaxinOrderTraffic, error) {
 	var result HuaxinOrderTraffic
 	a, ok := cfg.ProfileJobAccount(account, false)
 	if !ok || a.CounterTradeDate || db == nil {
@@ -269,20 +284,22 @@ func ReadHuaxinSubmissionTraffic(ctx context.Context, db *sql.DB, conn *redis.Co
 		return result, err
 	}
 	defer q.Close()
-	if err := checkTerminalIntake(ctx, q, conn, a, first.binding, &first); err != nil {
+	var tail ledger.ProfileBoundary
+	if err := checkTerminalIntake(ctx, q, conn, a, first.binding, &first, &tail); err != nil {
 		return result, err
 	}
-	stats, err := q.SubmissionTraffic(ctx, first.TradeDate, registration)
+	var stats ledger.OrderTraffic
+	if view != nil {
+		stats, err = q.ViewTraffic(ctx, first.TradeDate, first.Session, first.Generation, view)
+	} else {
+		stats, err = q.SubmissionTraffic(ctx, first.TradeDate, registration)
+	}
 	if err != nil {
 		return result, err
 	}
 	// Detect an XADD ahead of the archive, including a legacy publisher
 	// without a command intent. A consumer ACK is not publication evidence.
 	key := a.StreamPrefix + ":cmd.trade"
-	tail, err := q.Boundary(ctx, key)
-	if err != nil {
-		return result, err
-	}
 	info, err := conn.XInfoStream(ctx, key).Result()
 	if err != nil {
 		return result, ledger.ErrLedgerCaptureBinding

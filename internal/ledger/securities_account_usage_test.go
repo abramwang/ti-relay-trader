@@ -113,6 +113,7 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 	proof.BasisValidUntil = proof.ValidUntil
 	proof.Sellable = 400
 	proof.StartingSellable = map[string]int64{"510300.SH": 400}
+	var view TrafficView
 	observe := func() {
 		t.Helper()
 		if scope.Environment != "test" {
@@ -127,6 +128,12 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 		full, err := q.OrderTraffic(ctx, proof.Day)
 		if err != nil || !full.Complete {
 			t.Fatal("full traffic", err, full)
+		}
+		for read := 0; read < 2; read++ {
+			display, err := q.ViewTraffic(ctx, proof.Day, proof.Session, proof.Generation, &view)
+			if err != nil || !reflect.DeepEqual(full, display) {
+				t.Fatal("traffic view diverged", read, err, full, display)
+			}
 		}
 		indexed, err := q.SubmissionTraffic(ctx, proof.Day, &proof)
 		if err != nil || !reflect.DeepEqual(full, indexed) {

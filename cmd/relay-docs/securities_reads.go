@@ -85,11 +85,12 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 			if _, err := huaxin.Sender(h.senderFile, h.receiver); err != nil {
 				return nil, err
 			}
+			var view ledger.TrafficView
 			p.Trading = &api.SecuritiesTrading{Account: id, Orders: h,
 				Traffic: func(ctx context.Context, account string) (redisstream.HuaxinOrderTraffic, error) {
 					conn := h.cache.Conn()
 					defer conn.Close()
-					return redisstream.ReadHuaxinOrderTraffic(ctx, h.db, conn, h.receiver, account, h.verify)
+					return redisstream.ReadHuaxinTrafficView(ctx, h.db, conn, h.receiver, account, h.verify, &view)
 				},
 			}
 			if err := h.db.QueryRow(`SELECT to_regclass('securities_reservations') IS NOT NULL`).Scan(&h.conditional); err != nil {
