@@ -243,11 +243,16 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
 		(r.InstrumentType != "stock" && r.InstrumentType != "etf") || !time.Now().Before(r.ValidUntil) {
 		return ErrOrderCondition
 	}
-	if err := checkCurrentBaselineRevisionForPublication(ctx, tx, r.Account, &r.Revision); err != nil {
+	// registerIntent holds the baseline locks and has checked all command
+	// observers on this transaction. Check the remaining source observers.
+	actual, err := readTrackedRevision(ctx, tx, r.Account)
+	if err != nil {
 		return err
 	}
+	if actual != r.Revision {
+		return ErrCurrentBaselineStale
+	}
 	usage := accountUsage{cashDebit: "0"}
-	var err error
 	if r.AccountBasis != nil {
 		r.first, r.registeredRevision, r.totalDebit = "", "", ""
 		usage, err = r.accountExposure(ctx, tx)

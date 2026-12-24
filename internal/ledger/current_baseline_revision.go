@@ -95,14 +95,19 @@ FROM account_baseline_revision_epoch WHERE singleton`, account).Scan(&r.Epoch, &
 	return r, nil
 }
 
+func lockBaselinePublication(ctx context.Context, tx *sql.Tx, account string) error {
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('relay.account-baseline:',0))`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('relay.account-baseline:' || $1,0))`, account)
+	return err
+}
+
 func checkCurrentBaselineRevisionForPublication(ctx context.Context, tx *sql.Tx, account string, expected *CurrentBaselineRevisionEvidence) error {
 	if expected == nil {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('relay.account-baseline:',0))`); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('relay.account-baseline:' || $1,0))`, account); err != nil {
+	if err := lockBaselinePublication(ctx, tx, account); err != nil {
 		return err
 	}
 	actual, err := readCurrentBaselineRevision(ctx, tx, account)

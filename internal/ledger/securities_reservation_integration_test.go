@@ -166,6 +166,12 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 				if err = store.Complete(ctx, record, record.ID+"-0"); err != nil {
 					t.Fatal(err)
 				}
+				if err = store.Complete(ctx, record, record.ID+"-0"); err != nil {
+					t.Fatal("identical publication", err)
+				}
+				if err = store.Complete(ctx, record, record.ID+"-1"); !errors.Is(err, ErrSecuritiesCommandConflict) {
+					t.Fatal("changed publication", err)
+				}
 				checkExposure(0)
 				receipt, err = store.LookupConditional(ctx, id, key)
 				if err != nil || receipt.StreamKey != stream || receipt.Reservation.State != "held" || receipt.Condition != proof.Condition ||
@@ -187,6 +193,24 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 				c, created, err := store.Register(ctx, in)
 				if err != nil || !created {
 					t.Fatal("cancel registration", err)
+				}
+				if original, again, e := store.Register(ctx, in); e != nil || again || original.ID != c.ID || original.Body != c.Body {
+					t.Fatal("cancel replay", again, e)
+				}
+				alias := in
+				alias.MessageID = record.MessageID
+				var envelope map[string]json.RawMessage
+				if err = json.Unmarshal(raw, &envelope); err != nil {
+					t.Fatal(err)
+				}
+				envelope["message_id"], _ = json.Marshal(alias.MessageID)
+				other, err := json.Marshal(envelope)
+				if err != nil {
+					t.Fatal(err)
+				}
+				alias.Body = string(other)
+				if _, again, e := store.Register(ctx, alias); again || !errors.Is(e, ErrSecuritiesCommandConflict) {
+					t.Fatal("cancel borrowed the submit message ID", again, e)
 				}
 				for _, claim := range []bool{false, true} {
 					if claim {

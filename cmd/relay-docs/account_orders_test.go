@@ -416,25 +416,31 @@ sys.path.insert(0,"../../sdk/python")
 from relay_sdk import RelayClient
 c=RelayClient(sys.argv[1],account_id=sys.argv[2],opener=urllib.request.build_opener(urllib.request.ProxyHandler({})))
 count=int(sys.argv[4])
+rate=int(sys.argv[5] or (40 if count>208 else 0))
+assert rate in (0,40,50,100)
 orders=[dict(symbol=str(510300+i%52),exchange="SH",trade_side="B",price=1.243,qty=100,offset_type="O",
              trade_date=sys.argv[3],gateway_order_id=f"load-{i}",idempotency_key=f"intent-{i}") for i in range(count)]
 times=[]
 def received(i,r):
     assert i==len(times) and r.raw["publication"]=="published" and not r.replayed
     times.append(time.perf_counter())
-    if count>208:
-        time.sleep(max(0,start+(i+1)/40-time.perf_counter()))
+    if rate and i+1<count:
+        time.sleep(max(0,start+(i+1)/rate-time.perf_counter()))
 start=time.perf_counter()
 result=c.submit_orders(orders,expected_environment="test",on_receipt=received)
 elapsed=time.perf_counter()-start
 assert len(result)==len(times)==len({r.message_id for r in result})==len({r.raw["stream_id"] for r in result})==len(orders)
 ms=sorted((b-a)*1000 for a,b in zip([start]+times,times))
+if rate:
+    # Serial SDK: lag against intended receipt deadlines, not a server queue.
+    lag=sorted(max(0,(t-start-(i+1)/rate)*1000) for i,t in enumerate(times))
+    print(f"target {rate}/s, receipt schedule lag P95/max {lag[int(count*.95)]:.1f}/{lag[-1]:.1f}ms")
 print(f"SDK 52 symbols / {count} published: {elapsed:.3f}s, {len(result)/elapsed:.2f}/s, P50/95/99 {ms[count//2-1]:.1f}/{ms[int(count*.95)]:.1f}/{ms[int(count*.99)]:.1f}ms, per 52: "+
       ", ".join(f"{52/(times[i+51]-(times[i-1] if i else start)):.2f}/s" for i in range(0,count,52)))
 slow=max(b-a for a,b in zip([start]+times,times[51:]))
 print(f"slowest rolling 52: {slow:.3f}s ({52/slow:.2f}/s)")
 assert slow<=2.6 and len(result)/elapsed >= 20, "SDK publication throughput below 20 orders/s"
-`, srv.URL, h.account, day, strconv.Itoa(seriesSize()))
+`, srv.URL, h.account, day, strconv.Itoa(seriesSize()), os.Getenv("RELAY_TEST_TARGET_RATE"))
 	output, err := probe.CombinedOutput()
 	if err != nil {
 		t.Fatal(err, string(output))

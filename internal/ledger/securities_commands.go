@@ -297,6 +297,11 @@ func (s *SecuritiesCommandStore) registerIntent(ctx context.Context, in Securiti
 			return SecuritiesCommandRecord{}, false, err
 		}
 	}
+	if reservation != nil {
+		if err := lockBaselinePublication(ctx, tx, in.AccountID); err != nil {
+			return SecuritiesCommandRecord{}, false, err
+		}
+	}
 	if err = s.check(ctx, tx); err != nil {
 		return SecuritiesCommandRecord{}, false, err
 	}
@@ -314,30 +319,33 @@ func (s *SecuritiesCommandStore) registerIntent(ctx context.Context, in Securiti
 			return SecuritiesCommandRecord{}, false, err
 		}
 	}
-	var id string
-	err = tx.QueryRowContext(ctx, `INSERT INTO securities_command_intents(environment,account_id,stream_key,action,message_id,idempotency_key,body_text,body_sha256,intent_sha256`+columns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9`+values+`) ON CONFLICT DO NOTHING RETURNING command_id::text`, args...).Scan(&id)
+	r, err := scanSecuritiesCommand(tx.QueryRowContext(ctx, `INSERT INTO securities_command_intents(environment,account_id,stream_key,action,message_id,idempotency_key,body_text,body_sha256,intent_sha256`+columns+`)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9`+values+`) ON CONFLICT DO NOTHING RETURNING
+ command_id::text,environment,account_id,stream_key,action,message_id,idempotency_key,body_text,body_sha256,intent_sha256,registered_at,
+ NULL::timestamptz,NULL::timestamptz,NULL::text`, args...))
 	created := err == nil
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return SecuritiesCommandRecord{}, false, err
+	if errors.Is(err, ErrSecuritiesCommandNotFound) {
+		r, err = scanSecuritiesCommand(tx.QueryRowContext(ctx, securitiesCommandSelect+`WHERE i.environment=$1 AND i.account_id=$2 AND i.action=$3 AND i.idempotency_key=$4`, in.Environment, in.AccountID, in.Action, in.IdempotencyKey))
 	}
-	r, err := scanSecuritiesCommand(tx.QueryRowContext(ctx, securitiesCommandSelect+`WHERE i.environment=$1 AND i.account_id=$2 AND i.action=$3 AND i.idempotency_key=$4`, in.Environment, in.AccountID, in.Action, in.IdempotencyKey))
 	if errors.Is(err, ErrSecuritiesCommandNotFound) {
 		err = ErrSecuritiesCommandConflict
 	}
 	if err != nil {
 		return r, false, err
 	}
-	if r.IntentSHA256 != intent {
+	if r.IntentSHA256 != intent || created && r.SecuritiesCommandIntent != in {
 		return r, false, ErrSecuritiesCommandConflict
 	}
-	// A message ID must not alias another intent, even when this idempotency key
-	// already has an original message. Do not replace the original envelope.
-	var aliases int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM securities_command_intents WHERE message_id=$1 AND command_id<>$2::bigint`, in.MessageID, r.ID).Scan(&aliases); err != nil {
-		return r, false, err
-	}
-	if aliases != 0 {
-		return r, false, ErrSecuritiesCommandConflict
+	// A new row already passed UNIQUE(message_id). On replay the incoming
+	// message ID may instead belong to a different intent.
+	if !created {
+		var alias bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM securities_command_intents WHERE message_id=$1 AND command_id<>$2::bigint)`, in.MessageID, r.ID).Scan(&alias); err != nil {
+			return r, false, err
+		}
+		if alias {
+			return r, false, ErrSecuritiesCommandConflict
+		}
 	}
 	if reservation != nil {
 		if !created {
@@ -422,11 +430,13 @@ func (s *SecuritiesCommandStore) Complete(ctx context.Context, r SecuritiesComma
 		}
 		return tx.Commit()
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO securities_command_publications(command_id,account_id,stream_id) VALUES($1::bigint,$2,$3) ON CONFLICT DO NOTHING`, r.ID, r.AccountID, streamID); err != nil {
-		return err
-	}
 	var actual string
-	if err = tx.QueryRowContext(ctx, `SELECT stream_id FROM securities_command_publications WHERE command_id=$1::bigint`, r.ID).Scan(&actual); err != nil {
+	err = tx.QueryRowContext(ctx, `INSERT INTO securities_command_publications(command_id,account_id,stream_id)
+ VALUES($1::bigint,$2,$3) ON CONFLICT DO NOTHING RETURNING stream_id`, r.ID, r.AccountID, streamID).Scan(&actual)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, `SELECT stream_id FROM securities_command_publications WHERE command_id=$1::bigint`, r.ID).Scan(&actual)
+	}
+	if err != nil {
 		return err
 	}
 	if actual != streamID {
