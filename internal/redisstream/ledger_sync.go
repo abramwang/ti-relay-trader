@@ -19,6 +19,7 @@ import (
 )
 
 type LedgerWriter interface {
+	TestFillOrderDays(context.Context, string, []string) (map[ledger.HuaxinFillOrderKey]string, error)
 	TestSubmissionDays(ctx context.Context, account, stream, origin string) (map[string]string, error)
 	UpsertAccount(ctx context.Context, account trading.Account) error
 	UpsertOrder(ctx context.Context, order trading.Order) error
@@ -431,9 +432,14 @@ func processReplyEnvelope(ctx context.Context, writer LedgerWriter, envelope Ent
 		}
 		return result
 	case envelope.Action == ActionFillList || envelope.ResultType == "fill_page":
-		fills, transfers, err := fillRecordsFromReplyEnvelope(envelope)
+		fills, transfers, items, err := decodeFillPage(envelope)
 		if err != nil {
 			result.Skipped++
+			result.SkipReasons = append(result.SkipReasons, err.Error())
+			return result
+		}
+		if err := envelope.bindTestFillDays(ctx, writer, fills, items); err != nil {
+			result.LedgerErrors++
 			result.SkipReasons = append(result.SkipReasons, err.Error())
 			return result
 		}
@@ -1406,15 +1412,20 @@ func ordersFromReplyEnvelope(envelope EntryEnvelope) ([]trading.Order, error) {
 }
 
 func fillRecordsFromReplyEnvelope(envelope EntryEnvelope) ([]trading.Fill, []trading.ComponentTransfer, error) {
+	fills, transfers, _, err := decodeFillPage(envelope)
+	return fills, transfers, err
+}
+
+func decodeFillPage(envelope EntryEnvelope) ([]trading.Fill, []trading.ComponentTransfer, []fillPayload, error) {
 	var payload fillPagePayload
 	if err := json.Unmarshal(envelope.Payload, &payload); err != nil {
-		return nil, nil, fmt.Errorf("decode fill_page payload: %w", err)
+		return nil, nil, nil, fmt.Errorf("decode fill_page payload: %w", err)
 	}
 	fills := make([]trading.Fill, 0, len(payload.Items))
 	for _, item := range payload.Items {
 		fill, err := fillFromPayload(item, envelope, "fill_page")
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		fills = append(fills, fill)
 	}
@@ -1422,11 +1433,11 @@ func fillRecordsFromReplyEnvelope(envelope EntryEnvelope) ([]trading.Fill, []tra
 	for _, item := range payload.ComponentTransfers {
 		transfer, err := componentTransferFromPayload(item, envelope, "fill_page component_transfers")
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		transfers = append(transfers, transfer)
 	}
-	return fills, transfers, nil
+	return fills, transfers, payload.Items, nil
 }
 
 func feeRecordsFromReplyEnvelope(envelope EntryEnvelope) ([]ledger.OrderFeeRecord, string, error) {

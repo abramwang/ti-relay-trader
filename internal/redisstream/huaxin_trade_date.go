@@ -5,7 +5,60 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/trading"
 )
+
+// Some simulation fill pages carry only the calendar day. Never infer the
+// broker day from the query, a later heartbeat, or the latest order.
+func (e EntryEnvelope) bindTestFillDays(ctx context.Context, w LedgerWriter, fills []trading.Fill, items []fillPayload) error {
+	if !e.huaxinTestAccount(e.Routing.AccountID) || e.Action != ActionFillList {
+		return nil
+	}
+	var gateways []string
+	keys := make(map[int]ledger.HuaxinFillOrderKey)
+	for i, f := range fills {
+		if f.AccountID != e.Routing.AccountID {
+			return errors.New("Huaxin TEST fill page account mismatch")
+		}
+		if f.OrderID <= 0 || f.OrderStreamID == "" || f.GatewayOrderID == "" {
+			continue
+		}
+		d, err := parseCompactTradeDate(items[i].TradeDate)
+		if err != nil {
+			continue
+		}
+		keys[i] = ledger.HuaxinFillOrderKey{Gateway: f.GatewayOrderID, Stream: strings.TrimSpace(f.OrderStreamID),
+			OrderID: f.OrderID, Symbol: f.Symbol, Exchange: string(f.Exchange), Side: string(f.TradeSide), ReportedDay: d.Format(time.DateOnly)}
+		gateways = append(gateways, f.GatewayOrderID)
+	}
+	if len(gateways) == 0 {
+		return nil
+	}
+	days, err := w.TestFillOrderDays(ctx, e.Routing.AccountID, gateways)
+	if err != nil {
+		return err
+	}
+	for i, key := range keys {
+		day, ok := days[key]
+		if !ok {
+			continue
+		}
+		f := &fills[i]
+		if day == "" || (stringFromMap(items[i].AdapterContext, "broker_trade_date") != "" && day != f.TradeDate) {
+			return errors.New("ambiguous or conflicting Huaxin TEST fill order day")
+		}
+		if key.ReportedDay == day || f.TradeDate == day {
+			continue
+		}
+		f.AdapterContext = mergeContextMaps(f.AdapterContext, map[string]any{
+			"relay_trade_date_source": "matched_order_broker_trade_date", "relay_reported_trade_date": f.TradeDate,
+		})
+		f.TradeDate = day
+	}
+	return nil
+}
 
 // A test receipt can arrive before publication bookkeeping completes. Bind
 // only to its dispatched origin, never to the latest heartbeat or order row.

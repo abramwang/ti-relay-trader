@@ -1207,6 +1207,35 @@ func TestHuaxinSubmissionDayOnFillsAndRejections(t *testing.T) {
 	}
 }
 
+func TestHuaxinFillQueryBindsOnlyExactOrder(t *testing.T) {
+	const prefix = "relay:test:v1:huaxin:demo:"
+	const raw = `{"protocol":"relay.stream.v1","message_type":"reply","action":"fill.list.query",
+		"message_id":"query-result","origin_message_id":"query","result_type":"fill_page","status":"completed",
+		"routing":{"env":"test","broker_id":"huaxin","gateway_id":"demo","account_id":"demo"},
+		"payload":{"items":[{"gateway_order_id":"local","order_stream_id":"stream","order_id":42,
+		"fill_id":"1","trade_date":"20261224","symbol":"600000","exchange":"SH","trade_side":"B",
+		"price":10,"qty":100}]}}`
+	key := ledger.HuaxinFillOrderKey{Gateway: "local", Stream: "stream", OrderID: 42, Symbol: "600000", Exchange: "SH", Side: "B", ReportedDay: "2026-12-24"}
+	for _, tc := range []struct{ from, to, day, want string }{
+		{"", "", "2046-09-01", "2046-09-01"},
+		{"stream\"", "other\"", "2046-09-01", "20261224"},
+		{"42", "43", "2046-09-01", "20261224"},
+		{"20261224", "20261223", "2046-09-01", "20261223"},
+		{"", "", "", ""},
+		{`"qty":100`, `"qty":100,"adapter_context":{"broker_trade_date":"20460902"}`, "2046-09-01", ""},
+	} {
+		w := &fakeLedgerWriter{fillOrderDays: map[ledger.HuaxinFillOrderKey]string{key: tc.day}}
+		r := ProcessLedgerEntry(t.Context(), w, prefix+"reply", "1-0", map[string]any{"body": strings.Replace(raw, tc.from, tc.to, 1)})
+		if tc.want == "" {
+			if r.LedgerErrors != 1 || len(w.fills) != 0 {
+				t.Fatal("conflict accepted", tc, r)
+			}
+		} else if len(w.fills) != 1 || w.fills[0].fill.TradeDate != tc.want {
+			t.Fatal("wrong day", tc, r)
+		}
+	}
+}
+
 func TestHuaxinQueryTradingDayIsPerRow(t *testing.T) {
 	const prefix = "relay:test:v1:huaxin:demo:"
 	const raw = `{"protocol":"relay.stream.v1","message_type":"reply","action":"fill.list.query",
@@ -2259,6 +2288,7 @@ func TestProcessLedgerEntryArchivesParseError(t *testing.T) {
 }
 
 type fakeLedgerWriter struct {
+	fillOrderDays         map[ledger.HuaxinFillOrderKey]string
 	submissionDays        map[string]string
 	accounts              []trading.Account
 	orders                []trading.Order
@@ -2348,6 +2378,10 @@ func (writer *fakeLedgerWriter) InsertComponentTransfer(_ context.Context, trans
 func (writer *fakeLedgerWriter) UpsertOrderFeeRecord(_ context.Context, fee ledger.OrderFeeRecord) error {
 	writer.fees = append(writer.fees, fee)
 	return nil
+}
+
+func (writer *fakeLedgerWriter) TestFillOrderDays(_ context.Context, _ string, _ []string) (map[ledger.HuaxinFillOrderKey]string, error) {
+	return writer.fillOrderDays, nil
 }
 
 func (writer *fakeLedgerWriter) TestSubmissionDays(_ context.Context, account, stream, origin string) (map[string]string, error) {

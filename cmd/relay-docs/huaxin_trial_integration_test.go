@@ -191,6 +191,43 @@ func TestHuaxinTrialIsolated(t *testing.T) {
 	if err = db.QueryRowContext(ctx, `SELECT NOT trading_enabled AND tags->>'marker'='original' FROM accounts WHERE account_id='demo'`).Scan(&preserved); err != nil || !preserved {
 		t.Fatal("account mutated", err)
 	}
+	t.Run("simulation_fill_day", func(t *testing.T) {
+		for i, first := range []bool{true, false} {
+			key := fmt.Sprintf("sim-fill-%d", i)
+			order := o
+			order.GatewayOrderID, order.ClientOrderID, order.TradeDate = key, key, "2046-09-01"
+			order.OrderStreamID, order.IdempotencyKey, order.OriginMessageID = key, key, key
+			order.AdapterContext = map[string]any{"broker_trade_date": "20460901", "relay_trade_date_source": "broker_trade_date", "relay_reported_trade_date": "20261224"}
+			if err := repo.UpsertOrder(ctx, order); err != nil {
+				t.Fatal(err)
+			}
+			header := `{"protocol":"relay.stream.v1","produced_at":"2026-12-24T15:48:00+08:00",
+				"routing":{"env":"test","broker_id":"huaxin","gateway_id":"demo","account_id":"demo"},`
+			item := fmt.Sprintf(`"gateway_order_id":%q,"order_stream_id":%q,"order_id":42,
+				"symbol":"600000","exchange":"SH","trade_side":"B","business_type":"S","price":4.99,"qty":100,
+				"trade_date":"20261224","matched_at":"2026-12-24T15:47:48+08:00"`, key, key)
+			event := header + fmt.Sprintf(`"message_type":"event","event_type":"fill.event","message_id":"evt-%d",
+				"payload":{%s,"fill_id":"361","adapter_context":{"broker_trade_date":"20460901"}}}`, i, item)
+			page := header + fmt.Sprintf(`"message_type":"reply","action":"fill.list.query","message_id":"page-%d",
+				"result_type":"fill_page","status":"completed","chunk":{"is_last":true},"payload":{"items":[{%s,"fill_id":"    361"}]}}`, i, item)
+			for _, isEvent := range []bool{first, !first} {
+				stream, raw := streams.Reply, page
+				if isEvent {
+					stream, raw = streams.Event, event
+				}
+				got := redisstream.ProcessLedgerEntry(ctx, writer, stream, fmt.Sprintf("1798098498918-%d", i), map[string]any{"body": raw})
+				if got.LedgerErrors != 0 || got.Fills != 1 || got.Archived != 1 {
+					t.Fatal(got)
+				}
+			}
+			var ok bool
+			if err := db.QueryRowContext(ctx, `SELECT count(*)=1 AND bool_and(trade_date='2046-09-01' AND fill_id='361'
+				AND matched_at='2026-12-24T15:47:48+08:00' AND adapter_context->>'relay_reported_trade_date'='20261224')
+				FROM fills WHERE account_id='demo' AND gateway_order_id=$1`, key).Scan(&ok); err != nil || !ok {
+				t.Fatal("event/query duplicate or lost original calendar date", err)
+			}
+		}
+	})
 }
 
 func verifyWorkingEvent(ctx context.Context, tx *sql.DB, req trading.SubmitOrderRequest, message, session string) error {

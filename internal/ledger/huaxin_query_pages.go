@@ -14,6 +14,51 @@ import (
 // It never extends local receipt or trading windows.
 const HuaxinClockSkew = time.Second
 
+// HuaxinFillOrderKey identifies the exact native order, not just a gateway ID
+// that might be reused on another simulation day.
+type HuaxinFillOrderKey struct {
+	Gateway, Stream, Symbol, Exchange, Side, ReportedDay string
+	OrderID                                              int64
+}
+
+// TestFillOrderDays reads one page's candidate orders in the receipt transaction.
+// Require the broker day and the original divergent calendar day on the order.
+func (repo *Repository) TestFillOrderDays(ctx context.Context, account string, gateways []string) (map[HuaxinFillOrderKey]string, error) {
+	q, err := repo.queryer()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT gateway_order_id, order_stream_id, order_id, symbol, exchange, trade_side,
+		adapter_context->>'relay_reported_trade_date', trade_date::text
+	FROM orders WHERE account_id=$1 AND gateway_order_id=ANY($2::text[])
+		AND order_id>0 AND order_stream_id<>''
+		AND adapter_context->>'relay_trade_date_source'='broker_trade_date'
+		AND replace(adapter_context->>'broker_trade_date','-','')=to_char(trade_date,'YYYYMMDD')
+		AND adapter_context->>'relay_reported_trade_date' IS NOT NULL`, account, gateways)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	days := make(map[HuaxinFillOrderKey]string)
+	for rows.Next() {
+		var k HuaxinFillOrderKey
+		var day string
+		if err := rows.Scan(&k.Gateway, &k.Stream, &k.OrderID, &k.Symbol, &k.Exchange, &k.Side, &k.ReportedDay, &day); err != nil {
+			return nil, err
+		}
+		k.ReportedDay, err = normalizeTradeDate(k.ReportedDay)
+		if err != nil || k.ReportedDay == "" {
+			continue
+		}
+		if _, ok := days[k]; ok {
+			days[k] = "" // ambiguous; reject only a fill that needs this identity
+		} else {
+			days[k] = day
+		}
+	}
+	return days, rows.Err()
+}
+
 // HuaxinQueryPages tracks logical pages of ONE origin on ONE reply stream.
 // A second XADD of the same bytes is still a separate physical observation.
 type HuaxinQueryPages struct {
