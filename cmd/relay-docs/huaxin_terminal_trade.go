@@ -224,7 +224,7 @@ func (t *hxTerminal) reserveSubmission(ctx context.Context, lock *sql.Tx, cmd *h
 		if err != nil {
 			return err
 		}
-		if err = t.validateSingle(ctx, &cmd.order, p); err != nil {
+		if err = t.validateSingle(ctx, &cmd.order, p, t.day); err != nil {
 			return err
 		}
 		cmd.reservation = p
@@ -238,10 +238,11 @@ func (t *hxTerminal) reserveSubmission(ctx context.Context, lock *sql.Tx, cmd *h
 	p.Buffer = t.buffer
 	v, err := redisstream.ReadHuaxinSubmissionTraffic(ctx, t.db, conn, t.receiver, t.account, t.verify, p)
 	if err != nil || !v.Complete || v.PublicationUnknown || v.Paused || v.AccountID != t.account ||
-		v.Session != cmd.session || v.Generation != cmd.generation || v.TradeDate != t.day ||
+		v.Session != cmd.session || v.Generation != cmd.generation ||
 		v.Session != p.Session || v.Generation != p.Generation || v.TradeDate != p.Day {
 		return ledger.ErrOrderCondition
 	}
+	t.day = v.TradeDate
 	p.Revision = v.Revision
 	p.Condition.LedgerRevision = v.Revision.AccountRevision
 	p.Condition.PolicyRevision = v.PolicyRevision

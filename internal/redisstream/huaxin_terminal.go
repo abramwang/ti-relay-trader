@@ -275,7 +275,17 @@ func readHuaxinTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg co
 	if !ok || a.CounterTradeDate || db == nil {
 		return result, ledger.ErrLedgerCaptureBinding
 	}
-	first, err := InspectHuaxinTerminal(ctx, conn, cfg, account, verify)
+	var first HuaxinTerminalState
+	var err error
+	managed := registration != nil && registration.AccountBasis != nil
+	if managed {
+		first, _, err = InspectHuaxinOrderGateway(ctx, conn, cfg, account, verify)
+		if err != nil || !first.Submit || first.Session != registration.Session || first.Generation != registration.Generation || first.TradeDate != registration.Day {
+			return result, ledger.ErrLedgerCaptureBinding
+		}
+	} else {
+		first, err = InspectHuaxinTerminal(ctx, conn, cfg, account, verify)
+	}
 	if err != nil || !first.Broker || first.Generation <= 0 || first.TradeDate != timeutil.Now().Format(time.DateOnly) {
 		return result, ledger.ErrLedgerCaptureBinding
 	}
@@ -312,10 +322,14 @@ func readHuaxinTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg co
 		stats.PublicationUnknown, stats.Complete, stats.Counts, stats.Remaining = true, false, nil, nil
 		stats.Reasons = append(stats.Reasons, "publication_unknown")
 	}
-	last, err := InspectHuaxinTerminal(ctx, conn, cfg, account, verify)
-	if err != nil || !last.Broker || first.binding != last.binding || first.Session != last.Session ||
-		first.Generation != last.Generation || first.TradeDate != last.TradeDate {
-		return result, ledger.ErrLedgerCaptureBinding
+	// Managed sends are bracketed by the publisher's Ready and WATCH
+	// guards against this same login. Standalone reads have no such guard.
+	if !managed {
+		last, err := InspectHuaxinTerminal(ctx, conn, cfg, account, verify)
+		if err != nil || !last.Broker || first.binding != last.binding || first.Session != last.Session ||
+			first.Generation != last.Generation || first.TradeDate != last.TradeDate {
+			return result, ledger.ErrLedgerCaptureBinding
+		}
 	}
 	deadline := stats.SampledAt.Add(time.Second)
 	if stale := first.At.Add(time.Duration(cfg.Operations.HeartbeatStaleSeconds) * time.Second); stale.Before(deadline) {

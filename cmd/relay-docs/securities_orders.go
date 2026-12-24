@@ -118,16 +118,21 @@ func (t *hxTerminal) executeSingle(ctx context.Context, cmd *hxCommand, account,
 	}
 	conn := t.cache.Conn()
 	defer conn.Close()
-	h, err := t.gateway(ctx, conn)
 	cancel := cmd.cancel.AccountID != ""
-	if err != nil || h.Session == "" || h.TradeDate == "" || cancel && !h.Cancel || !cancel && !h.Submit {
-		return fmt.Errorf("%w: 柜台会话、交易日或可执行状态未核实", traffic.ErrBlocked)
-	}
-	t.day, cmd.session, cmd.generation = h.TradeDate, h.Session, h.Generation
-	// Managed submissions take the stricter traffic + intake observation
-	// under the publisher lock after validation. Do not scan both twice.
 	managed := !cancel && cmd.reservation != nil && cmd.reservation.AccountBasis != nil
-	if !managed {
+	day := ""
+	if managed {
+		// Expectations only. reserveSubmission checks the live login under the
+		// publisher lock before changing t.day or granting a registration.
+		p := cmd.reservation
+		day, cmd.session, cmd.generation = p.Day, p.Session, p.Generation
+	} else {
+		h, err := t.gateway(ctx, conn)
+		if err != nil || h.Session == "" || h.TradeDate == "" || cancel && !h.Cancel || !cancel && !h.Submit {
+			return fmt.Errorf("%w: 柜台会话、交易日或可执行状态未核实", traffic.ErrBlocked)
+		}
+		day, cmd.session, cmd.generation = h.TradeDate, h.Session, h.Generation
+		t.day = day
 		v, err := t.scope().Snapshot(ctx, t.db)
 		if err != nil || v.Revision == 0 || v.Problem != "" || v.Counts == nil {
 			return traffic.ErrUnavailable
@@ -137,18 +142,18 @@ func (t *hxTerminal) executeSingle(ctx context.Context, cmd *hxCommand, account,
 		}
 	}
 	if !cancel {
-		if cmd.reservation != nil && (!t.conditional || cmd.reservation.Session != h.Session ||
-			cmd.reservation.Generation != h.Generation || cmd.reservation.Day != h.TradeDate) {
+		if cmd.reservation != nil && (!t.conditional || cmd.reservation.Session != cmd.session ||
+			cmd.reservation.Generation != cmd.generation || cmd.reservation.Day != day) {
 			return ledger.ErrOrderCondition
 		}
-		if err := t.validateSingle(ctx, &cmd.order, cmd.reservation); err != nil {
+		if err := t.validateSingle(ctx, &cmd.order, cmd.reservation, day); err != nil {
 			return err
 		}
 	} else {
 		if err := cmd.cancel.Validate(); err != nil {
 			return err
 		}
-		rows, err := t.targets(ctx, h.Session, cmd.target.ID, key)
+		rows, err := t.targets(ctx, cmd.session, cmd.target.ID, key)
 		if err != nil || len(rows) != 1 {
 			return fmt.Errorf("%w: %v", traffic.ErrBlocked, errHxChangedTarget)
 		}
@@ -167,7 +172,7 @@ func (t *hxTerminal) executeSingle(ctx context.Context, cmd *hxCommand, account,
 	return nil
 }
 
-func (t *hxTerminal) validateSingle(ctx context.Context, req *trading.SubmitOrderRequest, reservation *ledger.ConditionalRegistration) error {
+func (t *hxTerminal) validateSingle(ctx context.Context, req *trading.SubmitOrderRequest, reservation *ledger.ConditionalRegistration, day string) error {
 	if err := req.Validate(); err != nil {
 		return err
 	}
@@ -175,8 +180,8 @@ func (t *hxTerminal) validateSingle(ctx context.Context, req *trading.SubmitOrde
 		return orderflow.ErrUnsupportedBusinessType
 	}
 	if req.TradeDate == "" {
-		req.TradeDate = t.day
-	} else if req.TradeDate != t.day && req.TradeDate != strings.ReplaceAll(t.day, "-", "") {
+		req.TradeDate = day
+	} else if req.TradeDate != day && req.TradeDate != strings.ReplaceAll(day, "-", "") {
 		return fmt.Errorf("%w: 委托交易日与柜台不一致", traffic.ErrBlocked)
 	}
 	ticket := hxTicket{Security: req.Symbol + "." + string(req.Exchange), Side: string(req.TradeSide), Method: "limit",

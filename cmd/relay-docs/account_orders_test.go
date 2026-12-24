@@ -117,6 +117,15 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	if res := post(a, "test"); res.Code != 409 {
 		t.Fatal("expired bootstrap", res.Code, res.Body)
 	}
+	if !load {
+		mismatch := w
+		generation := v.Generation + 1
+		mismatch.Manifest.Scope.ConnectionGeneration = &generation
+		h.window.Store(&mismatch)
+		if res := post(a, "test"); res.Code != 409 || h.cache.XLen(ctx, streams.CmdTrade).Val() != 0 {
+			t.Fatal("other login generation", res.Code, res.Body)
+		}
+	}
 	h.window.Store(&w)
 	start := time.Now()
 	if series {
