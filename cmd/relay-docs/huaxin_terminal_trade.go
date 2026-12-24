@@ -287,12 +287,12 @@ func (t *hxTerminal) sendOrder(ctx context.Context, sender config.Config, cmd *h
 		return errHxChangedTarget
 	}
 	guard := func(ctx context.Context, c *redis.Conn) error {
-		h, err := t.gateway(ctx, c)
+		h, err := redisstream.InspectHuaxinPublication(ctx, c, t.receiver, t.account, t.verify, t.unifiedOrders)
 		if err != nil || h.Session != cmd.session || h.Generation != cmd.generation || (cancel && !h.Cancel) || (!cancel && !h.Submit) || t.day == "" || t.day != h.TradeDate ||
 			!current() || lock.QueryRowContext(ctx, "SELECT true").Scan(&held) != nil || !held {
 			return ledger.ErrLedgerCaptureBinding
 		}
-		return redisstream.CheckHuaxinTerminalStream(ctx, c, t.receiver, t.account)
+		return nil
 	}
 	pub, err := redisstream.BindHuaxinTestOrderPublisher(sender, t.cache, guard)
 	if err != nil {

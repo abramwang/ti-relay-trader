@@ -79,7 +79,7 @@ func checkHuaxinSource(ctx context.Context, conn *redis.Conn, cfg config.Config,
 }
 
 func InspectHuaxinTerminal(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (HuaxinTerminalState, error) {
-	state, _, err := inspectHuaxinHeartbeat(ctx, conn, cfg, account, verify)
+	state, _, err := inspectHuaxinHeartbeat(ctx, conn, cfg, account, verify, false)
 	return state, err
 }
 
@@ -98,7 +98,21 @@ func InspectHuaxinOrderGateway(ctx context.Context, conn *redis.Conn, cfg config
 }
 
 func inspectHuaxinGateway(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error, trading bool) (HuaxinTerminalState, GatewayRuntimeStatus, error) {
-	state, hb, err := inspectHuaxinHeartbeat(ctx, conn, cfg, account, verify)
+	state, hb, err := inspectHuaxinHeartbeat(ctx, conn, cfg, account, verify, false)
+	return evaluateHuaxinGateway(cfg, trading, state, hb, err)
+}
+
+// InspectHuaxinPublication runs both before registration and inside WATCH.
+// Only the heartbeat and stream reads share a round trip, never the result.
+func InspectHuaxinPublication(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error, unified bool) (HuaxinTerminalState, error) {
+	state, hb, err := inspectHuaxinHeartbeat(ctx, conn, cfg, account, verify, true)
+	if unified {
+		state, _, err = evaluateHuaxinGateway(cfg, true, state, hb, err)
+	}
+	return state, err
+}
+
+func evaluateHuaxinGateway(cfg config.Config, trading bool, state HuaxinTerminalState, hb heartbeatPayload, err error) (HuaxinTerminalState, GatewayRuntimeStatus, error) {
 	if err != nil && state.Heartbeat != "stale" {
 		return state, GatewayRuntimeStatus{}, err
 	}
@@ -119,7 +133,7 @@ func inspectHuaxinGateway(ctx context.Context, conn *redis.Conn, cfg config.Conf
 	return state, g, nil
 }
 
-func inspectHuaxinHeartbeat(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (HuaxinTerminalState, heartbeatPayload, error) {
+func inspectHuaxinHeartbeat(ctx context.Context, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error, publishing bool) (HuaxinTerminalState, heartbeatPayload, error) {
 	var state HuaxinTerminalState
 	db, err := checkHuaxinSource(ctx, conn, cfg, account, verify)
 	if err != nil {
@@ -127,7 +141,19 @@ func inspectHuaxinHeartbeat(ctx context.Context, conn *redis.Conn, cfg config.Co
 	}
 	a := cfg.Accounts[0]
 	s := NewStreams(a.StreamPrefix)
-	rows, err := conn.XRevRangeN(ctx, s.HB, "+", "-", 1).Result()
+	pipe := conn.Pipeline()
+	heartbeat := pipe.XRevRangeN(ctx, s.HB, "+", "-", 1)
+	if publishing {
+		info := pipe.XInfoStream(ctx, s.CmdTrade)
+		ttl := pipe.PTTL(ctx, s.CmdTrade)
+		groups := pipe.XInfoGroups(ctx, s.CmdTrade)
+		if _, err := pipe.Exec(ctx); err != nil || !intactHistory(info.Val()) || ttl.Val() != -1 || len(groups.Val()) != 1 {
+			return state, heartbeatPayload{}, ledger.ErrLedgerCaptureBinding
+		}
+	} else if _, err := pipe.Exec(ctx); err != nil {
+		return state, heartbeatPayload{}, errors.New("未收到华鑫仿真心跳")
+	}
+	rows, err := heartbeat.Result()
 	if err != nil || len(rows) != 1 {
 		return state, heartbeatPayload{}, errors.New("未收到华鑫仿真心跳")
 	}
@@ -342,22 +368,4 @@ func readHuaxinTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg co
 	return HuaxinOrderTraffic{OrderTraffic: stats, AssetClass: config.AssetSecurities, AccountID: account, BrokerID: a.BrokerID, GatewayID: a.GatewayID,
 		Environment: cfg.Service.Environment, TradeDate: first.TradeDate, Session: first.Session,
 		Generation: first.Generation, ValidUntil: deadline}, nil
-}
-
-func CheckHuaxinTerminalStream(ctx context.Context, conn *redis.Conn, cfg config.Config, account string) error {
-	a, ok := testReceiptAccount(cfg, account)
-	if !ok {
-		return ledger.ErrLedgerCaptureBinding
-	}
-	key := NewStreams(a.StreamPrefix).CmdTrade
-	// XINFO also rejects a missing key or a non-stream. These checks run
-	// twice per order, including once on the WATCH connection.
-	pipe := conn.Pipeline()
-	info := pipe.XInfoStream(ctx, key)
-	ttl := pipe.PTTL(ctx, key)
-	groups := pipe.XInfoGroups(ctx, key)
-	if _, err := pipe.Exec(ctx); err != nil || !intactHistory(info.Val()) || ttl.Val() != -1 || len(groups.Val()) != 1 {
-		return ledger.ErrLedgerCaptureBinding
-	}
-	return nil
 }

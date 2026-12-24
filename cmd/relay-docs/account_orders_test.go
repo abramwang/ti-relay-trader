@@ -173,6 +173,35 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	if busy.Code != 409 || h.cache.XLen(ctx, streams.CmdTrade).Val() != 0 {
 		t.Fatal("managed submit bypassed account traffic lock", busy.Code, busy.Body)
 	}
+	t.Run("publication_stream_guard", func(t *testing.T) {
+		conn := h.cache.Conn()
+		defer conn.Close()
+		check := func(ready bool) {
+			t.Helper()
+			for _, unified := range []bool{true, false} {
+				state, err := redisstream.InspectHuaxinPublication(ctx, conn, h.receiver, id, h.verify, unified)
+				if (err == nil) != ready || ready && (!state.Submit || state.Session != v.Session) {
+					t.Fatalf("unexpected publication guard: ready=%v unified=%v err=%v", ready, unified, err)
+				}
+			}
+		}
+		check(true)
+		if !h.cache.Expire(ctx, streams.CmdTrade, time.Hour).Val() {
+			t.Fatal("missing trade stream")
+		}
+		check(false)
+		if !h.cache.Persist(ctx, streams.CmdTrade).Val() {
+			t.Fatal("failed to restore persistent stream")
+		}
+		if err := h.cache.XGroupCreate(ctx, streams.CmdTrade, "unexpected", "0-0").Err(); err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+		if h.cache.XGroupDestroy(ctx, streams.CmdTrade, "unexpected").Val() != 1 {
+			t.Fatal("failed to remove extra test group")
+		}
+		check(true)
+	})
 	setRate := func(second int64) {
 		t.Helper()
 		state, err := h.scope().Snapshot(ctx, h.db)
@@ -340,6 +369,9 @@ for i,r in enumerate(result):
 
 func seriesSize() int {
 	if os.Getenv("RELAY_TEST_SUSTAINED") == "1" {
+		if os.Getenv("RELAY_TEST_TARGET_RATE") == "50" {
+			return 52 * 60 // 62.4s at the intended rate
+		}
 		return 52 * 48
 	}
 	return 208

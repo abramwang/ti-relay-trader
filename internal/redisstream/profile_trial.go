@@ -242,7 +242,11 @@ func (p *HuaxinTestOrderPublisher) PublishCommandBodyOnce(ctx context.Context, s
 	}
 	// EXEC clears WATCH itself. An early exit must also release the watch
 	// before the connection is returned, even on a cancelled HTTP request.
+	executed := false
 	defer func() {
+		if executed {
+			return
+		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
 		conn.Do(cleanup, "UNWATCH")
@@ -258,6 +262,7 @@ func (p *HuaxinTestOrderPublisher) PublishCommandBodyOnce(ctx context.Context, s
 	if err != nil {
 		return CommandPublishResult{}, err
 	}
+	executed = true
 	id, err := added.Result()
 	if err != nil || id == "" {
 		return CommandPublishResult{}, ledger.ErrSecuritiesCommandUncertain
