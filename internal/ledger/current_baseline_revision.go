@@ -50,39 +50,37 @@ func readCurrentBaselineRevision(ctx context.Context, q currentBaselineReader, a
 }
 
 // The receipt reader has already checked command tracking on this same
-// repeatable-read snapshot. Still verify all other source observers.
+// repeatable-read snapshot. Sample the remaining observers and counters in
+// one statement, including under READ COMMITTED in the publication path.
 func readTrackedRevision(ctx context.Context, q currentBaselineReader, account string) (CurrentBaselineRevisionEvidence, error) {
-	var r CurrentBaselineRevisionEvidence
-	if installed, available, err := currentBaselineOutputTracking(ctx, q); err != nil {
-		return r, err
-	} else if installed && !available {
-		return r, ErrCurrentBaselineTracking
-	}
-	var observed int
-	err := q.QueryRowContext(ctx, `SELECT count(*) FROM unnest($1::text[]) AS names(name)
-JOIN pg_class c ON c.oid=to_regclass(names.name)
+	const query = `WITH sources AS MATERIALIZED (SELECT to_regclass(name) AS id FROM unnest($2::text[]) AS names(name))
+SELECT rev.* FROM (` + revisionValuesSQL + `) rev CROSS JOIN (` + baselineOutputTrackingSQL + `) output
+WHERE (NOT output.installed OR output.available)
+AND (SELECT count(*) FROM sources
+JOIN pg_class c ON c.oid=sources.id
 JOIN pg_trigger t ON t.tgrelid=c.oid
 JOIN pg_proc p ON p.oid=t.tgfoid AND p.pronamespace=c.relnamespace
 WHERE ((t.tgname='account_baseline_revision_watch' AND t.tgtype=29)
 OR (t.tgname='account_baseline_revision_truncate' AND t.tgtype=32))
-AND t.tgenabled IN ('O','A') AND p.proname='observe_account_baseline_revision' AND p.pronargs=0`, currentBaselineRevisionTables).Scan(&observed)
-	if err != nil {
-		return r, err
-	}
-	if observed != 2*len(currentBaselineRevisionTables) {
-		return r, ErrCurrentBaselineTracking
-	}
-	return revisionValues(ctx, q, account)
+AND t.tgenabled IN ('O','A') AND p.proname='observe_account_baseline_revision' AND p.pronargs=0)
+ = 2 * cardinality($2::text[])`
+	return scanRevisionValues(q.QueryRowContext(ctx, query, account, currentBaselineRevisionTables))
 }
+
+const revisionValuesSQL = `SELECT epoch,
+COALESCE((SELECT revision FROM account_baseline_revisions WHERE account_id=$1),0)::text,
+COALESCE((SELECT revision FROM account_baseline_revisions WHERE account_id=''),0)::text
+FROM account_baseline_revision_epoch WHERE singleton`
 
 // Re-read the counters after writing the draft in the same account-locked
 // transaction that already validated the observer set.
 func revisionValues(ctx context.Context, q currentBaselineReader, account string) (CurrentBaselineRevisionEvidence, error) {
+	return scanRevisionValues(q.QueryRowContext(ctx, revisionValuesSQL, account))
+}
+
+func scanRevisionValues(row *sql.Row) (CurrentBaselineRevisionEvidence, error) {
 	var r CurrentBaselineRevisionEvidence
-	err := q.QueryRowContext(ctx, `SELECT epoch,
-COALESCE((SELECT revision FROM account_baseline_revisions WHERE account_id=$1),0)::text,
-COALESCE((SELECT revision FROM account_baseline_revisions WHERE account_id=''),0)::text
-FROM account_baseline_revision_epoch WHERE singleton`, account).Scan(&r.Epoch, &r.AccountRevision, &r.UnscopedRevision)
+	err := row.Scan(&r.Epoch, &r.AccountRevision, &r.UnscopedRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrCurrentBaselineTracking
 	}

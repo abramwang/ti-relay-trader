@@ -311,6 +311,34 @@ func TestCurrentAccountBaselineRevisionTrackerAndEpoch(t *testing.T) {
 	}
 }
 
+func TestCurrentAccountBaselineRevisionOutputObservers(t *testing.T) {
+	db, ctx := receiptDatabase(t)
+	before := revisionNow(t, ctx, db, "acct")
+	raw, err := os.ReadFile("../../migrations/postgres/000064_account_baseline_output_revisions.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	execRevision(t, ctx, db, string(raw))
+	after := revisionNow(t, ctx, db, "acct")
+	if before.UnscopedRevision == after.UnscopedRevision {
+		t.Fatal("missed output observer installation")
+	}
+	for _, item := range []struct{ table, trigger string }{
+		{"raw_stream_messages", "account_baseline_physical_output_watch"},
+		{"ledger_stream_read_batches", "account_baseline_output_receipt_watch"},
+		{"ledger_stream_read_entries", "account_baseline_output_receipt_watch"},
+	} {
+		execRevision(t, ctx, db, "ALTER TABLE "+item.table+" DISABLE TRIGGER "+item.trigger)
+		if _, err := readTrackedRevision(ctx, db, "acct"); !errors.Is(err, ErrCurrentBaselineTracking) {
+			t.Fatal("disabled output observer accepted", item, err)
+		}
+		execRevision(t, ctx, db, "ALTER TABLE "+item.table+" ENABLE TRIGGER "+item.trigger)
+		if got := revisionNow(t, ctx, db, "acct"); got != after {
+			t.Fatal("unexpected revision", item, got)
+		}
+	}
+}
+
 func TestCurrentAccountBaselineRevisionTrackedTables(t *testing.T) {
 	db, ctx := baselineRevisionDatabase(t)
 	// Verify the actual migrated schema, not only hand-built test tables.
