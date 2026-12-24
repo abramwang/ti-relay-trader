@@ -45,12 +45,14 @@ class SerialOrders(unittest.TestCase):
             self.result = data = dict(
                 account_id="00012345", action="order.submit", command_id="7", message_id="msg-7",
                 acceptance="accepted", publication="published", stream_id="10-0", replayed=False, account_managed=managed,
-                stream_key=self.stream, idempotency_key="key-1",
+                stream_key=self.stream, idempotency_key=original["idempotency_key"],
                 counter_session_id="session", connection_generation=1, order=original,
                 condition=condition, revision_before="81", revision_after="83", order_status="created",
                 cum_filled_qty=0, reservation=dict(id="sr-7", state="held", resource="cash",
                                                  amount="124.40", estimated_fee="0.10", remaining_qty=100,
                                                  cancel_budget="reserved"))
+            if hasattr(self, "change_receipt"):
+                self.change_receipt(data)
         else:
             self.assertEqual(request.full_url, "http://relay.invalid/v1/accounts/00012345/order-intent")
             self.assertEqual(request.get_method(), "GET")
@@ -155,6 +157,56 @@ class SerialOrders(unittest.TestCase):
         self.result.pop("account_managed")
         with self.assertRaises(RelayError):
             self.client.get_order_intent(idempotency_key="key-1", expected_environment="test")
+
+    def series(self):
+        self.capabilities = list(ACCOUNT_CAPABILITIES)
+        first = self.params.copy()
+        del first["condition"], first["basket_id"]
+        return [first, dict(first, gateway_order_id="order-2", idempotency_key="key-2")]
+
+    def test_scoped_sequence(self):
+        seen = []
+        receipts = self.client.submit_orders(self.series(), expected_environment="test",
+            on_receipt=lambda index, r: seen.append((index, r.raw["idempotency_key"])))
+        self.assertEqual(seen, [(0, "key-1"), (1, "key-2")])
+        self.assertEqual(len(receipts), 2)
+        self.assertEqual(self.assertions, ["test", "test"])
+        self.assertEqual([m for m, _, _ in self.calls], ["GET", "GET", "POST", "POST"])
+        self.assertFalse(any("/batch" in url for _, url, _ in self.calls))
+
+    def test_sequence_preflights_all_children(self):
+        a, b = self.series()
+        for change in (dict(idempotency_key="key-1"), dict(gateway_order_id="order-1"), dict(account_id="other"),
+                       dict(trade_date="2026-12-24"), dict(qty=True), dict(price=float("nan")), dict(condition={})):
+            with self.assertRaises(ValueError):
+                self.client.submit_orders([a, dict(b, **change)],expected_environment="test", on_receipt=lambda *_: None)
+        for kwargs in (dict(expected_environment="test"), dict(on_receipt=lambda *_: None),
+                       dict(expected_environment="test", on_receipt=lambda *_: None, idempotency_key="aggregate")):
+            with self.assertRaises(ValueError):
+                self.client.submit_orders([a,b], **kwargs)
+        self.assertFalse(self.calls)
+
+    def test_sequence_stops_before_next_write(self):
+        def unknown(data):
+            data.update(publication="dispatch_unknown", stream_id=None)
+            data["reservation"]["state"] = "unresolved"
+        for mutate in (unknown, lambda d: d.update(replayed=True), lambda d: d.update(order_status="rejected")):
+            self.setUp()
+            self.change_receipt = mutate
+            saved = []
+            with self.assertRaises(RelayError) as error:
+                self.client.submit_orders(self.series(), expected_environment="test",
+                    on_receipt=lambda i, r: saved.append(i))
+            self.assertEqual(error.exception.code, "ORDER_SEQUENCE_STOPPED")
+            self.assertEqual(saved, [0])
+            self.assertEqual(self.assertions, ["test"])
+        self.setUp()
+        del self.change_receipt
+        def failed_write(i, receipt):
+            raise OSError("no local journal")
+        with self.assertRaises(OSError):
+            self.client.submit_orders(self.series(), expected_environment="test", on_receipt=failed_write)
+        self.assertEqual(self.assertions, ["test"])
 
     def test_no_fallback_to_old_service(self):
         with self.assertRaises(RelayError):

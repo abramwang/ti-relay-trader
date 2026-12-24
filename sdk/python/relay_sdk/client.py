@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 from datetime import date
-from typing import Any, Callable, Iterable, Mapping, TypeVar
+from typing import Any, Callable, Iterable, Mapping, TypeVar, overload
 from urllib import error as urlerror
 from urllib import parse, request
 
@@ -68,11 +68,11 @@ from .account_baseline import (
 from .order_traffic import check_scope, validate_traffic
 from .conditional import (ACCOUNT_CAPABILITIES, CAPABILITIES as CONDITIONAL_CAPABILITIES, ENVIRONMENT_HEADER, check_key,
                           cancel_publication, check_submit_command_id, conditional_environment,
-                          conditional_receipt, validate_condition)
+                          account_series, conditional_receipt, validate_condition)
 
 
 TERMINAL_STATUSES = {"filled", "cancelled", "rejected"}
-SDK_VERSION = "0.1.52"
+SDK_VERSION = "0.1.53"
 _REFRESH_ACTIONS = {**QUERY_ACTIONS, "fees": "fee.list.query"}
 _REFRESH_RESULTS = {
     "account.asset.query": "asset_page", "account.positions.query": "position_page",
@@ -2727,6 +2727,20 @@ class RelayClient:
                                   gateway_order_id=gateway_order_id, trade_date=trade_date,
                                   submit_command_id=submit_command_id, expected_environment=environment)
 
+    def _require_order_scope(self, account: str, environment: str, required: tuple[str, ...]) -> None:
+        self.require_capabilities(*required)
+        selected = self.get_account_status(account, expected_environment=environment, required_capabilities=required)
+        if (selected.status != "ok" or selected.account.broker_id != "huaxin"
+                or selected.account.gateway_id != account or not selected.account.enabled
+                or not selected.account.trading_enabled):
+            raise RelayError("conditional trading unavailable", code="ACCOUNT_SCOPE_MISMATCH")
+
+    def _submit_scoped(self, payload: dict[str, Any], environment: str) -> CommandReceipt:
+        data = self._request("POST", "/v1/orders", json_body=payload,
+                             headers={ENVIRONMENT_HEADER: environment})
+        return conditional_receipt(data, payload["account_id"], payload["idempotency_key"], payload,
+                                   expected_environment=environment)
+
     def submit_order(
         self,
         *,
@@ -2764,13 +2778,7 @@ class RelayClient:
             if not trade_date or canonical_date(trade_date) != trade_date:
                 raise ValueError("protected order needs explicit YYYY-MM-DD trade_date")
             required = CONDITIONAL_CAPABILITIES if condition is not None else ACCOUNT_CAPABILITIES
-            self.require_capabilities(*required)
-            selected = self.get_account_status(account_id, expected_environment=environment,
-                                               required_capabilities=required)
-            if (selected.status != "ok" or selected.account.broker_id != "huaxin"
-                    or selected.account.gateway_id != account_id or not selected.account.enabled
-                    or not selected.account.trading_enabled):
-                raise RelayError("conditional trading unavailable", code="ACCOUNT_SCOPE_MISMATCH")
+            self._require_order_scope(account_id, environment, required)
         gateway_order_id = gateway_order_id or self._new_id("gw", account_id)
         client_order_id = client_order_id or gateway_order_id
         idempotency_key = idempotency_key or f"order:{account_id}:{gateway_order_id}"
@@ -2796,11 +2804,19 @@ class RelayClient:
         if condition is not None:
             payload["condition"] = condition
         if protected:
-            data = self._request("POST", "/v1/orders", json_body=payload,
-                                 headers={ENVIRONMENT_HEADER: environment})
-            return conditional_receipt(data, account_id, idempotency_key, payload, expected_environment=environment)
+            return self._submit_scoped(payload, environment)
         data = self._request("POST", "/v1/orders", json_body=payload)
         return _require_write_receipt_action(CommandReceipt.from_dict(data), "order.submit")
+
+    @overload
+    def submit_orders(self, orders: Iterable[Mapping[str, Any]], *, account_id: str | None = None,
+                      idempotency_key: str | None = None, expected_environment: None = None,
+                      on_receipt: None = None) -> BatchCommandReceipt: ...
+
+    @overload
+    def submit_orders(self, orders: Iterable[Mapping[str, Any]], *, account_id: str | None = None,
+                      idempotency_key: None = None, expected_environment: str,
+                      on_receipt: Callable[[int, CommandReceipt], None]) -> tuple[CommandReceipt, ...]: ...
 
     def submit_orders(
         self,
@@ -2808,8 +2824,34 @@ class RelayClient:
         *,
         account_id: str | None = None,
         idempotency_key: str | None = None,
-    ) -> BatchCommandReceipt:
+        expected_environment: str | None = None,
+        on_receipt: Callable[[int, CommandReceipt], None] | None = None,
+    ) -> BatchCommandReceipt | tuple[CommandReceipt, ...]:
+        """Scoped: independent single submits with a zero-based receipt callback.
+
+        Persist all keys first. A failure can leave a published prefix. Never
+        retry the sequence; inspect original keys. No scope: legacy batch wire.
+        """
         account_id = self._resolve_account(account_id)
+        if expected_environment is not None or on_receipt is not None:
+            if expected_environment is None or not callable(on_receipt) or idempotency_key is not None:
+                raise ValueError("scoped submits require expected_environment, on_receipt and only child keys")
+            environment = conditional_environment(expected_environment)
+            items = account_series(orders, account_id)
+            self._require_order_scope(account_id, environment, ACCOUNT_CAPABILITIES)
+            receipts = []
+            for index, item in enumerate(items):
+                receipt = self._submit_scoped(item, environment)
+                raw = receipt.raw
+                stop = (receipt.replayed or raw["publication"] != "published"
+                        or raw["reservation"]["state"] == "unresolved" or raw.get("order_status") == "rejected")
+                on_receipt(index, receipt)
+                if stop:
+                    raise RelayError("sequence stopped; inspect original child keys before continuing",
+                                     code="ORDER_SEQUENCE_STOPPED", raw_response=raw,
+                                     gateway_order_id=item["gateway_order_id"])
+                receipts.append(receipt)
+            return tuple(receipts)
         normalized = []
         for index, order in enumerate(orders):
             item = dict(order)

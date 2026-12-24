@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import re
 from decimal import Decimal, InvalidOperation
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from .errors import RelayCommandOutcomeUnknownError
 from .models import CommandReceipt
+from .position_baseline import canonical_date
 
 CAPABILITIES = ("orders.conditional_submit.v1", "orders.intent_lookup.v1")
 ACCOUNT_CAPABILITIES = ("orders.account_submit.v1", "orders.intent_lookup.v1", "orders.cancel_intent_lookup.v1")
@@ -40,6 +42,51 @@ def _version(value: Any) -> bool:
 def check_submit_command_id(value: Any) -> None:
     if not _version(value):
         raise ValueError("original Relay submit command_id required")
+
+
+def account_series(orders: Iterable[Mapping[str, Any]], account: str) -> list[dict[str, Any]]:
+    """Freeze all child identities before the first network call. No aggregate command."""
+    check_key(account)
+    keys, gateways = set(), set()
+    items: list[dict[str, Any]] = []
+    optional = ("strategy_type", "strategy_id", "basket_id", "parent_order_id", "t0_order_group_id")
+    allowed = {"account_id", "client_order_id", "gateway_order_id", "idempotency_key", "trade_date",
+               "trade_side", "side", "business_type", "offset_type", "symbol", "exchange", "qty", "price", *optional}
+    for child in orders:
+        if not isinstance(child, Mapping) or set(child) - allowed:
+            raise ValueError("expected only unconditioned single-order fields")
+        item = dict(child)
+        if item.setdefault("account_id", account) != account:
+            raise ValueError("every child must belong to the selected account")
+        gateway, key = item.get("gateway_order_id"), item.get("idempotency_key")
+        check_key(gateway)
+        check_key(key)
+        if key in keys or gateway in gateways:
+            raise ValueError("duplicate child identity")
+        keys.add(key)
+        gateways.add(gateway)
+        check_key(item.setdefault("client_order_id", gateway))
+        day = item.get("trade_date")
+        if not day or canonical_date(day) != day or (items and items[0]["trade_date"] != day):
+            raise ValueError("one explicit YYYY-MM-DD trade_date required")
+        if "side" in item:
+            if "trade_side" in item:
+                raise ValueError("specify only one side")
+            item["trade_side"] = item.pop("side")
+        price = item.get("price")
+        if (item.get("trade_side") not in ("B", "S") or not _positive(item.get("qty"))
+                or type(price) not in (int, float) or not math.isfinite(price) or price <= 0
+                or not isinstance(item.get("symbol"), str) or not re.fullmatch("[0-9]{6}", item["symbol"])
+                or item.get("exchange") not in ("SH", "SZ") or item.setdefault("business_type", "S") != "S"
+                or item.setdefault("offset_type", "C") not in ("O", "C")):
+            raise ValueError("invalid securities order")
+        for field in optional:
+            if item.setdefault(field, None) is not None:
+                check_key(item[field])
+        items.append(item)
+    if not items:
+        raise ValueError("empty order sequence")
+    return items
 
 
 def cancel_publication(data: Mapping[str, Any], *, account: str, key: str, cancel_id: str,

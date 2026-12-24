@@ -13,10 +13,10 @@ python -m pip install -e sdk/python
 Internal package install:
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.52.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.53.tar.gz"
 ```
 
-## Account-managed securities orders (0.1.52)
+## Account-managed securities orders (since 0.1.52)
 
 Require `orders.account_submit.v1`, `orders.intent_lookup.v1` and
 `orders.cancel_intent_lookup.v1` at both portal and account. Currently enabled
@@ -38,6 +38,20 @@ Use explicit `gateway_order_id`, `idempotency_key` and ISO `trade_date` in
 reservation. A successful receipt has `raw["account_managed"] is True`.
 Do not echo its server-selected condition back on the next order. No
 automatic retry or downgrade: on uncertainty resolve the original keys.
+
+From 0.1.53, for independent orders already persisted by the caller:
+
+```python
+receipts = client.submit_orders(intents, **scope, on_receipt=save_child)
+```
+
+`save_child(index, receipt)` runs synchronously with a zero-based index before
+the next POST. This path checks capabilities once and sends standard single
+orders. It never uses a batch key or waits for fills. A callback error, replay,
+unknown publication, rejection or HTTP error stops the sequence; an earlier
+prefix may have been published. Never retry the sequence; inspect the original
+child keys. A tuple of receipts is not a fill report. Without either scoped
+argument the existing batch command and its return type are unchanged.
 Starting another four-query group changes the evidence: reconcile as an
 account, not per order. The service can refuse new risk after a session
 change, stale bootstrap, unverified inputs or restart. Track existing

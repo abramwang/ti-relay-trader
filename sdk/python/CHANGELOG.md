@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.53
+
+- Add scoped sequences to `submit_orders` via ordinary account-managed orders,
+  validating identities before sending and delivering each receipt before
+  continuing. No aggregate command, automatic retry or new server endpoint.
+
 ## 0.1.52
 
 - Support account-managed single orders and scoped cancellation on the existing

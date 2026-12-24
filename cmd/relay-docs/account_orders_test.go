@@ -185,15 +185,30 @@ assert c.get_cancel_intent(cancel_id="cancel-a",idempotency_key="cancel-a",gatew
 		t.Fatal(err, string(output))
 	}
 	mutate(`UPDATE orders SET status='cancelled',is_terminal=true,cancelled_qty=order_qty,leaves_qty=0 WHERE account_id=$1 AND gateway_order_id='a'`, id)
-	if res := post(order("e", "515300"), "test"); res.Code != 202 {
-		t.Fatal(res.Code, res.Body)
-	}
 	mutate(`UPDATE orders SET status='cancelled',is_terminal=true,cancelled_qty=order_qty,leaves_qty=0 WHERE account_id=$1 AND gateway_order_id='b'`, id)
+	probe = exec.CommandContext(ctx, "python3", "-B", "-I", "-S", "-c", `
+import sys, urllib.request
+sys.path.insert(0, "../../sdk/python")
+from relay_sdk import RelayClient
+c=RelayClient(sys.argv[1],account_id=sys.argv[2],opener=urllib.request.build_opener(urllib.request.ProxyHandler({})))
+items=[dict(symbol="515300",exchange="SH",trade_side="B",price=1.243,qty=100,offset_type="O",
+            trade_date=sys.argv[3],gateway_order_id=k,idempotency_key="intent-"+k) for k in ("e","g")]
+seen=[]
+result=c.submit_orders(items,expected_environment="test",on_receipt=lambda i,r:seen.append((i,r.message_id)))
+assert len(seen)==2 and seen[0][1]!=seen[1][1]
+for i,r in enumerate(result):
+    assert seen[i]==(i,r.message_id)
+    assert c.get_order_intent(idempotency_key=items[i]["idempotency_key"],expected_environment="test").message_id==r.message_id
+`, srv.URL, id, v.TradeDate)
+	if output, err := probe.CombinedOutput(); err != nil {
+		t.Fatal(err, string(output))
+	}
+	mutate(`UPDATE orders SET status='cancelled',is_terminal=true,cancelled_qty=order_qty,leaves_qty=0 WHERE account_id=$1 AND gateway_order_id='e'`, id)
 	mutate(`INSERT INTO cash_ledger(entry_id,effective_at,account_id,trade_date,ledger_type,amount) VALUES('fixture-flow',now(),$1,$2,'withdraw',-100)`, id, v.TradeDate)
 	if res := post(order("f", "515300"), "test"); res.Code != 409 {
 		t.Fatal(res.Code, res.Body)
 	}
-	if h.cache.XLen(ctx, streams.CmdTrade).Val() != 5 || h.cache.XLen(ctx, streams.CmdQuery).Val() != initial {
+	if h.cache.XLen(ctx, streams.CmdTrade).Val() != 6 || h.cache.XLen(ctx, streams.CmdQuery).Val() != initial {
 		t.Fatal("extra command or query")
 	}
 }
