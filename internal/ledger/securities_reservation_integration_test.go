@@ -105,6 +105,14 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 						}
 						execRevision(t, ctx, db, "INSERT INTO securities_production_publishers VALUES ($1,$2,$3)", id, stream, binding)
 					}
+					if _, e := store.LookupConditional(ctx, id, key); !errors.Is(e, ErrSecuritiesCommandNotFound) {
+						t.Fatal("clean miss", e)
+					}
+					execRevision(t, ctx, db, "ALTER TABLE securities_command_intents DISABLE TRIGGER securities_command_immutable")
+					if _, e := store.LookupConditional(ctx, id, key); !errors.Is(e, ErrCurrentBaselineTracking) {
+						t.Fatal("unprotected miss", e)
+					}
+					execRevision(t, ctx, db, "ALTER TABLE securities_command_intents ENABLE TRIGGER securities_command_immutable")
 					// Only the configured account's own policy applies.
 					execRevision(t, ctx, db, `INSERT INTO order_traffic_settings(scope,daily,per_second,cancel_bp,paused)
       VALUES ('securities:'||$1||':'||$2,20,20,10000,true)`, map[string]string{"production": "test", "test": "production"}[env], id)

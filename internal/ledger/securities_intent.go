@@ -131,14 +131,74 @@ func (s *SecuritiesCommandStore) LookupCancel(ctx context.Context, account, key 
 
 func (s *SecuritiesCommandStore) LookupConditional(ctx context.Context, account, key string) (ConditionalReceipt, error) {
 	var v ConditionalReceipt
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if !validBaselineText(account) || !validBaselineText(key) {
+		return v, ErrLedgerCaptureBinding
+	}
+	if s.expectedDatabase == "" {
+		return v, ErrInvalidLedgerInput
+	}
+	stream := s.conditionalStream(account)
+	var q currentBaselineReader = s.db
+	if s.environment == "production" {
+		// Keep route verification and receipt on the same production snapshot.
+		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		if err != nil {
+			return v, err
+		}
+		defer tx.Rollback()
+		if err = s.matchProductionRoute(ctx, tx, account, stream); err != nil {
+			return v, err
+		}
+		q = tx
+	}
+	// One snapshot even for a miss. The guard row survives both left joins:
+	// missing tracking must never be reported as an unused idempotency key.
+	var database string
+	var tables, protected int
+	var r SecuritiesCommandRecord
+	var condition []byte
+	var gateway, day string
+	var done, cancelled, uncertain bool
+	a := &v.Reservation
+	err := q.QueryRowContext(ctx, `WITH guard(db,tables,protected) AS (`+commandTrackingSQL+`),
+ hit AS MATERIALIZED (
+ SELECT i.*,d.dispatched_at,p.published_at,p.stream_id
+ FROM securities_command_intents i LEFT JOIN securities_command_dispatches d USING(command_id,account_id)
+ LEFT JOIN securities_command_publications p USING(command_id,account_id)
+ WHERE i.account_id=$4 AND i.environment=$5 AND i.action='order.submit' AND i.idempotency_key=$6)
+ SELECT guard.*,coalesce(c.command_id::text,''),coalesce(c.stream_key,''),coalesce(c.message_id,''),
+ coalesce(c.body_text,''),coalesce(c.body_sha256,''),coalesce(c.intent_sha256,''),
+ c.dispatched_at,c.published_at,c.stream_id,
+ b.condition,coalesce(b.gateway_order_id,''),coalesce(b.trade_date::text,''),coalesce(b.revision_after::text,''),
+ coalesce(b.counter_session_id,''),coalesce(b.connection_generation,0),coalesce(b.resource,''),
+ coalesce(b.amount::text,''),coalesce(b.estimated_fee::text,''),coalesce(b.status,''),coalesce(b.cum_filled_qty,-1),
+ b.done IS TRUE,b.cancelled IS TRUE,b.uncertain IS TRUE,b.managed IS TRUE
+ FROM guard LEFT JOIN hit c ON true LEFT JOIN LATERAL (
+ SELECT r.*,o.status,o.cum_filled_qty,`+settled+` AS done,`+cancelBudgetConsumed+` AS cancelled,
+ `+unresolvedCancel+` AS uncertain,r.prior_book LIKE 'account.v1:%' AS managed
+ `+reservationJoin+` WHERE r.command_id=c.command_id AND r.account_id=c.account_id LIMIT 1
+ ) b ON true`, intentTable, dispatchTable, publicationTable, account, s.environment, key).Scan(
+		&database, &tables, &protected, &r.ID, &r.StreamKey, &r.MessageID, &r.Body, &r.BodySHA256, &r.IntentSHA256,
+		&r.DispatchedAt, &r.PublishedAt, &r.StreamID,
+		&condition, &gateway, &day, &v.RevisionAfter, &v.CounterSessionID, &v.Generation, &a.Resource, &a.Amount, &a.EstimatedFee,
+		&v.Status, &v.Filled, &done, &cancelled, &uncertain, &v.AccountManaged)
 	if err != nil {
 		return v, err
 	}
-	defer tx.Rollback()
-	r, err := s.lookupIntent(ctx, tx, account, key, "order.submit")
+	ok, err := checkedTracking(s.expectedDatabase, database, tables, protected)
 	if err != nil {
 		return v, err
+	}
+	if !ok {
+		return v, ErrCurrentBaselineTracking
+	}
+	if r.ID == "" {
+		return v, ErrSecuritiesCommandNotFound
+	}
+	r.AccountID, r.Environment, r.IdempotencyKey, r.Action = account, s.environment, key, "order.submit"
+	r, err = verifiedSecuritiesCommand(r)
+	if err != nil || r.StreamKey != stream {
+		return v, ErrCurrentBaselineCorrupt
 	}
 	var wire struct {
 		Payload   trading.SubmitOrderRequest `json:"payload"`
@@ -149,19 +209,8 @@ func (s *SecuritiesCommandStore) LookupConditional(ctx context.Context, account,
 	}
 	v.AccountID, v.CommandID, v.MessageID, v.StreamID, v.Publication, v.Order = account, r.ID, r.MessageID, r.StreamID, r.State, wire.Payload
 	v.Action, v.StreamKey, v.IdempotencyKey, v.RequestID = r.Action, r.StreamKey, r.IdempotencyKey, wire.RequestID
-	var condition []byte
-	var done, cancelled, uncertain bool
-	a := &v.Reservation
-	err = tx.QueryRowContext(ctx, `SELECT r.condition,r.revision_after::text,r.counter_session_id,r.connection_generation,r.resource,
- r.amount::text,r.estimated_fee::text,o.status,o.cum_filled_qty,`+settled+`,
- `+cancelBudgetConsumed+`,
- `+unresolvedCancel+`, r.prior_book LIKE 'account.v1:%'`+reservationJoin+` WHERE r.command_id=$1 AND r.account_id=$2 AND r.gateway_order_id=$3 AND r.trade_date=$4`, r.ID, account, v.Order.GatewayOrderID, v.Order.TradeDate).Scan(
-		&condition, &v.RevisionAfter, &v.CounterSessionID, &v.Generation, &a.Resource, &a.Amount, &a.EstimatedFee, &v.Status, &v.Filled, &done, &cancelled, &uncertain, &v.AccountManaged)
-	if errors.Is(err, sql.ErrNoRows) {
+	if condition == nil || gateway != v.Order.GatewayOrderID || day != v.Order.TradeDate {
 		return v, ErrSecuritiesCommandConflict
-	}
-	if err != nil {
-		return v, err
 	}
 	if json.Unmarshal(condition, &v.Condition) != nil || v.Filled < 0 || v.Filled > v.Order.Qty {
 		return v, ErrCurrentBaselineCorrupt
@@ -181,5 +230,5 @@ func (s *SecuritiesCommandStore) LookupConditional(ctx context.Context, account,
 	if uncertain || v.Publication != "published" {
 		a.State, a.CancelBudget = "unresolved", "unknown"
 	}
-	return v, tx.Commit()
+	return v, nil
 }

@@ -70,12 +70,7 @@ func securitiesCommandTracking(ctx context.Context, q currentBaselineReader) (bo
 	return commandTrackingIn(ctx, q, "")
 }
 
-func commandTrackingIn(ctx context.Context, q currentBaselineReader, expected string) (bool, error) {
-	var database string
-	var tables, protected int
-	// The three relations are fixed, but resolve their identities and inspect
-	// the live triggers on every snapshot (including legacy installations).
-	err := q.QueryRowContext(ctx, `WITH rels(id) AS MATERIALIZED (
+const commandTrackingSQL = `WITH rels(id) AS MATERIALIZED (
  VALUES (to_regclass($1)),(to_regclass($2)),(to_regclass($3)))
 SELECT current_database(),(SELECT count(id) FROM rels),count(*) FROM rels
 JOIN pg_class c ON c.oid=rels.id JOIN pg_trigger t ON t.tgrelid=c.oid
@@ -84,11 +79,25 @@ WHERE t.tgenabled IN ('O','A') AND (
 (t.tgname='account_baseline_revision_watch' AND t.tgtype=29 AND p.proname='observe_account_baseline_revision') OR
 (t.tgname='account_baseline_revision_truncate' AND t.tgtype=32 AND p.proname='observe_account_baseline_revision') OR
 (t.tgname='securities_command_immutable' AND t.tgtype=27 AND p.proname='reject_account_baseline_mutation') OR
-(t.tgname='securities_command_no_truncate' AND t.tgtype=34 AND p.proname='reject_account_baseline_mutation'))`,
-		"securities_command_intents", "securities_command_dispatches", "securities_command_publications").Scan(&database, &tables, &protected)
+(t.tgname='securities_command_no_truncate' AND t.tgtype=34 AND p.proname='reject_account_baseline_mutation'))`
+
+const (
+	intentTable      = "securities_command_intents"
+	dispatchTable    = "securities_command_dispatches"
+	publicationTable = "securities_command_publications"
+)
+
+func commandTrackingIn(ctx context.Context, q currentBaselineReader, expected string) (bool, error) {
+	var database string
+	var tables, protected int
+	err := q.QueryRowContext(ctx, commandTrackingSQL, intentTable, dispatchTable, publicationTable).Scan(&database, &tables, &protected)
 	if err != nil {
 		return false, err
 	}
+	return checkedTracking(expected, database, tables, protected)
+}
+
+func checkedTracking(expected, database string, tables, protected int) (bool, error) {
 	if expected != "" && database != expected {
 		return false, ErrInvalidLedgerInput
 	}
@@ -163,6 +172,10 @@ func scanSecuritiesCommand(row interface{ Scan(...any) error }) (SecuritiesComma
 	if err != nil {
 		return r, err
 	}
+	return verifiedSecuritiesCommand(r)
+}
+
+func verifiedSecuritiesCommand(r SecuritiesCommandRecord) (SecuritiesCommandRecord, error) {
 	body, intent, err := securitiesCommandHashes(r.SecuritiesCommandIntent)
 	if err != nil || body != r.BodySHA256 || intent != r.IntentSHA256 {
 		return r, ErrCurrentBaselineCorrupt
