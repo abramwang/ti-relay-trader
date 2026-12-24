@@ -1778,7 +1778,8 @@ type orderPayload struct {
 	SubmittedQty      int64          `json:"submitted_qty"`
 	CumFilledQty      int64          `json:"cum_filled_qty"`
 	LeavesQty         int64          `json:"leaves_qty"`
-	CancelledQty      int64          `json:"cancelled_qty"`
+	CancelledQty      *int64         `json:"cancelled_qty"`
+	WithdrawnQty      *int64         `json:"withdrawn_qty"`
 	InvalidQty        int64          `json:"invalid_qty"`
 	AvgFillPrice      float64        `json:"avg_fill_price"`
 	Fee               float64        `json:"fee"`
@@ -2053,7 +2054,20 @@ func (payload orderPayload) completeOrderLedgerFields() bool {
 func (payload orderPayload) toOrder(envelope EntryEnvelope) (trading.Order, error) {
 	limitPrice := firstPositive(payload.LimitPrice, payload.Price)
 	orderQty := firstPositiveInt(payload.OrderQty, payload.Qty)
-	gatewayStatus, gatewayStatusContext := normalizePartialFillGatewayStatus(payload, orderQty)
+	var cancelled int64
+	if payload.CancelledQty != nil {
+		cancelled = *payload.CancelledQty
+	}
+	// Huaxin reports withdrawn_qty on both query rows and real-time
+	// notifications. An explicit zero is not an absent field.
+	if envelope.Routing.BrokerID == "huaxin" && payload.WithdrawnQty != nil {
+		n := *payload.WithdrawnQty
+		if n < 0 || orderQty > 0 && n > orderQty || payload.CancelledQty != nil && n != cancelled {
+			return trading.Order{}, errors.New("invalid or conflicting Huaxin withdrawn_qty")
+		}
+		cancelled = n
+	}
+	gatewayStatus, gatewayStatusContext := normalizePartialFillGatewayStatus(payload, orderQty, cancelled)
 	status, gatewayStatus, inferredTerminal := trading.NormalizeOrderExecutionState(
 		trading.OrderStatus(strings.TrimSpace(payload.Status)),
 		gatewayStatus,
@@ -2097,7 +2111,7 @@ func (payload orderPayload) toOrder(envelope EntryEnvelope) (trading.Order, erro
 		SubmittedQty:      payload.SubmittedQty,
 		CumFilledQty:      cumFilledQty,
 		LeavesQty:         leavesQty,
-		CancelledQty:      payload.CancelledQty,
+		CancelledQty:      cancelled,
 		InvalidQty:        payload.InvalidQty,
 		AvgFillPrice:      payload.AvgFillPrice,
 		Fee:               payload.Fee,
@@ -2127,10 +2141,10 @@ func (payload orderPayload) toOrder(envelope EntryEnvelope) (trading.Order, erro
 	}, nil
 }
 
-func normalizePartialFillGatewayStatus(payload orderPayload, orderQty int64) (trading.GatewayStatus, map[string]any) {
+func normalizePartialFillGatewayStatus(payload orderPayload, orderQty, cancelled int64) (trading.GatewayStatus, map[string]any) {
 	reported := strings.ToLower(strings.TrimSpace(payload.GatewayStatus))
 	reportedStatus := strings.ToLower(strings.TrimSpace(payload.Status))
-	quantitiesClose := payload.CumFilledQty+payload.LeavesQty+payload.CancelledQty+payload.InvalidQty == orderQty
+	quantitiesClose := payload.CumFilledQty+payload.LeavesQty+cancelled+payload.InvalidQty == orderQty
 	if reported != string(trading.OrderStatusPartiallyFilled) ||
 		(reportedStatus != "" && reportedStatus != string(trading.OrderStatusPartiallyFilled) && reportedStatus != string(trading.OrderStatusWorking)) ||
 		payload.IsTerminal ||
@@ -2138,7 +2152,7 @@ func normalizePartialFillGatewayStatus(payload orderPayload, orderQty int64) (tr
 		payload.CumFilledQty <= 0 ||
 		payload.CumFilledQty >= orderQty ||
 		payload.LeavesQty <= 0 ||
-		payload.CancelledQty < 0 ||
+		cancelled < 0 ||
 		payload.InvalidQty < 0 ||
 		!quantitiesClose {
 		return trading.GatewayStatus(strings.TrimSpace(payload.GatewayStatus)), nil

@@ -35,7 +35,8 @@ func (s StreamRuntimeStatus) zeroVolumeRejection(id, body string, now time.Time)
 		(p.TradeSide != "B" && p.TradeSide != "S") || (p.Exchange != "SH" && p.Exchange != "SZ") ||
 		p.RejectCode != "BROKER_REJECTED" || p.AdapterStatusCode != -10 ||
 		p.Volume == nil || *p.Volume != 0 || p.Leaves == nil || *p.Leaves != 0 ||
-		p.SubmittedQty != 0 || p.Qty != 0 || p.InvalidQty != 0 || p.CancelledQty != 0 || p.ReportedFee == nil || *p.ReportedFee != 0 ||
+		p.SubmittedQty != 0 || p.Qty != 0 || p.InvalidQty != 0 || p.ReportedFee == nil || *p.ReportedFee != 0 ||
+		p.CancelledQty != nil && *p.CancelledQty != 0 || p.WithdrawnQty != nil && *p.WithdrawnQty != 0 ||
 		m.AdapterContext["order_status_name"] != "fail" || m.AdapterContext["order_status_code"] != float64(-10) ||
 		m.AdapterContext["nDealtVol"] != float64(0) || m.AdapterContext["nFee"] != float64(0) ||
 		m.AdapterContext["nTotalWithDrawnVol"] != float64(0) {

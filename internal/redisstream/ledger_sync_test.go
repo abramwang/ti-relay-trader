@@ -896,6 +896,34 @@ func TestProcessLedgerEntryWritesOrderEvent(t *testing.T) {
 	}
 }
 
+func TestHuaxinWithdrawalProjection(t *testing.T) {
+	const row = `{"gateway_order_id":"gw","account_id":"fixture","symbol":"000006","exchange":"SZ","trade_side":"B","business_type":"S","order_qty":100,"cum_filled_qty":0,"leaves_qty":0,"limit_price":5,"gateway_status":"cancelled","is_terminal":true,"withdrawn_qty":100}`
+	const header = `{"protocol":"relay.stream.v1","message_id":"sample","produced_at":"2026-12-24T07:30:28Z","routing":{"env":"prod","broker_id":"huaxin","gateway_id":"fixture","account_id":"fixture"},`
+	for stream, body := range map[string]string{
+		"event": header + `"message_type":"event","event_type":"order.event","payload":` + row + `}`,
+		"reply": header + `"message_type":"reply","action":"order.list.query","result_type":"order_page","status":"completed","payload":{"items":[` + row + `]}}`,
+	} {
+		writer := &fakeLedgerWriter{}
+		result := ProcessLedgerEntry(t.Context(), writer, "relay:prod:v1:huaxin:fixture:"+stream, "1-0", map[string]any{"body": body})
+		if result.LedgerErrors != 0 || len(writer.orders) != 1 || writer.orders[0].CancelledQty != 100 ||
+			writer.orders[0].CumFilledQty != 0 || !writer.orders[0].IsTerminal || len(writer.raw) != 1 || writer.raw[0].BodyText != body {
+			t.Fatal(stream, result, writer.orders)
+		}
+	}
+	var p orderPayload
+	if err := json.Unmarshal([]byte(row), &p); err != nil {
+		t.Fatal(err)
+	}
+	zero := int64(0)
+	p.CancelledQty = &zero
+	if _, err := p.toOrder(EntryEnvelope{Routing: Routing{BrokerID: "huaxin"}}); err == nil {
+		t.Fatal("conflicting cancellation quantities")
+	}
+	if o, err := p.toOrder(EntryEnvelope{Routing: Routing{BrokerID: "other"}}); err != nil || o.CancelledQty != 0 {
+		t.Fatal("unexpected Huaxin mapping", o, err)
+	}
+}
+
 func TestProcessLedgerEntryNormalizesOCPartialFillGatewayStatus(t *testing.T) {
 	writer := &fakeLedgerWriter{}
 	result := ProcessLedgerEntry(context.Background(), writer, "relay:prod:v1:huaxin:314000046830:event", "2-partial-1", map[string]any{
