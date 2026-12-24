@@ -133,12 +133,22 @@ func (r *ProfileReview) Boundary(ctx context.Context, key string) (ProfileBounda
 // Read the live writer locks together and seek each numeric tail on the same
 // ledger snapshot. A missing checkpoint and an empty stream are distinct.
 func (r *ProfileReview) Boundaries(ctx context.Context, keys []string) (map[string]ProfileBoundary, error) {
+	// Keep cardinality identical for custom and generic plans on the order
+	// path. PostgreSQL otherwise repeatedly plans the tail seeks for unnest.
+	source := "unnest($1::text[])"
+	args := []any{keys}
+	if len(keys) == 4 {
+		source = "(VALUES ($1::text),($2::text),($3::text),($4::text))"
+		args = []any{keys[0], keys[1], keys[2], keys[3]}
+	}
 	rows, err := r.tx.QueryContext(ctx, `WITH target AS (
- SELECT k,hashtextextended('relay.ledger-writer:'||k,0) AS h FROM unnest($1::text[]) u(k)
-)
-SELECT k, EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=1 AND pid<>pg_backend_pid()
+ SELECT k,hashtextextended('relay.ledger-writer:'||k,0) AS h FROM `+source+` u(k)
+), writers AS MATERIALIZED (
+ SELECT classid::bigint AS hi,objid::bigint AS lo FROM pg_locks
+ WHERE locktype='advisory' AND granted AND objsubid=1 AND pid<>pg_backend_pid()
  AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
- AND classid::bigint=((h >> 32) & 4294967295) AND objid::bigint=(h & 4294967295)),
+)
+SELECT k, EXISTS(SELECT 1 FROM writers WHERE hi=((h >> 32) & 4294967295) AND lo=(h & 4294967295)),
  EXISTS(SELECT FROM ledger_stream_receivers WHERE stream_key=k), row_to_json(cp),
  coalesce(m.stream_id,''),coalesce(m.account_id,''),coalesce(m.stream_role,''),coalesce(m.direction,''),
  coalesce(m.body_text,''),m.parse_error IS NOT NULL,m.stream_id IS NULL OR m.stream_id ~ '^[0-9]{1,20}-[0-9]{1,20}$'
@@ -148,7 +158,7 @@ LEFT JOIN LATERAL (
  FROM raw_stream_messages WHERE stream_key=k
  ORDER BY CASE WHEN stream_id ~ '^[0-9]{1,20}-[0-9]{1,20}$'
  THEN string_to_array(stream_id,'-')::numeric[] END DESC NULLS FIRST LIMIT 1
-) m ON true`, keys)
+) m ON true`, args...)
 	if err != nil {
 		return nil, err
 	}

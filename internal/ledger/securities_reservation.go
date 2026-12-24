@@ -88,8 +88,12 @@ func (r *ConditionalRegistration) PublishedTraffic(ctx context.Context, db *sql.
 	var at time.Time
 	// Adding a duplicate gateway ID on another day could change attribution
 	// of a historical cancellation. Rebuild rather than carry that count.
-	err := db.QueryRowContext(ctx, `SELECT received_at FROM raw_stream_messages
-		WHERE stream_key=$1 AND stream_id=$2 AND account_id=$3 AND gateway_order_id=$4 AND origin_message_id=$5
+	// Seek the unique physical entry first. A generic plan on all fields
+	// can instead scan the account's command history for each publication.
+	err := db.QueryRowContext(ctx, `WITH entry AS MATERIALIZED (
+		SELECT received_at,account_id,gateway_order_id,origin_message_id,body,action,direction,stream_role,parse_error
+		FROM raw_stream_messages WHERE stream_key=$1 AND stream_id=$2)
+		SELECT received_at FROM entry WHERE account_id=$3 AND gateway_order_id=$4 AND origin_message_id=$5
 		AND body#>>'{payload,trade_date}'=$6 AND action='order.submit' AND direction='in' AND stream_role='cmd.trade' AND parse_error IS NULL
 		AND NOT EXISTS (SELECT FROM orders WHERE account_id=$3 AND gateway_order_id=$4 AND trade_date<>$6::text::date)`,
 		"relay:test:v1:huaxin:"+r.Account+":cmd.trade", entry, r.Account, r.Order.GatewayOrderID, r.Order.OriginMessageID, r.Day).Scan(&at)
