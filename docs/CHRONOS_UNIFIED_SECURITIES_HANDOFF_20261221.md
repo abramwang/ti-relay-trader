@@ -305,6 +305,8 @@ positions = client.get_positions_raw()  # 0.1.46 只读，自动全页；旧版�
 
 ### 条件单笔与原命令取回
 
+12-24 更新：[按订单回报推进篮子](CHRONOS_BASKET_ORDER_FLOW_20261224.md)是下一阶段提案，未开放并行发送。下面的 v1 仍需按整户修订与前单释放串行推进，不用普通批量或更换篮子替代。
+
 两处都需有 `orders.conditional_submit.v1` 和 `orders.intent_lookup.v1`。SDK 0.1.48 在原 `submit_order` 校验能力，增加显式 `condition`。不另起执行端点，不在 OC 指令中加入这些条件。
 
 下例的 `intent` 是 Chronos 在发送前已保存的普通证券参数：包括原账户、六位代码、市场、买卖、数量、价格、`trade_date`（YYYY-MM-DD）、`gateway_order_id`、`basket_id` 和 `idempotency_key`。同一任务同日同篮子，子单各有固定新身份。传入当天唯一匹配的 `FeeRule`、同一版本的组合及额度；`save_before_send` 必须将条件与意图一起持久化，失败就抛错停止。

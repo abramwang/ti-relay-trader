@@ -134,7 +134,7 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
 	scope := traffic.Scope{Environment: in.Environment, Account: r.Account, CounterTradeDate: in.Environment == "test", Day: r.Day}
 	policy, n, err := scope.Observe(ctx, tx)
 	if err != nil || n == nil || policy.Paused || policy.Revision != c.PolicyRevision ||
-		n.Orders+n.Cancels+2 > policy.Limits.Daily || (n.Cancels+1)*10000 > (n.Orders+1)*policy.Limits.CancelBP || n.Second >= policy.Limits.Second {
+		!policy.Limits.CanReserveSubmit(*n, 0) {
 		return fmt.Errorf("%w: unverified policy or insufficient submission/cancel budget", ErrOrderCondition)
 	}
 	if err := r.checkParent(ctx, tx); err != nil {

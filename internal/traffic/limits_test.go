@@ -5,6 +5,43 @@ import (
 	"testing"
 )
 
+func TestReserveSubmit(t *testing.T) {
+	l := Limits{Daily: 10, Second: 20, CancelBP: 10000}
+	c := Counts{Orders: 5, Cancels: 2, Second: 19}
+	if !l.CanReserveSubmit(c, 1) || l.CanReserveSubmit(c, 2) {
+		t.Fatal("daily budget must include a cancel for each open order")
+	}
+	l.Daily, l.CancelBP = 100, 6666
+	if l.CanReserveSubmit(c, 1) {
+		t.Fatal("4/6 exceeds 66.66%")
+	}
+	l.CancelBP++
+	if !l.CanReserveSubmit(c, 1) || l.CanReserveSubmit(c, -1) {
+		t.Fatal("ratio boundary or invalid outstanding count")
+	}
+	c.Second++
+	if l.CanReserveSubmit(c, 0) {
+		t.Fatal("rolling second exhausted")
+	}
+}
+
+func TestReserveSingleMatchesSerialBudget(t *testing.T) {
+	for _, bp := range []int64{1, 5000, 8000, 10000} {
+		l := Limits{Daily: 20, Second: 5, CancelBP: bp}
+		for orders := int64(0); orders <= 21; orders++ {
+			for cancels := int64(0); cancels <= 21; cancels++ {
+				for second := int64(0); second <= 6; second++ {
+					c := Counts{Orders: orders, Cancels: cancels, Second: second}
+					want := orders+cancels+2 <= l.Daily && (cancels+1)*10000 <= (orders+1)*bp && second < l.Second
+					if l.CanReserveSubmit(c, 0) != want {
+						t.Fatalf("serial contract changed for %+v %+v", l, c)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestRemainingMatchesCurrentCancelLimit(t *testing.T) {
 	l := Limits{Daily: 100, Second: 20, CancelBP: 8000}
 	for _, test := range []struct {

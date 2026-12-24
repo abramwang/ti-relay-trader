@@ -62,6 +62,9 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 				o := trading.Order{AccountID: id, TradeDate: day, TradeSide: trading.TradeSide(side), Symbol: "515300", Exchange: "SH", OffsetType: "O", BusinessType: "S",
 					GatewayOrderID: "gw-" + side, ClientOrderID: "gw-" + side, IdempotencyKey: key, OriginMessageID: "msg-" + side, RequestID: "req-" + side, BasketID: "basket",
 					OrderQty: 100, LeavesQty: 100, LimitPrice: 1.243, Status: trading.OrderStatusCreated, GatewayStatus: trading.GatewayStatusAccepted, CreatedAt: now, LastUpdatedAt: now}
+				if side == "S" {
+					o.Symbol = "510300"
+				}
 				payload := trading.SubmitOrderRequest{AccountID: id, TradeDate: day, TradeSide: o.TradeSide, Symbol: o.Symbol, Exchange: o.Exchange, OffsetType: o.OffsetType, BusinessType: o.BusinessType,
 					GatewayOrderID: o.GatewayOrderID, ClientOrderID: o.ClientOrderID, IdempotencyKey: key, BasketID: o.BasketID, Qty: o.OrderQty, Price: o.LimitPrice}
 				raw, err := json.Marshal(map[string]any{"protocol": "relay.stream.v1", "message_type": "command", "action": "order.submit", "sent_at": now,
@@ -112,7 +115,7 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 				bad.GatewayID = "other"
 				deny(bad, ErrLedgerCaptureBinding)
 				bad = proof
-				bad.Request.Symbol = "510300"
+				bad.Request.Symbol = "510500"
 				deny(bad, ErrOrderCondition)
 				bad = proof
 				bad.Order.LimitPrice = 1
@@ -130,6 +133,9 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 				receipt, err := store.LookupConditional(ctx, id, key)
 				if err != nil || receipt.Reservation.State != "unresolved" || receipt.Publication != "dispatch_unknown" || receipt.Order != payload {
 					t.Fatal(receipt, err)
+				}
+				if _, err := proof.protectedUsage(ctx, db, record.ID); !errors.Is(err, ErrOrderCondition) {
+					t.Fatal("unknown dispatch allowed", err)
 				}
 				if err = store.Complete(ctx, record, record.ID+"-0"); err != nil {
 					t.Fatal(err)
@@ -165,8 +171,14 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 						t.Fatal("unconfirmed cancel treated as published", claim, e)
 					}
 				}
+				if _, err := proof.protectedUsage(ctx, db, record.ID); !errors.Is(err, ErrOrderCondition) {
+					t.Fatal("unknown cancellation allowed", err)
+				}
 				if err := store.Complete(ctx, c, c.ID+"-0"); err != nil {
 					t.Fatal(err)
+				}
+				if u, err := proof.protectedUsage(ctx, db, record.ID); err != nil || !u.securityOpen || u.openOrders != 1 {
+					t.Fatal("published cancellation released exposure", u, err)
 				}
 				pub, err := store.LookupCancel(ctx, id, key)
 				if err != nil || pub.CommandID != c.ID || pub.MessageID != c.MessageID || pub.StreamKey != stream ||
@@ -181,6 +193,11 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 				receipt, err = store.LookupConditional(ctx, id, key)
 				if err != nil || receipt.Reservation.State != "released" {
 					t.Fatal(receipt, err)
+				}
+				if side == "S" {
+					t.Run("protected_usage", func(t *testing.T) {
+						checkBasketUsage(t, ctx, db, proof, parent)
+					})
 				}
 				parent = record.ID
 			}

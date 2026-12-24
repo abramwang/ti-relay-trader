@@ -42,6 +42,18 @@ func (l Limits) Remaining(c Counts) Remaining {
 	return Remaining{Daily: daily, Second: second, CancelRatio: ratio, CancelNow: min(daily, second, ratio)}
 }
 
+// CanReserveSubmit protects one future cancellation per open order, including
+// the proposed submit. Only the submit consumes the current rolling second.
+func (l Limits) CanReserveSubmit(c Counts, open int64) bool {
+	if !l.Valid() || open < 0 || open > c.Orders || c.Orders < 0 || c.Orders >= l.Daily ||
+		c.Cancels < 0 || c.Cancels >= l.Daily || c.Second < 0 || c.Second >= l.Second {
+		return false
+	}
+	c.Orders++
+	left := l.Remaining(c)
+	return left.Daily > open && left.CancelRatio > open
+}
+
 func (l Limits) Check(c Counts, cancel, paused bool, n int64) (string, error) {
 	if !l.Valid() || n < 1 || n > 1000000 || (cancel && n != 1) {
 		return "", errors.New("阈值设置无效，未发送")
