@@ -12,7 +12,7 @@ func (q *TestReceiptQuery) BaselineRevision(ctx context.Context) (CurrentBaselin
 	if q.writable {
 		return CurrentBaselineRevisionEvidence{}, ErrLedgerCaptureBinding
 	}
-	return readCurrentBaselineRevision(ctx, q.tx, q.account)
+	return readTrackedRevision(ctx, q.tx, q.account)
 }
 
 // Resolve a pinned message, not the most recent successful reply for an

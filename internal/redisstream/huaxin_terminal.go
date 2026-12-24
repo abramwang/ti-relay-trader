@@ -185,32 +185,50 @@ func CheckHuaxinTerminalIntake(ctx context.Context, db *sql.DB, conn *redis.Conn
 }
 
 func checkTerminalIntake(ctx context.Context, q *ledger.TestReceiptQuery, conn *redis.Conn, a config.AccountRouteConfig, binding string, observed *HuaxinTerminalState) error {
-	for _, role := range []string{SuffixHB, SuffixReply, SuffixEvent} {
-		key := a.StreamPrefix + ":" + role
-		b, err := q.Boundary(ctx, key)
-		if err != nil || !b.WriterActive || b.Dedicated || b.ParseFailed {
+	s := NewStreams(a.StreamPrefix)
+	keys := []string{s.HB, s.Reply, s.Event}
+	bounds, err := q.Boundaries(ctx, keys)
+	if err != nil {
+		return ledger.ErrLedgerCaptureBinding
+	}
+	pipe := conn.Pipeline()
+	anchors := make(map[string]*redis.XMessageSliceCmd, len(keys))
+	for _, key := range keys {
+		b := bounds[key]
+		if !b.WriterActive || b.Dedicated || b.ParseFailed {
 			return ledger.ErrLedgerCaptureBinding
 		}
-		if role == SuffixEvent && b.Checkpoint == nil && b.ArchiveID == "" {
-			if n, err := conn.XLen(ctx, key).Result(); err == nil && n == 0 {
-				continue
-			}
-			return ledger.ErrLedgerCaptureBinding
+		if key == s.Event && b.Checkpoint == nil && b.ArchiveID == "" {
+			anchors[key] = pipe.XRevRangeN(ctx, key, "+", "-", 1)
+			continue
 		}
-		if b.AccountID != a.AccountID || b.Role != role || b.Direction != "out" || b.Checkpoint == nil || b.ArchiveID == "" || b.ArchiveID != b.Checkpoint.LastStreamID ||
+		if b.AccountID != a.AccountID || b.Role != strings.TrimPrefix(key, a.StreamPrefix+":") || b.Direction != "out" || b.Checkpoint == nil || b.ArchiveID == "" || b.ArchiveID != b.Checkpoint.LastStreamID ||
 			b.Checkpoint.Metadata["profile_binding_sha256"] != binding || b.Checkpoint.Metadata["profile_body_sha256"] != profileDigest(b.Body) {
 			return ledger.ErrLedgerCaptureBinding
 		}
-		if observed != nil {
-			if role == SuffixHB {
-				if !observed.MatchesHeartbeatCheckpoint(*b.Checkpoint) {
-					return ledger.ErrLedgerCaptureBinding
-				}
-			} else if tail, err := conn.XRevRangeN(ctx, key, "+", "-", 1).Result(); err != nil || len(tail) != 1 || tail[0].ID != b.ArchiveID {
-				return ledger.ErrLedgerCaptureBinding
-			}
+		if observed != nil && key == s.HB && !observed.MatchesHeartbeatCheckpoint(*b.Checkpoint) {
+			return ledger.ErrLedgerCaptureBinding
 		}
-		if checkProfileAnchors(ctx, conn, []ledgerStreamCursor{{name: key, lastID: b.ArchiveID, anchor: profileDigest(b.Body)}}) != nil {
+		// For the order traffic proof check both the ID and the body of the
+		// latest reply/event, not two separate observations of that stream.
+		if observed != nil && key != s.HB {
+			anchors[key] = pipe.XRevRangeN(ctx, key, "+", "-", 1)
+		} else {
+			anchors[key] = pipe.XRangeN(ctx, key, b.ArchiveID, b.ArchiveID, 1)
+		}
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return ledger.ErrLedgerCaptureBinding
+	}
+	for key, cmd := range anchors {
+		b, rows := bounds[key], cmd.Val()
+		if key == s.Event && b.ArchiveID == "" && len(rows) == 0 {
+			continue
+		}
+		if len(rows) != 1 || rows[0].ID != b.ArchiveID || len(rows[0].Values) != 1 {
+			return ledger.ErrLedgerCaptureBinding
+		}
+		if body, ok := bodyString(rows[0].Values["body"]); !ok || body != b.Body {
 			return ledger.ErrLedgerCaptureBinding
 		}
 	}
@@ -297,10 +315,13 @@ func CheckHuaxinTerminalStream(ctx context.Context, conn *redis.Conn, cfg config
 		return ledger.ErrLedgerCaptureBinding
 	}
 	key := NewStreams(a.StreamPrefix).CmdTrade
-	h := historyBoundary(ctx, conn, key, false)
-	ttl, err := conn.PTTL(ctx, key).Result()
-	groups, gerr := conn.XInfoGroups(ctx, key).Result()
-	if h.Problem != "" || err != nil || ttl != -1 || gerr != nil || len(groups) != 1 {
+	// XINFO also rejects a missing key or a non-stream. These checks run
+	// twice per order, including once on the WATCH connection.
+	pipe := conn.Pipeline()
+	info := pipe.XInfoStream(ctx, key)
+	ttl := pipe.PTTL(ctx, key)
+	groups := pipe.XInfoGroups(ctx, key)
+	if _, err := pipe.Exec(ctx); err != nil || !intactHistory(info.Val()) || ttl.Val() != -1 || len(groups.Val()) != 1 {
 		return ledger.ErrLedgerCaptureBinding
 	}
 	return nil

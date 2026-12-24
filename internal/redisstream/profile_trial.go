@@ -174,12 +174,20 @@ func (b *TestTrialBoundary) verifyUnchanged(ctx context.Context, conn *redis.Con
 // HuaxinTestOrderPublisher accepts registered bytes only. Never recreate a missing
 // stream, or retry a WATCH conflict / lost EXEC response.
 type HuaxinTestOrderPublisher struct {
-	pub     *RedisCommandPublisher
+	client  *redis.Client
+	guard   ConnectionGuard
+	owned   bool
 	streams Streams
 }
 
 func OpenHuaxinTestOrderPublisher(cfg config.Config, guard ConnectionGuard) (*HuaxinTestOrderPublisher, error) {
-	if cfg.Service.Environment != config.EnvironmentTest || cfg.Redis.Env != "test" || !cfg.ValidSecuritiesRegistrationScope() ||
+	return BindHuaxinTestOrderPublisher(cfg, nil, guard)
+}
+
+// Borrow only a matching, retry-disabled account pool. The per-command
+// guard still verifies the live Redis source before and inside WATCH.
+func BindHuaxinTestOrderPublisher(cfg config.Config, client *redis.Client, guard ConnectionGuard) (*HuaxinTestOrderPublisher, error) {
+	if guard == nil || cfg.Service.Environment != config.EnvironmentTest || cfg.Redis.Env != "test" || !cfg.ValidSecuritiesRegistrationScope() ||
 		!cfg.Service.SecuritiesCommandRegistration || len(cfg.Accounts) != 1 {
 		return nil, ledger.ErrLedgerCaptureBinding
 	}
@@ -188,15 +196,35 @@ func OpenHuaxinTestOrderPublisher(cfg config.Config, guard ConnectionGuard) (*Hu
 		a.GatewayID != a.AccountID || a.StreamPrefix != "relay:test:v1:huaxin:"+a.AccountID {
 		return nil, ledger.ErrLedgerCaptureBinding
 	}
-	pub, err := OpenProfileCommandPublisher(cfg.Redis, guard)
+	opts, err := redis.ParseURL(cfg.Redis.URL)
 	if err != nil {
 		return nil, err
 	}
-	return &HuaxinTestOrderPublisher{pub: pub, streams: NewStreams(a.StreamPrefix)}, nil
+	owned := client == nil
+	if owned {
+		opts.MaxRetries = -1
+		client = redis.NewClient(opts)
+	} else if actual := client.Options(); actual.MaxRetries != 0 || actual.Network != opts.Network || actual.Addr != opts.Addr ||
+		actual.DB != opts.DB || (actual.TLSConfig == nil) != (opts.TLSConfig == nil) || actual.Username != opts.Username || actual.Password != opts.Password {
+		return nil, ledger.ErrLedgerCaptureBinding
+	}
+	return &HuaxinTestOrderPublisher{client: client, guard: guard, owned: owned, streams: NewStreams(a.StreamPrefix)}, nil
 }
 
-func (p *HuaxinTestOrderPublisher) Close() error                    { return p.pub.Close() }
-func (p *HuaxinTestOrderPublisher) Ready(ctx context.Context) error { return p.pub.Ping(ctx) }
+func (p *HuaxinTestOrderPublisher) Close() error {
+	if !p.owned {
+		return nil
+	}
+	return p.client.Close()
+}
+
+func (p *HuaxinTestOrderPublisher) Ready(ctx context.Context) error {
+	// Warm the same no-retry pool used by WATCH, not a second connection.
+	// The guard still runs again inside WATCH on the actual connection.
+	conn := p.client.Conn()
+	defer conn.Close()
+	return p.guard(ctx, conn)
+}
 
 func (p *HuaxinTestOrderPublisher) PublishCommand(context.Context, string, CommandEnvelope) (CommandPublishResult, error) {
 	return CommandPublishResult{}, errors.New("Huaxin TEST orders require command registration")
@@ -207,13 +235,19 @@ func (p *HuaxinTestOrderPublisher) PublishCommandBodyOnce(ctx context.Context, s
 	if stream != s.CmdTrade {
 		return CommandPublishResult{}, ledger.ErrLedgerCaptureBinding
 	}
-	conn := p.pub.onceClient.Conn()
+	conn := p.client.Conn()
 	defer conn.Close()
 	if err := conn.Do(ctx, "WATCH", ProfileSourceKey, s.CmdTrade, s.CmdQuery, s.HB, s.Reply, s.Event).Err(); err != nil {
 		return CommandPublishResult{}, err
 	}
-	defer conn.Do(ctx, "UNWATCH")
-	if err := p.pub.guard(ctx, conn); err != nil {
+	// EXEC clears WATCH itself. An early exit must also release the watch
+	// before the connection is returned, even on a cancelled HTTP request.
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		conn.Do(cleanup, "UNWATCH")
+	}()
+	if err := p.guard(ctx, conn); err != nil {
 		return CommandPublishResult{}, err
 	}
 	var added *redis.StringCmd

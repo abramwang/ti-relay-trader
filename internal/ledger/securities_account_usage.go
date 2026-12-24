@@ -15,26 +15,32 @@ type ReservationIndex struct {
 	revision                                                  CurrentBaselineRevisionEvidence
 	basis                                                     CurrentBaselineRevisionEvidence
 	cash, extra                                               string
+	exposureChanges                                           int64
 	account, environment, day, session, baseline, first, book string
 	generation                                                int64
 	usage                                                     accountUsage
 }
 
 func (r *ConditionalRegistration) indexKey() ReservationIndex {
-	return ReservationIndex{revision: r.Revision, basis: *r.AccountBasis, cash: r.CashAvailable, extra: r.extra, account: r.Account, environment: r.Environment, day: r.Day,
+	return ReservationIndex{revision: r.Revision, basis: *r.AccountBasis, cash: r.CashAvailable, extra: r.extra, exposureChanges: r.exposureChanges, account: r.Account, environment: r.Environment, day: r.Day,
 		session: r.Session, generation: r.Generation, baseline: r.Condition.BaselineID, first: r.first, book: r.book}
 }
 
-func (i *ReservationIndex) matches(r *ConditionalRegistration) bool {
+func (i *ReservationIndex) sameWindow(r *ConditionalRegistration) bool {
 	return i != nil && r.AccountBasis != nil && i.basis == *r.AccountBasis && i.cash == r.CashAvailable &&
-		i.revision == r.Revision && i.account == r.Account && i.environment == r.Environment &&
+		i.revision.Epoch == r.Revision.Epoch && i.revision.UnscopedRevision == r.Revision.UnscopedRevision &&
+		i.account == r.Account && i.environment == r.Environment &&
 		i.session == r.Session && i.generation == r.Generation && i.day == r.Day && i.baseline == r.Condition.BaselineID &&
 		i.first != "" && i.book != "" && i.extra != ""
 }
 
+func (i *ReservationIndex) matches(r *ConditionalRegistration) bool {
+	return i.sameWindow(r) && i.revision == r.Revision
+}
+
 // ConfirmedIndex is called only after Complete committed the publication and
 // its exact archive. The three watched rows since registration are dispatch,
-// publication and archive. Any extra revision (also a cancel or fill) misses.
+// publication and archive. Other revisions require independent exposure proof.
 func (r *ConditionalRegistration) ConfirmedIndex() *ReservationIndex {
 	if r == nil || r.AccountBasis == nil || r.first == "" || r.totalDebit == "" {
 		return nil
@@ -45,6 +51,9 @@ func (r *ConditionalRegistration) ConfirmedIndex() *ReservationIndex {
 	}
 	next := r.indexKey()
 	next.revision.AccountRevision = strconv.FormatInt(rev+3, 10)
+	// Intent, draft, dispatch and publication advance exposure_changes. The raw archive
+	// advances only the full revision.
+	next.exposureChanges += 4
 	next.usage = r.usage
 	next.usage.cashDebit = r.totalDebit
 	next.usage.openOrders++
@@ -62,19 +71,34 @@ func (r *ConditionalRegistration) ConfirmedIndex() *ReservationIndex {
 	return &next
 }
 
-// These facts are not covered by currentBaselineRevisionTables. Compare
-// complete binary rows, including duplicate multiplicity, even on an index
-// hit. A miss uses the original book check; this digest is not persisted.
-const extraBookFacts = `(SELECT encode(sha256(coalesce(string_agg(int4send(kind)||digest,''::bytea ORDER BY kind,digest),''::bytea)),'hex')
+// Only skip the full snapshot digest when all watchers of migration 73
+// are installed and active. Include their identities in the guard: installing,
+// disabling or replacing a trigger invalidates an existing cache entry.
+const extraBookFacts = `(WITH watchers AS MATERIALIZED (
+ SELECT CASE WHEN count(*)=4 THEN string_agg(t.oid::text,',' ORDER BY t.oid) END AS stamp
+ FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+ JOIN pg_proc p ON p.oid=t.tgfoid AND p.pronamespace=c.relnamespace
+ WHERE t.tgenabled IN ('O','A') AND t.tgqual IS NULL AND t.tgattr=''::int2vector AND p.pronargs=0
+ AND ((c.oid='position_snapshots'::regclass AND p.proname='observe_account_baseline_revision'
+ AND ((t.tgname='securities_snapshot_revision_watch' AND t.tgtype=29)
+   OR (t.tgname='securities_snapshot_revision_truncate' AND t.tgtype=32)))
+ OR (c.oid='account_baseline_revisions'::regclass AND p.proname='count_securities_exposure_changes'
+ AND t.tgname='securities_exposure_changes' AND t.tgtype=23)
+ OR (c.oid='orders'::regclass AND p.proname='observe_securities_order_exposure'
+ AND t.tgname='securities_order_exposure' AND t.tgtype=17))
+)
+ SELECT coalesce((SELECT stamp FROM watchers),'rows')||':'||
+ encode(sha256(coalesce(string_agg(int4send(kind)||digest,''::bytea ORDER BY kind,digest),''::bytea)),'hex')
  FROM (
  SELECT 1 AS kind,sha256(record_send(p)) AS digest FROM position_snapshots p
- WHERE account_id=$1 AND trade_date=$2 AND snapshot_type='open'
+ WHERE (SELECT stamp FROM watchers) IS NULL AND account_id=$1 AND trade_date=$2 AND snapshot_type='open'
  UNION ALL SELECT 2,sha256(record_send(f)) FROM order_fee_records f WHERE account_id=$1 AND trade_date=$2
  UNION ALL SELECT 3,sha256(record_send(f)) FROM performance_fee_rules f WHERE account_id=$1 AND status='active'
  UNION ALL SELECT 4,sha256(record_send(ROW(stream_key,stream_id))) FROM raw_stream_messages
- WHERE account_id=$1 AND stream_role='hb' AND parse_error IS NOT NULL
+ WHERE account_id=$1 AND (parse_error IS NOT NULL OR stream_role IN ('dlq','cmd.query')
+ OR (stream_role='reply' AND action LIKE '%.query'))
  AND received_at>=($2::date::timestamp AT TIME ZONE 'Asia/Shanghai')
- ) facts)`
+ ) facts), coalesce((SELECT (to_jsonb(v)->>'exposure_changes')::bigint FROM account_baseline_revisions v WHERE account_id=$1),0)`
 
 // Freeze non-attributable inputs at the first registration. Only orders
 // reserved against this exact window (and their fills) may move independently.
@@ -89,13 +113,17 @@ func (r *ConditionalRegistration) accountExposure(ctx context.Context, tx *sql.T
 	var first, previous string
 	var outside bool
 	// prepare has fenced and checked the exact revision in this transaction.
-	// Only our own confirmed dispatch, publication and archive may have moved it.
-	if i := r.Previous; i.matches(r) {
-		err := tx.QueryRowContext(ctx, `SELECT `+extraBookFacts, r.Account, r.Day).Scan(&r.extra)
+	// A changed full revision also needs the independent economic counter.
+	if i := r.Previous; i.sameWindow(r) {
+		err := tx.QueryRowContext(ctx, `SELECT `+extraBookFacts, r.Account, r.Day).Scan(&r.extra, &r.exposureChanges)
 		if err != nil {
 			return accountUsage{}, err
 		}
-		if i.extra == r.extra {
+		unchanged := r.exposureChanges > 0 && r.exposureChanges == i.exposureChanges
+		if strings.HasPrefix(r.extra, "rows:") {
+			unchanged = i.matches(r)
+		}
+		if i.extra == r.extra && unchanged {
 			r.first, r.book = i.first, i.book
 			return i.usage, nil
 		}
@@ -129,7 +157,7 @@ SELECT COALESCE((SELECT min(command_id)::text FROM managed),''),
  'account.v1:'||encode(sha256(convert_to(jsonb_build_array($4::text,$5::text,$6::text,$7::text,
  (SELECT jsonb_agg(jsonb_build_array(kind,data) ORDER BY kind,data) FROM facts))::text,'UTF8')),'hex'),`+extraBookFacts,
 		r.Account, r.Day, r.Condition.BaselineID, b.Epoch, b.AccountRevision, b.UnscopedRevision, r.CashAvailable).
-		Scan(&first, &previous, &outside, &r.book, &r.extra)
+		Scan(&first, &previous, &outside, &r.book, &r.extra, &r.exposureChanges)
 	if err != nil {
 		return accountUsage{}, err
 	}

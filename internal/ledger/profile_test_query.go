@@ -67,7 +67,7 @@ func beginTestReceiptQuery(ctx context.Context, db *sql.DB, expected, prefix, ac
 	}
 	reply := prefix + ":reply"
 	cp, err := NewRepository(tx).GetStreamCheckpoint(ctx, reply)
-	verified := err == nil && cp.Metadata["receive_only"] == true && v.verifyProfileReply(ctx, reply, binding) == nil
+	verified := err == nil && cp.Metadata["receive_only"] == true && v.verifyReplyCheckpoint(ctx, reply, binding, cp) == nil
 	if allowFirst && errors.Is(err, ErrStreamCheckpointNotFound) && prefix == "relay:test:v1:huaxin:"+account {
 		b, e := v.Boundary(ctx, reply)
 		verified = e == nil && b.WriterActive && !b.Dedicated && b.Checkpoint == nil && b.ArchiveID == ""

@@ -14,8 +14,12 @@ import (
 // Use separate schemas even for identical account/order keys. Publication
 // below records a synthetic stream ID in PG only; there is no Redis sender.
 func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
-	for _, env := range []string{"test", "production"} {
-		t.Run(env, func(t *testing.T) {
+	for _, tc := range []struct{ env, schema string }{
+		{"test", "v72"}, {"test", "v73"}, {"test", "rollback"},
+		{"production", "v72"}, {"production", "v73"}, {"production", "rollback"},
+	} {
+		t.Run(tc.env+"/"+tc.schema, func(t *testing.T) {
+			env, schema := tc.env, tc.schema
 			db, ctx := baselineRevisionDatabase(t)
 			files, err := os.ReadDir("../../migrations/postgres")
 			if err != nil {
@@ -23,7 +27,7 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 			}
 			for _, file := range files {
 				name := file.Name()
-				if name < "000054" || name >= "000073" || !strings.HasSuffix(name, ".up.sql") {
+				if name < "000054" || name >= "000074" || (schema == "v72" && name >= "000073") || !strings.HasSuffix(name, ".up.sql") {
 					continue
 				}
 				raw, err := os.ReadFile("../../migrations/postgres/" + name)
@@ -31,6 +35,13 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 					t.Fatal(err)
 				}
 				execRevision(t, ctx, db, string(raw))
+			}
+			if schema == "rollback" {
+				down, err := os.ReadFile("../../migrations/postgres/000073_securities_snapshot_revision.down.sql")
+				if err != nil {
+					t.Fatal(err)
+				}
+				execRevision(t, ctx, db, string(down))
 			}
 			var name, day string
 			if err := db.QueryRowContext(ctx, `SELECT current_database(),(clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date::text`).Scan(&name, &day); err != nil {

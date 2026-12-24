@@ -26,5 +26,12 @@ trap 'exit 143' TERM
 "${RUN[@]}" "$PG_BIN/initdb" -D "$WORK/data" -A trust --no-locale -U relay_baseline_test >"$WORK/init.log"
 "${RUN[@]}" "$PG_BIN/pg_ctl" -D "$WORK/data" -l "$WORK/server.log" -o "-k $WORK/socket -h '' -p 15433" -w start
 cd "$ROOT"
-RELAY_POSITION_BASELINE_ISOLATED_DATABASE_URL="host=$WORK/socket port=15433 user=relay_baseline_test dbname=postgres sslmode=disable" \
+export RELAY_POSITION_BASELINE_ISOLATED_DATABASE_URL="host=$WORK/socket port=15433 user=relay_baseline_test dbname=postgres sslmode=disable"
+if [[ "${RELAY_TEST_ORDER_SERIES:-}" == 1 ]]; then
+  : "${RELAY_BASELINE_LOCAL_REDIS_SERVER:?provide a local redis-server binary for the isolated SDK load test}"
+  export RELAY_TEST_LARGE_BOOK=1
+  export RELAY_TEST_ORDER_REPORTS="${RELAY_TEST_ORDER_REPORTS:-1}"
+  go test ./cmd/relay-docs -run '^TestHuaxinTrialIsolatedFirstQuery$/^account_orders$' -count=1 -v
+else
   go test -race ./internal/ledger ./internal/accountbaseline ./internal/redisstream ./internal/worker ./cmd/relay-docs ./cmd/relayctl -run "${RELAY_TEST_BASELINE_PATTERN:-Test(PositionBaseline|CurrentAccountBaseline)}" -count=1 -v
+fi

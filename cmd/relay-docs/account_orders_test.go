@@ -38,9 +38,18 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 		t.Fatal(err)
 	}
 	policy.Policy.Limits = traffic.Limits{Daily: 20, Second: 20, CancelBP: 10000}
-	load := os.Getenv("RELAY_TEST_ACCOUNT_LOAD") == "1"
+	series := os.Getenv("RELAY_TEST_ORDER_SERIES") == "1"
+	load := os.Getenv("RELAY_TEST_ACCOUNT_LOAD") == "1" || series
 	if load {
 		policy.Policy.Limits = traffic.Limits{Daily: 104, Second: 100, CancelBP: 10000}
+		if series {
+			policy.Policy.Limits.Daily = 416
+			// Old heartbeat history must not turn each tail check into a sort.
+			mutate(`INSERT INTO raw_stream_messages(stream_key,stream_id,account_id,direction,stream_role,body,received_at)
+ SELECT $1,n::text||'-0',$2,'out','hb','{}',now()-interval '1 day' FROM generate_series(1,5000) n`,
+				h.receiver.Accounts[0].StreamPrefix+":hb", id)
+			mutate("ANALYZE raw_stream_messages")
+		}
 		if os.Getenv("RELAY_TEST_LARGE_BOOK") == "1" {
 			mutate(`INSERT INTO positions(account_id,symbol,exchange,quantity,sellable_qty,raw_payload)
  SELECT $1,(601000+n)::text,'SH',100,100,jsonb_build_object('fixture',repeat('x',512))
@@ -71,6 +80,9 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	m.Cash = json.RawMessage(`{"cash_available":373.20}`)
 	if load {
 		m.Cash = json.RawMessage(`{"cash_available":6468.80}`)
+		if series {
+			m.Cash = json.RawMessage(`{"cash_available":25875.20}`)
+		}
 	}
 	h.window.Store(&w)
 	streams := redisstream.NewStreams(h.receiver.Accounts[0].StreamPrefix)
@@ -102,6 +114,13 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	}
 	h.window.Store(&w)
 	start := time.Now()
+	if series {
+		checkSDKThroughput(t, h, handler, v.TradeDate)
+		if h.cache.XLen(ctx, streams.CmdTrade).Val() != 208 || h.cache.XLen(ctx, streams.CmdQuery).Val() != initial {
+			t.Fatal("unexpected command count")
+		}
+		return
+	}
 	if load {
 		durations := make([]time.Duration, 52)
 		for i := range durations {
@@ -120,16 +139,75 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 		t.Logf("isolated HTTP->publication 52 outstanding, no queries: total=%v throughput=%.2f/s P50=%v P95=%v P99=%v", elapsed, 52/elapsed.Seconds(), durations[25], durations[49], durations[51])
 		return
 	}
+	lock, err := h.scope().LockPublisher(ctx, h.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := post(a, "test")
+	lock.Rollback()
+	if busy.Code != 409 || h.cache.XLen(ctx, streams.CmdTrade).Val() != 0 {
+		t.Fatal("managed submit bypassed account traffic lock", busy.Code, busy.Body)
+	}
+	setRate := func(second int64) {
+		t.Helper()
+		state, err := h.scope().Snapshot(ctx, h.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.Policy.Limits.Second = second
+		if err = h.scope().Save(ctx, h.db, state.Policy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRate(1)
 	res := post(a, "test")
 	var receipt struct{ Data ledger.ConditionalReceipt }
 	if res.Code != 202 || json.Unmarshal(res.Body.Bytes(), &receipt) != nil || !receipt.Data.AccountManaged ||
 		receipt.Data.Condition.FeeRuleID != "account-buy" || receipt.Data.Publication != "published" {
 		t.Fatal(res.Code, res.Body)
 	}
+	if !slices.ContainsFunc(h.records, func(e hxRecord) bool { return e.Category == "监测" && strings.Contains(e.Message, "达到 1 笔/s") }) {
+		t.Fatal("missing at-limit warning for managed order")
+	}
+	setRate(20)
 	store, err := ledger.NewRepository(h.db).SecuritiesCommandStore(h.receiver.Database.ExpectedName)
 	if err != nil {
 		t.Fatal(err)
 	}
+	revisions := func() (int64, int64) {
+		t.Helper()
+		var full, exposure int64
+		if err := h.db.QueryRowContext(ctx, "SELECT revision, exposure_changes FROM account_baseline_revisions WHERE account_id=$1", id).Scan(&full, &exposure); err != nil {
+			t.Fatal(err)
+		}
+		return full, exposure
+	}
+	full, exposure := revisions()
+	mutate(`UPDATE orders SET status='working',gateway_status='working',adapter_context=jsonb_build_object('counter_session_id',$2::text)
+ WHERE account_id=$1 AND gateway_order_id='a'`, id, v.Session)
+	if next, unchanged := revisions(); next <= full || unchanged != exposure {
+		t.Fatal("working report must change the ledger, not the debit", full, exposure, next, unchanged)
+	}
+	// With a watcher offline, only the complete row comparison is safe.
+	mutate("ALTER TABLE position_snapshots DISABLE TRIGGER securities_snapshot_revision_watch")
+	mutate(`INSERT INTO position_snapshots(account_id,trade_date,symbol,exchange,snapshot_type,quantity)
+ VALUES($1,$2,'600997','SH','open',100)`, id, v.TradeDate)
+	if res := post(order("missing-watcher", "510300"), "test"); res.Code != 409 {
+		t.Fatal("missing watcher skipped row comparison", res.Code, res.Body)
+	}
+	mutate("DELETE FROM position_snapshots WHERE account_id=$1 AND symbol='600997'", id)
+	mutate("ALTER TABLE position_snapshots ENABLE TRIGGER securities_snapshot_revision_watch")
+	mutate("UPDATE orders SET limit_price=1.244 WHERE account_id=$1 AND gateway_order_id='a'", id)
+	if res := post(order("changed-price", "510300"), "test"); res.Code != 409 {
+		t.Fatal("mismatched reserved price", res.Code, res.Body)
+	}
+	mutate("UPDATE orders SET limit_price=1.243 WHERE account_id=$1 AND gateway_order_id='a'", id)
+	mutate(`INSERT INTO position_snapshots(account_id,trade_date,symbol,exchange,snapshot_type,quantity)
+ VALUES($1,$2,'600998','SH','open',100)`, id, v.TradeDate)
+	if res := post(order("changed-opening", "510300"), "test"); res.Code != 409 {
+		t.Fatal("changed opening snapshot", res.Code, res.Body)
+	}
+	mutate("DELETE FROM position_snapshots WHERE account_id=$1 AND symbol='600998'", id)
 	// Fee rules are outside the account revision trigger set. An otherwise
 	// exact projection hit must still reject a change before publication.
 	mutate(`UPDATE performance_fee_rules SET minimum_commission=0.09 WHERE rule_id='account-buy'`)
@@ -145,8 +223,6 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	if _, err = h.window.Load().Page("positions", "", 10); err == nil {
 		t.Fatal("private start exposed as a public page")
 	}
-	mutate(`UPDATE orders SET status='working',gateway_status='working',adapter_context=jsonb_build_object('counter_session_id',$2::text)
- WHERE account_id=$1 AND gateway_order_id='a'`, id, v.Session)
 	if res := post(a, "test"); res.Code != 200 || !strings.Contains(res.Body.String(), `"replayed":true`) {
 		t.Fatal(res.Code, res.Body)
 	}
@@ -226,4 +302,66 @@ for i,r in enumerate(result):
 	if h.cache.XLen(ctx, streams.CmdTrade).Val() != 6 || h.cache.XLen(ctx, streams.CmdQuery).Val() != initial {
 		t.Fatal("extra command or query")
 	}
+}
+
+func checkSDKThroughput(t *testing.T, h *hxTerminal, handler http.Handler, day string) {
+	t.Helper()
+	reports := os.Getenv("RELAY_TEST_ORDER_REPORTS") == "1"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = "127.0.0.1:9092"
+		if reports && r.Method == "POST" && r.URL.Path == "/v1/orders" {
+			out := httptest.NewRecorder()
+			handler.ServeHTTP(out, r)
+			if out.Code == http.StatusAccepted {
+				var v struct{ Data ledger.ConditionalReceipt }
+				if err := json.Unmarshal(out.Body.Bytes(), &v); err != nil {
+					t.Error(err)
+					w.WriteHeader(500)
+					return
+				}
+				result, err := h.db.ExecContext(r.Context(), `UPDATE orders SET status='working',gateway_status='working',
+ adapter_context=jsonb_build_object('counter_session_id',$3::text)
+ WHERE account_id=$1 AND gateway_order_id=$2 AND is_terminal=false`, h.account, v.Data.Order.GatewayOrderID, v.Data.CounterSessionID)
+				if err != nil {
+					t.Error(err)
+					w.WriteHeader(500)
+					return
+				}
+				if n, _ := result.RowsAffected(); n != 1 {
+					t.Error("missing registered draft")
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(out.Code)
+			_, _ = w.Write(out.Body.Bytes())
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	probe := exec.CommandContext(t.Context(), "python3", "-B", "-I", "-S", "-c", `
+import sys,time,urllib.request
+sys.path.insert(0,"../../sdk/python")
+from relay_sdk import RelayClient
+c=RelayClient(sys.argv[1],account_id=sys.argv[2],opener=urllib.request.build_opener(urllib.request.ProxyHandler({})))
+orders=[dict(symbol=str(510300+i%52),exchange="SH",trade_side="B",price=1.243,qty=100,offset_type="O",
+             trade_date=sys.argv[3],gateway_order_id=f"load-{i}",idempotency_key=f"intent-{i}") for i in range(208)]
+times=[]
+def received(i,r):
+    assert i==len(times) and r.raw["publication"]=="published" and not r.replayed
+    times.append(time.perf_counter())
+start=time.perf_counter()
+result=c.submit_orders(orders,expected_environment="test",on_receipt=received)
+elapsed=time.perf_counter()-start
+assert len(result)==len(times)==len({r.message_id for r in result})==len({r.raw["stream_id"] for r in result})==len(orders)
+ms=sorted((b-a)*1000 for a,b in zip([start]+times,times))
+print(f"SDK 52 symbols / 208 published: {elapsed:.3f}s, {len(result)/elapsed:.2f}/s, P50/95/99 {ms[103]:.1f}/{ms[197]:.1f}/{ms[205]:.1f}ms, per 52: "+
+      ", ".join(f"{52/(times[i+51]-(times[i-1] if i else start)):.2f}/s" for i in range(0,208,52)))
+assert len(result)/elapsed >= 20, "SDK publication throughput below 20 orders/s"
+`, srv.URL, h.account, day)
+	output, err := probe.CombinedOutput()
+	if err != nil {
+		t.Fatal(err, string(output))
+	}
+	t.Log(string(output))
 }

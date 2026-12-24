@@ -1,0 +1,9 @@
+DROP TRIGGER securities_order_exposure ON orders;
+DROP FUNCTION observe_securities_order_exposure();
+DROP TRIGGER securities_exposure_changes ON account_baseline_revisions;
+DROP FUNCTION count_securities_exposure_changes();
+ALTER TABLE account_baseline_revisions DROP COLUMN exposure_changes;
+DROP TRIGGER securities_snapshot_revision_truncate ON position_snapshots;
+DROP TRIGGER securities_snapshot_revision_watch ON position_snapshots;
+DROP INDEX raw_securities_book_exceptions;
+DROP INDEX raw_securities_numeric_tail;

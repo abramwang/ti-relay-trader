@@ -69,40 +69,41 @@ var securitiesCommandTables = []string{"securities_command_intents", "securities
 // Optional only for old readers with none of migration 58 installed. A partial
 // installation or disabled observer/immutable trigger is never silently ignored.
 func securitiesCommandTracking(ctx context.Context, q currentBaselineReader) (bool, error) {
+	return commandTrackingIn(ctx, q, "")
+}
+
+func commandTrackingIn(ctx context.Context, q currentBaselineReader, expected string) (bool, error) {
+	var database string
 	var tables, protected int
-	err := q.QueryRowContext(ctx, `SELECT count(*) FROM unnest($1::text[]) n(name) WHERE to_regclass(n.name) IS NOT NULL`, securitiesCommandTables).Scan(&tables)
-	if err != nil || tables == 0 {
-		return false, err
-	}
-	if tables != 3 {
-		return false, ErrCurrentBaselineTracking
-	}
-	err = q.QueryRowContext(ctx, `SELECT count(*) FROM unnest($1::text[]) n(name)
-JOIN pg_class c ON c.oid=to_regclass(n.name) JOIN pg_trigger t ON t.tgrelid=c.oid
+	err := q.QueryRowContext(ctx, `WITH rels AS MATERIALIZED (SELECT to_regclass(n.name) AS id FROM unnest($1::text[]) n(name))
+SELECT current_database(),(SELECT count(id) FROM rels),count(*) FROM rels
+JOIN pg_class c ON c.oid=rels.id JOIN pg_trigger t ON t.tgrelid=c.oid
 JOIN pg_proc p ON p.oid=t.tgfoid AND p.pronamespace=c.relnamespace
 WHERE t.tgenabled IN ('O','A') AND (
 (t.tgname='account_baseline_revision_watch' AND t.tgtype=29 AND p.proname='observe_account_baseline_revision') OR
 (t.tgname='account_baseline_revision_truncate' AND t.tgtype=32 AND p.proname='observe_account_baseline_revision') OR
 (t.tgname='securities_command_immutable' AND t.tgtype=27 AND p.proname='reject_account_baseline_mutation') OR
-(t.tgname='securities_command_no_truncate' AND t.tgtype=34 AND p.proname='reject_account_baseline_mutation'))`, securitiesCommandTables).Scan(&protected)
+(t.tgname='securities_command_no_truncate' AND t.tgtype=34 AND p.proname='reject_account_baseline_mutation'))`, securitiesCommandTables).Scan(&database, &tables, &protected)
 	if err != nil {
 		return false, err
 	}
-	if protected != 12 {
+	if expected != "" && database != expected {
+		return false, ErrInvalidLedgerInput
+	}
+	if tables == 0 {
+		return false, nil
+	}
+	if tables != 3 || protected != 12 {
 		return false, ErrCurrentBaselineTracking
 	}
 	return true, nil
 }
 
 func (s *SecuritiesCommandStore) check(ctx context.Context, q currentBaselineReader) error {
-	var database string
-	if err := q.QueryRowContext(ctx, `SELECT current_database()`).Scan(&database); err != nil {
-		return err
-	}
-	if database != s.expectedDatabase {
+	if s.expectedDatabase == "" {
 		return ErrInvalidLedgerInput
 	}
-	ok, err := securitiesCommandTracking(ctx, q)
+	ok, err := commandTrackingIn(ctx, q, s.expectedDatabase)
 	if err != nil {
 		return err
 	}

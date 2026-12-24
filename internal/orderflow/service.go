@@ -280,11 +280,25 @@ func (service *Service) SubmitOrder(ctx context.Context, req trading.SubmitOrder
 		return service.replayedSubmitResult(ctx, existing, normalized.IdempotencyKey, requestID)
 	}
 
-	release, warning, err := service.admit(ctx, normalized.AccountID, false, 1)
-	if err != nil {
-		return SubmitOrderResult{}, err
+	managed := opts.Reservation != nil && opts.Reservation.AccountBasis != nil
+	var warning string
+	if managed {
+		// Registration is mandatory for this path. It checks both limits
+		// before creating anything, under this account's publication lock.
+		scope, db := service.Traffic(normalized.AccountID)
+		guard, err := scope.LockPublisher(ctx, db)
+		if err != nil {
+			return SubmitOrderResult{}, err
+		}
+		defer guard.Rollback()
+	} else {
+		release, warn, err := service.admit(ctx, normalized.AccountID, false, 1)
+		if err != nil {
+			return SubmitOrderResult{}, err
+		}
+		defer release()
+		warning = warn
 	}
-	defer release()
 	messageID := service.ids.NewID("msg-order-submit")
 	if requestID == "" {
 		requestID = service.ids.NewID("req-order-submit")
@@ -341,6 +355,9 @@ func (service *Service) SubmitOrder(ctx context.Context, req trading.SubmitOrder
 	published, err := service.publishWithRegistration(ctx, streamKey, envelope, normalized.AccountID, normalized.GatewayOrderID, opts.Reservation)
 	if err != nil {
 		return SubmitOrderResult{}, err
+	}
+	if managed {
+		warning = opts.Reservation.TrafficWarning()
 	}
 
 	return SubmitOrderResult{

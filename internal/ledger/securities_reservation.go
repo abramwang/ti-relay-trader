@@ -37,6 +37,8 @@ type ConditionalRegistration struct {
 	Previous                              *ReservationIndex
 	usage                                 accountUsage
 	extra                                 string
+	exposureChanges                       int64
+	trafficWarning                        string
 	first, registeredRevision, totalDebit string
 	BasisValidUntil                       time.Time
 	ValidUntil                            time.Time
@@ -50,6 +52,8 @@ type ConditionalRegistration struct {
 }
 
 var ErrOrderCondition = errors.New("conditional order requirements not met")
+
+func (r *ConditionalRegistration) TrafficWarning() string { return r.trafficWarning }
 
 func (s *SecuritiesCommandStore) RegisterConditional(ctx context.Context, in SecuritiesCommandIntent, r *ConditionalRegistration) (SecuritiesCommandRecord, bool, error) {
 	if r == nil || r.Environment != s.environment || in.Environment != s.environment || r.Account != in.AccountID ||
@@ -203,6 +207,13 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
 	// login date, production retains the Shanghai trading-day clock.
 	scope := traffic.Scope{Environment: in.Environment, Account: r.Account, CounterTradeDate: in.Environment == "test", Day: r.Day}
 	policy, n, err := scope.Observe(ctx, tx)
+	if r.AccountBasis != nil && err == nil && n != nil {
+		warning, blocked := policy.Limits.Check(*n, false, policy.Paused, 1)
+		if blocked != nil {
+			return fmt.Errorf("%w：%v", traffic.ErrBlocked, blocked)
+		}
+		r.trafficWarning = warning
+	}
 	if err != nil || n == nil || policy.Paused || policy.Revision != c.PolicyRevision ||
 		!policy.Limits.CanReserveSubmit(*n, usage.openOrders) {
 		return fmt.Errorf("%w: unverified policy or insufficient submission/cancel budget", ErrOrderCondition)
@@ -286,7 +297,7 @@ func (r *ConditionalRegistration) save(ctx context.Context, tx *sql.Tx, record S
 	if err := NewRepository(tx).CreateOrder(ctx, r.Order); err != nil {
 		return err
 	}
-	next, err := readCurrentBaselineRevision(ctx, tx, r.Account)
+	next, err := revisionValues(ctx, tx, r.Account)
 	if err != nil {
 		return err
 	}

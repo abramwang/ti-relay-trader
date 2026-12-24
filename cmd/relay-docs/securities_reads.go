@@ -96,6 +96,10 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 				return nil, err
 			}
 			if h.conditional {
+				// The publisher lock, traffic lock, registration and confirmation
+				// need separate connections. Retain their prepared statements
+				// between orders without increasing the pool's open limit.
+				h.db.SetMaxIdleConns(5)
 				store, err := ledger.NewRepository(h.db).SecuritiesCommandStore(h.receiver.Database.ExpectedName)
 				if err != nil {
 					return nil, err

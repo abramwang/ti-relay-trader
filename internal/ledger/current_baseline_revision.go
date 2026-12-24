@@ -46,6 +46,13 @@ func readCurrentBaselineRevision(ctx context.Context, q currentBaselineReader, a
 	if _, err := securitiesCommandTracking(ctx, q); err != nil {
 		return r, err
 	}
+	return readTrackedRevision(ctx, q, account)
+}
+
+// The receipt reader has already checked command tracking on this same
+// repeatable-read snapshot. Still verify all other source observers.
+func readTrackedRevision(ctx context.Context, q currentBaselineReader, account string) (CurrentBaselineRevisionEvidence, error) {
+	var r CurrentBaselineRevisionEvidence
 	if installed, available, err := currentBaselineOutputTracking(ctx, q); err != nil {
 		return r, err
 	} else if installed && !available {
@@ -65,7 +72,14 @@ AND t.tgenabled IN ('O','A') AND p.proname='observe_account_baseline_revision' A
 	if observed != 2*len(currentBaselineRevisionTables) {
 		return r, ErrCurrentBaselineTracking
 	}
-	err = q.QueryRowContext(ctx, `SELECT epoch,
+	return revisionValues(ctx, q, account)
+}
+
+// Re-read the counters after writing the draft in the same account-locked
+// transaction that already validated the observer set.
+func revisionValues(ctx context.Context, q currentBaselineReader, account string) (CurrentBaselineRevisionEvidence, error) {
+	var r CurrentBaselineRevisionEvidence
+	err := q.QueryRowContext(ctx, `SELECT epoch,
 COALESCE((SELECT revision FROM account_baseline_revisions WHERE account_id=$1),0)::text,
 COALESCE((SELECT revision FROM account_baseline_revisions WHERE account_id=''),0)::text
 FROM account_baseline_revision_epoch WHERE singleton`, account).Scan(&r.Epoch, &r.AccountRevision, &r.UnscopedRevision)

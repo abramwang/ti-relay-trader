@@ -89,6 +89,23 @@ func TestHuaxinTrialIsolated(t *testing.T) {
 		t.Fatal(err)
 	}
 	change := false
+	guard := func(context.Context, *redis.Conn) error { return nil }
+	for _, options := range []*redis.Options{
+		{Network: "unix", Addr: sock}, // implicit retries
+		{Network: "unix", Addr: sock, MaxRetries: -1, DB: 1},
+		{Network: "unix", Addr: sock + ".other", MaxRetries: -1},
+	} {
+		wrong := redis.NewClient(options)
+		_, err := redisstream.BindHuaxinTestOrderPublisher(sender, wrong, guard)
+		wrong.Close()
+		if err == nil {
+			t.Fatal("unsafe or mismatched Redis pool accepted")
+		}
+	}
+	borrowed, err := redisstream.BindHuaxinTestOrderPublisher(sender, c, guard)
+	if err != nil || borrowed.Close() != nil || c.Ping(ctx).Err() != nil {
+		t.Fatal("publisher must not close account pool", err)
+	}
 	pub, err := redisstream.OpenHuaxinTestOrderPublisher(sender, func(ctx context.Context, _ *redis.Conn) error {
 		if change {
 			return c.Set(ctx, redisstream.ProfileSourceKey, "changed", 0).Err()

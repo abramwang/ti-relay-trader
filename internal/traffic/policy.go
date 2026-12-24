@@ -145,16 +145,17 @@ units AS (
  CASE WHEN r.action='order.cancel' THEN (
    SELECT CASE WHEN count(*)=1 THEN min(o.trade_date)::text END FROM orders o
    WHERE o.account_id=r.account_id AND o.gateway_order_id=r.gateway_order_id
- ) ELSE item->>'trade_date' END AS day
+ ) WHEN r.action='order.batch.submit' THEN item->>'trade_date'
+ ELSE r.body#>>'{payload,trade_date}' END AS day
  FROM raw_stream_messages r
  LEFT JOIN LATERAL jsonb_array_elements(CASE WHEN r.action='order.batch.submit'
- THEN r.body#>'{payload,orders}' ELSE jsonb_build_array(r.body->'payload') END) item ON true
+ THEN r.body#>'{payload,orders}' END) item ON true
  WHERE r.account_id=$1 AND r.stream_role='cmd.trade' AND r.direction='in'
 ),
 flow AS (SELECT action,at,1 AS n FROM units WHERE day=$3),
 unknown AS (
  SELECT EXISTS(SELECT FROM units CROSS JOIN t
- WHERE day IS NULL OR day !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+ WHERE day IS NULL OR (day<>$3 AND day !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
  OR (stream_key <> 'relay:test:v1:huaxin:'||$1||':cmd.trade' AND (
      stream_key <> 'relay:prod:v1:huaxin:'||$1||':cmd.trade'
      OR day >= $3 OR at >= date_trunc('day',t.now,'Asia/Shanghai')
@@ -270,17 +271,32 @@ func (s Scope) Acquire(ctx context.Context, db *sql.DB, cancel bool, n int64) (f
 	if p.Revision == 0 {
 		return func() {}, "", nil
 	}
-	if db.Stats().MaxOpenConnections == 1 {
-		return nil, "", ErrUnavailable
-	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.LockPublisher(ctx, db)
 	if err != nil {
-		return nil, "", ErrUnavailable
+		return nil, "", err
 	}
-	warn, err := s.checkConfigured(ctx, tx, cancel, n)
+	warn, err := s.Check(ctx, tx, cancel, n)
 	if err != nil {
 		tx.Rollback()
 		return nil, "", err
 	}
 	return func() { tx.Rollback() }, warn, nil
+}
+
+// LockPublisher serializes policy changes and publications through archive
+// completion. Locking alone never authorizes sending. Account reservations
+// check traffic and future cancellation capacity on one observation.
+func (s Scope) LockPublisher(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
+	if db == nil || db.Stats().MaxOpenConnections == 1 {
+		return nil, ErrUnavailable
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if err := s.lock(ctx, tx); err != nil {
+		tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
 }

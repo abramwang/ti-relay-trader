@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -37,9 +39,10 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, protected func(*t
 		`"protocol":`, `"counter_session_id":"s`+id+`","protocol":`).Replace(pulse.Values["body"].(string))
 	ready = strings.ReplaceAll(ready, `"trade_date":`, `"connection_generation":1,"trade_date":`)
 	var reconnect atomic.Bool
+	loadSymbols := regexp.MustCompile(`^51[05][0-9]{3}\.SH$`)
 	meta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		security := r.URL.Query().Get("security_ids")
-		if security != "515300.SH" && security != "510300.SH" {
+		if security != "515300.SH" && security != "510300.SH" && !(os.Getenv("RELAY_TEST_ORDER_SERIES") == "1" && loadSymbols.MatchString(security)) {
 			http.NotFound(w, r)
 			return
 		}

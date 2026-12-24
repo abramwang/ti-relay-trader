@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 )
 
@@ -69,9 +70,16 @@ func (repo *Repository) BeginProfileGroupRead(ctx context.Context, expected stri
 func (view *ProfileReview) verifyProfileReply(ctx context.Context, replyStream, binding string) error {
 	reader := NewRepository(view.tx)
 	cp, err := reader.GetStreamCheckpoint(ctx, replyStream)
+	if err != nil {
+		return ErrLedgerCaptureBinding
+	}
+	return view.verifyReplyCheckpoint(ctx, replyStream, binding, cp)
+}
+
+func (view *ProfileReview) verifyReplyCheckpoint(ctx context.Context, replyStream, binding string, cp StreamCheckpoint) error {
 	anchor, _ := cp.Metadata["profile_body_sha256"].(string)
 	cmp, idErr := CompareCurrentBaselineStreamIDs(cp.LastStreamID, "0")
-	if err != nil || cp.Role != "reply" || cp.StreamKey != replyStream || idErr != nil || cmp <= 0 ||
+	if cp.Role != "reply" || cp.StreamKey != replyStream || idErr != nil || cmp <= 0 ||
 		cp.Metadata["profile_binding_sha256"] != binding || !validHandoffToken(anchor) ||
 		checkArchiveAnchor(ctx, view.tx, replyStream, cp.LastStreamID, anchor) != nil {
 		return ErrLedgerCaptureBinding
@@ -118,33 +126,59 @@ func (r *ProfileReview) Publisher(ctx context.Context, account string) (Securiti
 }
 
 func (r *ProfileReview) Boundary(ctx context.Context, key string) (ProfileBoundary, error) {
-	var b ProfileBoundary
-	var err error
-	b.WriterActive, err = r.lockHeld(ctx, "relay.ledger-writer:"+key)
+	b, err := r.Boundaries(ctx, []string{key})
+	return b[key], err
+}
+
+// Read the live writer locks together and seek each numeric tail on the same
+// ledger snapshot. A missing checkpoint and an empty stream are distinct.
+func (r *ProfileReview) Boundaries(ctx context.Context, keys []string) (map[string]ProfileBoundary, error) {
+	rows, err := r.tx.QueryContext(ctx, `WITH target AS (
+ SELECT k,hashtextextended('relay.ledger-writer:'||k,0) AS h FROM unnest($1::text[]) u(k)
+)
+SELECT k, EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=1 AND pid<>pg_backend_pid()
+ AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+ AND classid::bigint=((h >> 32) & 4294967295) AND objid::bigint=(h & 4294967295)),
+ EXISTS(SELECT FROM ledger_stream_receivers WHERE stream_key=k), row_to_json(cp),
+ coalesce(m.stream_id,''),coalesce(m.account_id,''),coalesce(m.stream_role,''),coalesce(m.direction,''),
+ coalesce(m.body_text,''),m.parse_error IS NOT NULL,m.stream_id IS NULL OR m.stream_id ~ '^[0-9]{1,20}-[0-9]{1,20}$'
+FROM target LEFT JOIN stream_checkpoints cp ON cp.stream_key=k
+LEFT JOIN LATERAL (
+ SELECT stream_id,account_id,stream_role,direction,body_text,parse_error
+ FROM raw_stream_messages WHERE stream_key=k
+ ORDER BY CASE WHEN stream_id ~ '^[0-9]{1,20}-[0-9]{1,20}$'
+ THEN string_to_array(stream_id,'-')::numeric[] END DESC NULLS FIRST LIMIT 1
+) m ON true`, keys)
 	if err != nil {
-		return b, err
+		return nil, err
 	}
-	err = r.tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ledger_stream_receivers WHERE stream_key=$1)`, key).Scan(&b.Dedicated)
-	if err != nil {
-		return b, err
+	defer rows.Close()
+	out := make(map[string]ProfileBoundary, len(keys))
+	for rows.Next() {
+		var b ProfileBoundary
+		var key string
+		var cp []byte
+		var valid bool
+		if err := rows.Scan(&key, &b.WriterActive, &b.Dedicated, &cp, &b.ArchiveID, &b.AccountID, &b.Role, &b.Direction, &b.Body, &b.ParseFailed, &valid); err != nil {
+			return nil, err
+		}
+		if !valid {
+			return nil, ErrLedgerCaptureBinding
+		}
+		if len(cp) != 0 {
+			if err := json.Unmarshal(cp, &b.Checkpoint); err != nil {
+				return nil, err
+			}
+		}
+		out[key] = b
 	}
-	cp, err := NewRepository(r.tx).GetStreamCheckpoint(ctx, key)
-	if err == nil {
-		b.Checkpoint = &cp
-	} else if !errors.Is(err, ErrStreamCheckpointNotFound) {
-		return b, err
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	// Find the numeric tail using just the (stream_key, stream_id) index
-	// before fetching its envelope. Do not sort the entire heartbeat bodies.
-	err = r.tx.QueryRowContext(ctx, `SELECT stream_id,coalesce(account_id,''),stream_role,direction,coalesce(body_text,''),parse_error IS NOT NULL
-		FROM raw_stream_messages WHERE stream_key=$1 AND stream_id=(
-		SELECT stream_id FROM raw_stream_messages WHERE stream_key=$1
-		ORDER BY split_part(stream_id,'-',1)::numeric DESC,split_part(stream_id,'-',2)::numeric DESC LIMIT 1)`, key).
-		Scan(&b.ArchiveID, &b.AccountID, &b.Role, &b.Direction, &b.Body, &b.ParseFailed)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
+	if len(out) != len(keys) {
+		return nil, ErrLedgerCaptureBinding
 	}
-	return b, err
+	return out, nil
 }
 
 // A heartbeat proves no native funds identity. Only examine an actual asset

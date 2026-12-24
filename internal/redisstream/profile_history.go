@@ -29,6 +29,11 @@ type ProfileHistory struct {
 	Problem         string `json:"problem,omitempty"`
 }
 
+func intactHistory(info *redis.XInfoStream) bool {
+	return info.Length == info.EntriesAdded && info.MaxDeletedEntryID == "0-0" &&
+		(info.Length == 0 && info.LastGeneratedID == "0-0" || info.Length > 0 && info.LastGeneratedID == info.LastEntry.ID)
+}
+
 func historyBoundary(ctx context.Context, conn *redis.Conn, key string, command bool) ProfileHistory {
 	h := ProfileHistory{Stream: key}
 	kind, err := conn.Type(ctx, key).Result()
@@ -45,8 +50,7 @@ func historyBoundary(ctx context.Context, conn *redis.Conn, key string, command 
 		return h
 	}
 	h.Rows, h.Tail = info.Length, info.LastGeneratedID
-	if info.Length != info.EntriesAdded || info.MaxDeletedEntryID != "0-0" ||
-		(info.Length == 0 && h.Tail != "0-0") || (info.Length > 0 && h.Tail != info.LastEntry.ID) {
+	if !intactHistory(info) {
 		h.Problem = "history_removed_or_unproven"
 		return h
 	}
