@@ -306,6 +306,34 @@ for i,r in enumerate(result):
 
 func checkSDKThroughput(t *testing.T, h *hxTerminal, handler http.Handler, day string) {
 	t.Helper()
+	if os.Getenv("RELAY_TEST_SQL_PROFILE") == "1" {
+		if _, err := h.db.ExecContext(t.Context(), "CREATE EXTENSION pg_stat_statements; SELECT pg_stat_statements_reset()"); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			rows, err := h.db.QueryContext(t.Context(), `SELECT calls, total_plan_time, total_exec_time, shared_blks_hit,
+				left(regexp_replace(query,'\s+',' ','g'),105) FROM pg_stat_statements
+				ORDER BY total_exec_time+total_plan_time DESC LIMIT 15`)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var calls, blocks int64
+				var plan, run float64
+				var label string
+				if err := rows.Scan(&calls, &plan, &run, &blocks, &label); err != nil {
+					t.Error(err)
+					return
+				}
+				t.Logf("SQL %d calls plan %.0f exec %.0f ms hits %d: %s", calls, plan, run, blocks, label)
+			}
+			if err := rows.Err(); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
 	reports := os.Getenv("RELAY_TEST_ORDER_REPORTS") == "1"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Host = "127.0.0.1:9092"
@@ -357,6 +385,8 @@ assert len(result)==len(times)==len({r.message_id for r in result})==len({r.raw[
 ms=sorted((b-a)*1000 for a,b in zip([start]+times,times))
 print(f"SDK 52 symbols / 208 published: {elapsed:.3f}s, {len(result)/elapsed:.2f}/s, P50/95/99 {ms[103]:.1f}/{ms[197]:.1f}/{ms[205]:.1f}ms, per 52: "+
       ", ".join(f"{52/(times[i+51]-(times[i-1] if i else start)):.2f}/s" for i in range(0,208,52)))
+slow=max(b-a for a,b in zip([start]+times,times[51:]))
+print(f"slowest rolling 52: {slow:.3f}s ({52/slow:.2f}/s)")
 assert len(result)/elapsed >= 20, "SDK publication throughput below 20 orders/s"
 `, srv.URL, h.account, day)
 	output, err := probe.CombinedOutput()

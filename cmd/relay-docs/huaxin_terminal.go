@@ -56,6 +56,8 @@ type hxRecord struct {
 type hxTerminal struct {
 	market                   *market.MeridianClient
 	mu                       sync.Mutex
+	viewMu                   sync.Mutex // coalesce readers independently of the account publisher
+	view                     hxBookView
 	queries                  sync.Mutex // serialize query pairs without blocking the pause button
 	account, day, senderFile string
 	receiver                 config.Config

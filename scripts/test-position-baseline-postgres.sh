@@ -24,7 +24,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 "${RUN[@]}" mkdir "$WORK/socket"
 "${RUN[@]}" "$PG_BIN/initdb" -D "$WORK/data" -A trust --no-locale -U relay_baseline_test >"$WORK/init.log"
-"${RUN[@]}" "$PG_BIN/pg_ctl" -D "$WORK/data" -l "$WORK/server.log" -o "-k $WORK/socket -h '' -p 15433" -w start
+profile=""
+if [[ "${RELAY_TEST_SQL_PROFILE:-}" == 1 ]]; then
+  profile="-c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track_planning=on"
+fi
+"${RUN[@]}" "$PG_BIN/pg_ctl" -D "$WORK/data" -l "$WORK/server.log" -o "-k $WORK/socket -h '' -p 15433 $profile" -w start
 cd "$ROOT"
 export RELAY_POSITION_BASELINE_ISOLATED_DATABASE_URL="host=$WORK/socket port=15433 user=relay_baseline_test dbname=postgres sslmode=disable"
 if [[ "${RELAY_TEST_ORDER_SERIES:-}" == 1 ]]; then

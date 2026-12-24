@@ -117,6 +117,11 @@ func profilePG(t *testing.T, pg *pgx.ConnConfig, name string) (string, *sql.DB) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("RELAY_TEST_ORDER_SERIES") == "1" && os.Getenv("RELAY_TEST_ORDER_SCHEMA") == "72" {
+		for len(ms) > 0 && ms[len(ms)-1].Version > 72 {
+			ms = ms[:len(ms)-1]
+		}
+	}
 	if _, err := migrations.NewRunner(db).Up(t.Context(), ms); err != nil {
 		t.Fatal(err)
 	}
