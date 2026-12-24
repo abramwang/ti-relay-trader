@@ -35,6 +35,7 @@ type ConditionalRegistration struct {
 	AccountBasis                          *CurrentBaselineRevisionEvidence
 	StartingSellable                      map[string]int64
 	Previous                              *ReservationIndex
+	closure                               *verifiedClosure
 	Buffer                                CashBuffer
 	bufferReached                         bool
 	flow, confirmedFlow                   *submissionFlow
@@ -275,7 +276,7 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
 	r.confirmedFlow = nil
 	// If any watcher was replaced or the economic proof changed since
 	// preflight, also rebuild the attribution of historical cancellations.
-	if r.flow != nil && r.flow.reused && (r.Previous == nil || r.Previous.extra != r.extra || r.Previous.exposureChanges != r.exposureChanges) {
+	if r.flow != nil && r.flow.reused && (r.Previous == nil || r.Previous.extra != r.extra || r.flow.expectedExposure != r.exposureChanges) {
 		r.flow = nil
 	}
 	if r.flow != nil && r.AccountBasis != nil && r.flow.revision == r.Revision {
@@ -324,9 +325,10 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
  ELSE ceil((gross+fee)*100)/100+$13::numeric<=$8::numeric END,rule_id,version,
  debit::text, $12 AND cushion>0 AND debit>greatest(0,$8::numeric-cushion)
  FROM projected WHERE ($12 OR (rule_id=$9 AND version=$10)) AND (SELECT count(*) FROM applicable)=1 AND fee>=0
- AND (clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date=$2::date AND clock_timestamp()<$11`,
+ AND (clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date=$2::date AND clock_timestamp()<$11
+ AND NOT EXISTS (SELECT FROM fills WHERE account_id=$1 AND trade_date=$2 AND gateway_order_id=$16)`,
 		r.Account, r.Day, o.Exchange, r.InstrumentType, o.TradeSide, strconv.FormatFloat(o.LimitPrice, 'f', -1, 64), o.OrderQty, r.CashAvailable, c.FeeRuleID, c.FeeRuleVersion, r.ValidUntil,
-		r.AccountBasis != nil, usage.cashDebit, r.Buffer.BasisPoints, r.Buffer.MinimumCents).Scan(&r.fee, &r.amount, &ok, &r.Condition.FeeRuleID, &r.Condition.FeeRuleVersion, &r.totalDebit, &r.bufferReached)
+		r.AccountBasis != nil, usage.cashDebit, r.Buffer.BasisPoints, r.Buffer.MinimumCents, o.GatewayOrderID).Scan(&r.fee, &r.amount, &ok, &r.Condition.FeeRuleID, &r.Condition.FeeRuleVersion, &r.totalDebit, &r.bufferReached)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: fee, day or version mismatch", ErrOrderCondition)
 	}

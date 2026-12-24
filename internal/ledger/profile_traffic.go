@@ -32,11 +32,12 @@ func (q *TestReceiptQuery) OrderTraffic(ctx context.Context, day string) (OrderT
 }
 
 type submissionFlow struct {
-	window   *traffic.Window
-	revision CurrentBaselineRevisionEvidence
-	active   int64
-	policy   traffic.Policy
-	reused   bool
+	window           *traffic.Window
+	revision         CurrentBaselineRevisionEvidence
+	active           int64
+	policy           traffic.Policy
+	reused           bool
+	expectedExposure int64
 }
 
 // TrafficView only remembers a complete *read*. It is not used to authorize
@@ -119,8 +120,8 @@ func (i *ReservationIndex) DisplayTraffic(ctx context.Context, db *sql.DB, scope
 }
 
 // A verified submit adds exactly one active order and one archived message.
-// Nothing else can be inferred from a revision delta. Allow at most one
-// extra acknowledgement, and only with the independent economics watcher.
+// An acknowledgement or verified final report can follow the submit.
+// Reuse traffic only if no unrelated raw messages could have intervened.
 func (q *TestReceiptQuery) reuseFlow(ctx context.Context, r *ConditionalRegistration, rev CurrentBaselineRevisionEvidence, day string) (*submissionFlow, time.Time, error) {
 	i := r.Previous
 	if i == nil || i.flow == nil || i.account != q.account || i.environment != "test" || i.day != day ||
@@ -130,23 +131,41 @@ func (q *TestReceiptQuery) reuseFlow(ctx context.Context, r *ConditionalRegistra
 	}
 	before, _ := strconv.ParseInt(i.revision.AccountRevision, 10, 64)
 	current, _ := strconv.ParseInt(rev.AccountRevision, 10, 64)
-	if current < before || current-before > 1 {
+	if current < before {
 		return nil, time.Time{}, nil
+	}
+	expected := i.exposureChanges
+	if current-before > 1 {
+		c, err := i.lastClosure(ctx, q.tx, rev)
+		if err != nil || c == nil {
+			return nil, time.Time{}, err
+		}
+		r.closure = c
+		// The terminal order update also advanced the base order observer.
+		// Extra revisions require fresh traffic even when debits are proven.
+		if current-before != 1+c.exposure-i.exposureChanges || i.flow.active <= 0 {
+			return nil, time.Time{}, nil
+		}
+		expected = c.exposure
 	}
 	var at time.Time
 	var ok bool
 	// A command with a damaged account index may not advance this account's
 	// revision. Verify physical ownership separately, even on a cache hit.
 	err := q.tx.QueryRowContext(ctx, `SELECT transaction_timestamp(),
-		(v.revision=$2 OR (v.source_table='orders' AND v.source_operation='UPDATE'))
+		(v.revision=$2 OR (v.source_table='orders' AND v.source_operation='UPDATE') OR $5::boolean)
 		AND coalesce((to_jsonb(v)->>'exposure_changes')::bigint,0)=$3
 		AND `+cleanTradeStream+`
-		FROM account_baseline_revisions v WHERE account_id=$4`, "relay:test:v1:huaxin:"+q.account+":cmd.trade", before, i.exposureChanges,
-		q.account).Scan(&at, &ok)
+		FROM account_baseline_revisions v WHERE account_id=$4`, "relay:test:v1:huaxin:"+q.account+":cmd.trade", before, expected,
+		q.account, r.closure != nil).Scan(&at, &ok)
 	if err != nil || !ok {
 		return nil, time.Time{}, err
 	}
 	f := *i.flow
+	f.expectedExposure = expected
+	if r.closure != nil {
+		f.active--
+	}
 	f.revision = rev
 	f.reused = true
 	return &f, at, nil
@@ -168,6 +187,7 @@ func (q *TestReceiptQuery) readTraffic(ctx context.Context, day string, r *Condi
 	scope := traffic.Scope{Environment: "test", Account: q.account, Day: day, CounterTradeDate: true}
 	if r != nil {
 		r.flow = nil
+		r.closure = nil
 		f, at, e := q.reuseFlow(ctx, r, revision, day)
 		if e != nil {
 			return out, e

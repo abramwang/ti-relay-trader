@@ -65,6 +65,44 @@ func checkAccountUsage(t *testing.T, ctx context.Context, db *sql.DB, scope Curr
  WHERE account_id=$1 AND gateway_order_id='gw-B'`)
 	check("510300", "124.4", 0, 1, false)
 	check("515300", "124.4", 0, 1, true)
+	// A partial buy releases only the unexecuted principal. Keep the
+	// original fee, round up to cents and do not credit price improvement.
+	index := ReservationIndex{account: scope.AccountID, environment: scope.Environment, day: scope.TradeDate,
+		session: scope.CounterSessionID, generation: *scope.ConnectionGeneration, last: "gw-B"}
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce((to_jsonb(v)->>'exposure_changes')::bigint,0)
+		FROM account_baseline_revisions v WHERE account_id=$1`, scope.AccountID).Scan(&index.exposureChanges); err != nil {
+		t.Fatal(err)
+	}
+	if index.exposureChanges > 0 {
+		index.usage, err = readAccountUsage(ctx, tx, scope, first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.ExecContext(ctx, "SAVEPOINT partial_buy"); err != nil {
+			t.Fatal(err)
+		}
+		exec(`UPDATE orders SET is_terminal=true,status='cancelled',cum_filled_qty=41,leaves_qty=0,cancelled_qty=59
+			WHERE account_id=$1 AND gateway_order_id='gw-B'`)
+		exec(`INSERT INTO fills(account_id,fill_id,gateway_order_id,symbol,exchange,trade_side,price,qty,trade_date)
+			SELECT account_id,'buy-'||n,gateway_order_id,symbol,exchange,trade_side,limit_price-0.01,n,trade_date
+			FROM orders CROSS JOIN (VALUES(20),(21)) x(n) WHERE account_id=$1 AND gateway_order_id='gw-B'`)
+		rev, err := readCurrentBaselineRevision(ctx, tx, scope.AccountID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := index.lastClosure(ctx, tx, rev)
+		if err != nil || c == nil {
+			t.Fatal("partial buy", err)
+		}
+		check("515300", "51.07", 0, 0, false)
+		value, ok := new(big.Rat).SetString(c.usage.cashDebit)
+		if !ok || value.Cmp(big.NewRat(5107, 100)) != 0 || c.usage.openOrders != 0 || index.usage.openOrders != 1 {
+			t.Fatal("partial buy projection", c.usage)
+		}
+		if _, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT partial_buy"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	exec(`UPDATE orders SET status='working',is_terminal=false,leaves_qty=order_qty,cancelled_qty=0
  WHERE account_id=$1 AND gateway_order_id='gw-S'`)
 	check("510300", "124.5", 100, 2, true)
@@ -185,6 +223,9 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 	proof.BasisValidUntil = time.Now().Add(-time.Minute)
 	b := publish("other-sell", 300)
 	observe()
+	if scope.Environment == "test" && !strings.HasPrefix(proof.Previous.extra, "rows:") {
+		checkClosureProjection(t, db, scope, proof)
+	}
 	recovered, err := store.LoadReservationStart(ctx, scope.AccountID)
 	if err != nil || recovered.Sellable["510300.SH"] != 400 || recovered.Basis != basis || recovered.Environment != scope.Environment {
 		t.Fatal("account starting resources lost across children", err)
@@ -222,6 +263,71 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 	}
 	if _, err := readAccountUsage(ctx, db, scope, first); !errors.Is(err, ErrOrderCondition) {
 		t.Fatal("ordinary submit omitted", err)
+	}
+}
+
+func checkClosureProjection(t *testing.T, db *sql.DB, scope CurrentBaselineScope, original ConditionalRegistration) {
+	for _, name := range []string{"cancel", "partial", "filled", "missing_fill", "wrong_price", "second_order"} {
+		t.Run("closure_"+name, func(t *testing.T) {
+			ctx := t.Context()
+			tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			p := original
+			i := p.Previous
+			q := TestReceiptQuery{ProfileReview: &ProfileReview{tx: tx}, account: p.Account, stream: currentBaselineStreamPrefix(scope) + ":cmd.query"}
+			exec := func(statement string, args ...any) {
+				t.Helper()
+				if _, err := tx.ExecContext(ctx, statement, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			shares := 41
+			switch name {
+			case "cancel":
+				shares = 0
+			case "filled":
+				shares = 300
+			case "second_order":
+				exec("UPDATE orders SET limit_price=limit_price+1 WHERE account_id=$1 AND gateway_order_id='first-sell'", p.Account)
+			}
+			exec(`UPDATE orders SET is_terminal=true,status=CASE WHEN order_qty=$3 THEN 'filled' ELSE 'cancelled' END,
+				leaves_qty=0,cum_filled_qty=$3,cancelled_qty=order_qty-$3 WHERE account_id=$1 AND gateway_order_id=$2`, p.Account, i.last, shares)
+			if shares > 0 && name != "missing_fill" {
+				exec(`INSERT INTO fills(account_id,fill_id,gateway_order_id,symbol,exchange,trade_side,price,qty,trade_date)
+				SELECT account_id,'execution',gateway_order_id,symbol,exchange,trade_side,
+				limit_price-CASE WHEN $3 THEN 0.01 ELSE 0 END,cum_filled_qty,trade_date
+				FROM orders WHERE account_id=$1 AND gateway_order_id=$2`, p.Account, i.last, name == "wrong_price")
+			}
+			full, err := q.OrderTraffic(ctx, p.Day)
+			if err != nil || !full.Complete {
+				t.Fatal(err, full)
+			}
+			got, err := q.SubmissionTraffic(ctx, p.Day, &p)
+			if err != nil || !reflect.DeepEqual(full, got) {
+				t.Fatal("traffic disagreement", err, full, got)
+			}
+			p.Revision = got.Revision
+			want, fullErr := readAccountUsage(ctx, tx, scope, i.first)
+			u, err := p.accountExposure(ctx, tx)
+			if name == "missing_fill" || name == "wrong_price" || name == "second_order" {
+				if p.closure != nil || !errors.Is(fullErr, ErrOrderCondition) || !errors.Is(err, ErrOrderCondition) {
+					t.Fatal("unverified release", p.closure, fullErr, err)
+				}
+				return
+			}
+			if err != nil || fullErr != nil || p.closure == nil || !p.flow.reused {
+				t.Fatal("missing verified release", err, fullErr)
+			}
+			cash, ok := new(big.Rat).SetString(u.cashDebit)
+			expected, valid := new(big.Rat).SetString(want.cashDebit)
+			u.cashDebit = want.cashDebit
+			if !ok || !valid || cash.Cmp(expected) != 0 || !reflect.DeepEqual(u, want) || i.usage.openOrders != 2 || i.usage.securities["510300.SH"].sellableDebit != 400 {
+				t.Fatal("release diverged or mutated prior reservation", u, want, i.usage)
+			}
+		})
 	}
 }
 

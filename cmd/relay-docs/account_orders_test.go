@@ -383,6 +383,10 @@ func checkSDKThroughput(t *testing.T, h *hxTerminal, handler http.Handler, day s
 		}()
 	}
 	reports := os.Getenv("RELAY_TEST_ORDER_REPORTS") == "1"
+	mixed := os.Getenv("RELAY_TEST_TERMINAL_REPORTS") == "1"
+	if mixed && !reports {
+		t.Fatal("terminal report load requires order reports")
+	}
 	for _, h := range terminals {
 		if os.Getenv("RELAY_TEST_ORDER_REFRESH") != "1" {
 			break
@@ -426,9 +430,32 @@ func checkSDKThroughput(t *testing.T, h *hxTerminal, handler http.Handler, day s
 					w.WriteHeader(500)
 					return
 				}
-				result, err := owner.db.ExecContext(r.Context(), `UPDATE orders SET status='working',gateway_status='working',
+				report := `UPDATE orders SET status='working',gateway_status='working',
  adapter_context=jsonb_build_object('counter_session_id',$3::text)
- WHERE account_id=$1 AND gateway_order_id=$2 AND is_terminal=false`, v.Data.AccountID, v.Data.Order.GatewayOrderID, v.Data.CounterSessionID)
+ WHERE account_id=$1 AND gateway_order_id=$2 AND is_terminal=false`
+				args := []any{v.Data.AccountID, v.Data.Order.GatewayOrderID, v.Data.CounterSessionID}
+				if mixed {
+					// Synthetic ledger changes only; no broker fills or cancel commands.
+					n, err := strconv.Atoi(strings.TrimPrefix(v.Data.Order.GatewayOrderID, "load-"))
+					if err != nil || n < 0 {
+						t.Error("unexpected order ID")
+						w.WriteHeader(500)
+						return
+					}
+					args = append(args, []int{0, 41, 100}[n%3])
+					report = `WITH changed AS (
+ UPDATE orders SET status=CASE WHEN $4::bigint=order_qty THEN 'filled' ELSE 'cancelled' END,
+ is_terminal=true,leaves_qty=0,cum_filled_qty=$4,cancelled_qty=order_qty-$4,
+ adapter_context=jsonb_build_object('counter_session_id',$3::text)
+ WHERE account_id=$1 AND gateway_order_id=$2 AND is_terminal=false
+ RETURNING *
+), executions AS (
+ INSERT INTO fills(account_id,fill_id,gateway_order_id,symbol,exchange,trade_side,price,qty,trade_date)
+ SELECT account_id,'fill-'||gateway_order_id,gateway_order_id,symbol,exchange,trade_side,limit_price,cum_filled_qty,trade_date
+ FROM changed WHERE cum_filled_qty>0
+) SELECT 1 FROM changed`
+				}
+				result, err := owner.db.ExecContext(r.Context(), report, args...)
 				if err != nil {
 					t.Error(err)
 					w.WriteHeader(500)
@@ -529,6 +556,17 @@ else:
 		rows.Close()
 		if rows.Err() != nil || len(registered) != len(entries) {
 			t.Fatal("publication count mismatch", a.account, rows.Err())
+		}
+		if mixed {
+			var closed, fills, shares int
+			err = a.db.QueryRowContext(t.Context(), `SELECT count(*) FILTER(WHERE o.is_terminal AND o.leaves_qty=0
+ AND o.cancelled_qty+o.cum_filled_qty=o.order_qty AND coalesce(f.qty,0)=o.cum_filled_qty),
+ count(f.fill_id),sum(o.cum_filled_qty) FROM orders o LEFT JOIN fills f USING(account_id,trade_date,gateway_order_id)
+ WHERE o.account_id=$1 AND o.gateway_order_id LIKE 'load-%'`, a.account).Scan(&closed, &fills, &shares)
+			n := len(entries)
+			if err != nil || closed != n || fills != n-(n+2)/3 || shares != (n+1)/3*41+n/3*100 {
+				t.Fatal("terminal report mismatch", closed, fills, shares, err)
+			}
 		}
 		for i, m := range entries {
 			raw := m.Values["body"].(string)
