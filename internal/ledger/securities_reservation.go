@@ -57,8 +57,8 @@ func (s *SecuritiesCommandStore) conditionalStream(account string) string {
 	return currentBaselineStreamPrefix(scope) + ":cmd.trade"
 }
 
-// A single protected child owns this account until a proven terminal outcome.
-// Only its own cancellation can spend the reserved last daily/cancel slot.
+// The serial submit contract requires every earlier reservation to be closed.
+// Cancellation is evaluated separately against the original order.
 const reservationJoin = ` FROM securities_reservations r
  JOIN securities_command_intents i USING(command_id,account_id)
  LEFT JOIN securities_command_publications p USING(command_id,account_id)
@@ -68,6 +68,11 @@ const unresolvedCancel = `EXISTS(SELECT FROM securities_command_intents c LEFT J
  WHERE c.account_id=r.account_id AND c.action='order.cancel' AND c.body_text::jsonb#>>'{payload,gateway_order_id}'=r.gateway_order_id
  AND cp.command_id IS NULL AND c.command_id>r.command_id)`
 
+// A published cancellation has already consumed traffic, even while the
+// broker outcome is pending. It does not release cash or inventory.
+const cancelBudgetConsumed = `EXISTS(SELECT FROM raw_stream_messages m WHERE m.account_id=r.account_id AND m.gateway_order_id=r.gateway_order_id
+ AND m.stream_key=i.stream_key AND m.direction='in' AND m.stream_role='cmd.trade' AND m.action='order.cancel' AND m.received_at>=i.registered_at)`
+
 const settled = `COALESCE(p.stream_id IS NOT NULL AND NOT ` + unresolvedCancel + ` AND o.is_terminal AND o.leaves_qty=0
  AND ((o.status='filled' AND o.cum_filled_qty=o.order_qty)
  OR (o.status='cancelled' AND o.cum_filled_qty<o.order_qty)
@@ -75,14 +80,61 @@ const settled = `COALESCE(p.stream_id IS NOT NULL AND NOT ` + unresolvedCancel +
  AND o.cum_filled_qty=(SELECT COALESCE(sum(f.qty),0) FROM fills f
  WHERE f.account_id=r.account_id AND f.trade_date=r.trade_date AND f.gateway_order_id=r.gateway_order_id),false)`
 
-func CheckReservedOrder(ctx context.Context, q currentBaselineReader, account, cancelTarget string) error {
+func CheckReservedOrder(ctx context.Context, q currentBaselineReader, account string) error {
 	var blocked bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 `+reservationJoin+` WHERE r.account_id=$1
- AND r.gateway_order_id<>$2 AND NOT `+settled+`)`, account, cancelTarget).Scan(&blocked); err != nil {
+ AND NOT `+settled+`)`, account).Scan(&blocked); err != nil {
 		return err
 	}
 	if blocked {
 		return fmt.Errorf("%w: outstanding protected order", ErrOrderCondition)
+	}
+	return nil
+}
+
+// CheckReservedCancel runs after replay detection, while the publisher holds
+// the account traffic lock. It does not replace the live order/session check.
+func (s *SecuritiesCommandStore) CheckReservedCancel(ctx context.Context, scope CurrentBaselineScope, order trading.Order) error {
+	if scope.validate() != nil || scope.Environment != s.environment || scope.AccountID != order.AccountID ||
+		currentBaselineStreamPrefix(scope)+":cmd.trade" != s.conditionalStream(order.AccountID) ||
+		scope.TradeDate != strings.ReplaceAll(order.TradeDate, "-", "") || order.GatewayOrderID == "" {
+		return ErrLedgerCaptureBinding
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var open, matched, otherSlots int64
+	err = tx.QueryRowContext(ctx, `SELECT count(*),
+ count(*) FILTER (WHERE r.gateway_order_id<>$2 AND NOT `+cancelBudgetConsumed+`),
+ count(*) FILTER (WHERE
+ r.gateway_order_id=$2 AND r.trade_date=$3 AND i.environment=$4 AND i.stream_key=$5
+ AND r.counter_session_id=$6 AND r.connection_generation=$7
+ AND p.stream_id IS NOT NULL AND NOT `+unresolvedCancel+`
+ AND NOT o.is_terminal AND o.status IN ('working','partially_filled') AND o.gateway_status='working'
+ AND o.leaves_qty>0 AND o.order_qty>o.cum_filled_qty)
+ `+reservationJoin+` WHERE r.account_id=$1 AND NOT `+settled, order.AccountID, order.GatewayOrderID,
+		order.TradeDate, scope.Environment, s.conditionalStream(order.AccountID), scope.CounterSessionID, *scope.ConnectionGeneration).Scan(&open, &otherSlots, &matched)
+	if err != nil || open == 0 {
+		return err
+	}
+	if matched != 1 {
+		return fmt.Errorf("%w: cancellation target does not own a verified reservation", ErrOrderCondition)
+	}
+	if otherSlots == 0 {
+		return nil // ordinary admission already covers the target's own slot
+	}
+	// Only this cancellation counts against the rolling second. Keep
+	// one daily and ratio slot for each other unused reservation.
+	flow := traffic.Scope{Environment: scope.Environment, Account: order.AccountID, Day: order.TradeDate, CounterTradeDate: scope.Environment == "test"}
+	policy, counts, err := flow.Observe(ctx, tx)
+	if err != nil || counts == nil {
+		return traffic.ErrUnavailable
+	}
+	left := policy.Limits.Remaining(*counts)
+	if left.Daily <= otherSlots || left.CancelRatio <= otherSlots || left.Second < 1 {
+		return fmt.Errorf("%w: insufficient cancellation budget for other open orders", ErrOrderCondition)
 	}
 	return nil
 }
@@ -126,7 +178,7 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
 	if err := checkCurrentBaselineRevisionForPublication(ctx, tx, r.Account, &r.Revision); err != nil {
 		return err
 	}
-	if err := CheckReservedOrder(ctx, tx, r.Account, ""); err != nil {
+	if err := CheckReservedOrder(ctx, tx, r.Account); err != nil {
 		return err
 	}
 	// Match orderflow's day basis: the ordinary simulator uses the verified

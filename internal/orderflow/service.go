@@ -102,6 +102,8 @@ type BatchSubmitOptions struct {
 
 type CancelOptions struct {
 	RequestID string
+	// Supplied by the account publisher, never by the request payload.
+	ReservationScope *ledger.CurrentBaselineScope
 }
 
 type RefreshOptions struct {
@@ -603,6 +605,15 @@ func (service *Service) CancelOrder(ctx context.Context, req trading.CancelOrder
 		return CancelOrderResult{}, err
 	}
 	defer release()
+	if opts.ReservationScope != nil {
+		store, ok := service.commandJournal.(*ledger.SecuritiesCommandStore)
+		if !ok {
+			return CancelOrderResult{}, ErrTradingDisabled
+		}
+		if err := store.CheckReservedCancel(ctx, *opts.ReservationScope, order); err != nil {
+			return CancelOrderResult{}, err
+		}
+	}
 	messageID := service.ids.NewID("msg-order-cancel")
 	requestID := strings.TrimSpace(opts.RequestID)
 	if requestID == "" {

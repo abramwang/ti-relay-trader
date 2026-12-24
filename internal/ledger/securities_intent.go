@@ -153,8 +153,7 @@ func (s *SecuritiesCommandStore) LookupConditional(ctx context.Context, account,
 	a := &v.Reservation
 	err = tx.QueryRowContext(ctx, `SELECT r.condition,r.revision_after::text,r.counter_session_id,r.connection_generation,r.resource,
  r.amount::text,r.estimated_fee::text,o.status,o.cum_filled_qty,`+settled+`,
- EXISTS(SELECT FROM raw_stream_messages m WHERE m.account_id=r.account_id AND m.gateway_order_id=r.gateway_order_id
- AND m.direction='in' AND m.stream_role='cmd.trade' AND m.action='order.cancel' AND m.received_at>=i.registered_at),
+ `+cancelBudgetConsumed+`,
  `+unresolvedCancel+reservationJoin+` WHERE r.command_id=$1 AND r.account_id=$2 AND r.gateway_order_id=$3 AND r.trade_date=$4`, r.ID, account, v.Order.GatewayOrderID, v.Order.TradeDate).Scan(
 		&condition, &v.RevisionAfter, &v.CounterSessionID, &v.Generation, &a.Resource, &a.Amount, &a.EstimatedFee, &v.Status, &v.Filled, &done, &cancelled, &uncertain)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -139,7 +139,7 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 				}
 				checkExposure := func(unconfirmed int64) {
 					t.Helper()
-					if err := CheckReservedOrder(ctx, db, id, ""); !errors.Is(err, ErrOrderCondition) {
+					if err := CheckReservedOrder(ctx, db, id); !errors.Is(err, ErrOrderCondition) {
 						t.Fatal("serial admission no longer blocked", err)
 					}
 					u, err := readAccountUsage(ctx, db, scope, record.ID)

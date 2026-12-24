@@ -103,32 +103,45 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 			StreamKey: currentBaselineStreamPrefix(scope) + ":cmd.trade", Action: "order.submit", MessageID: o.OriginMessageID,
 			IdempotencyKey: key, Body: string(body)}
 	}
-	proof.Revision = revisionNow(t, ctx, db, scope.AccountID)
-	proof.Condition.LedgerRevision = proof.Revision.AccountRevision
 	proof.Condition.ParentCommandID = ""
-	proof.Order.OrderQty, proof.Order.LeavesQty, proof.Request.Qty, proof.Sellable = 300, 300, 300, 300
-	in := makeIntent("other-sell", "independent")
-	rec, created, err := store.RegisterConditional(ctx, in, &proof)
-	if err != nil || !created {
-		t.Fatal("second basket", err)
+	publish := func(key string, qty int64) trading.Order {
+		t.Helper()
+		proof.Revision = revisionNow(t, ctx, db, scope.AccountID)
+		proof.Condition.LedgerRevision = proof.Revision.AccountRevision
+		proof.Order.OrderQty, proof.Order.LeavesQty, proof.Request.Qty, proof.Sellable = qty, qty, qty, qty
+		in := makeIntent(key, "basket-"+key)
+		rec, created, err := store.RegisterConditional(ctx, in, &proof)
+		if err != nil || !created {
+			t.Fatal("independent submit", err)
+		}
+		if err := store.Claim(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Complete(ctx, rec, rec.ID+"-0"); err != nil {
+			t.Fatal(err)
+		}
+		return proof.Order
 	}
-	if err := store.Claim(ctx, rec); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Complete(ctx, rec, rec.ID+"-0"); err != nil {
-		t.Fatal(err)
-	}
+	// v1 still requires a closed predecessor. Restore working state only
+	// in the fixture to exercise cancellation with two published orders.
+	a := publish("first-sell", 100)
+	execRevision(t, ctx, db, `UPDATE orders SET status='rejected',is_terminal=true,leaves_qty=0
+ WHERE account_id=$1 AND gateway_order_id=$2`, scope.AccountID, a.GatewayOrderID)
+	b := publish("other-sell", 300)
 	u, err := readAccountUsage(ctx, db, scope, first)
 	if err != nil || u.openOrders != 1 || u.securities["510300.SH"].sellableDebit != 300 {
 		t.Fatal("different basket omitted", u, err)
 	}
 	// Model overlapping sells of the same security from separate baskets.
-	execRevision(t, ctx, db, `UPDATE orders SET status='working',is_terminal=false,leaves_qty=order_qty,cancelled_qty=0
- WHERE account_id=$1 AND gateway_order_id='gw-S'`, scope.AccountID)
+	execRevision(t, ctx, db, `UPDATE orders SET status='working',gateway_status='working',is_terminal=false,leaves_qty=order_qty,cancelled_qty=0
+ WHERE account_id=$1 AND gateway_order_id IN ($2,$3)`, scope.AccountID, a.GatewayOrderID, b.GatewayOrderID)
 	u, err = readAccountUsage(ctx, db, scope, first)
 	if err != nil || u.openOrders != 2 || u.securities["510300.SH"] != (securityUsage{sellableDebit: 400, openOrders: 2}) {
 		t.Fatal("sells did not share the account's inventory", u, err)
 	}
+	t.Run("independent_cancel", func(t *testing.T) {
+		checkReservedCancellation(t, ctx, db, store, scope, a, b)
+	})
 	t.Run("late_fill_during_cancel", func(t *testing.T) {
 		checkLateFill(t, ctx, db, store, scope, first, proof.Order)
 	})
@@ -139,6 +152,44 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 	if _, err := readAccountUsage(ctx, db, scope, first); !errors.Is(err, ErrOrderCondition) {
 		t.Fatal("ordinary submit omitted", err)
 	}
+}
+
+func checkReservedCancellation(t *testing.T, ctx context.Context, db *sql.DB, store *SecuritiesCommandStore, scope CurrentBaselineScope, a, b trading.Order) {
+	t.Helper()
+	check := func(binding CurrentBaselineScope, order trading.Order, want error) {
+		t.Helper()
+		if err := store.CheckReservedCancel(ctx, binding, order); !errors.Is(err, want) {
+			t.Fatalf("target %s: got %v, want %v", order.GatewayOrderID, err, want)
+		}
+	}
+	policy := func(daily, bp int) {
+		t.Helper()
+		execRevision(t, ctx, db, `UPDATE order_traffic_settings SET daily=$2,cancel_bp=$3,paused=true
+ WHERE scope=$1`, "securities:"+scope.Environment+":"+scope.AccountID, daily, bp)
+	}
+	// Four published submits and two cancellations. Pausing new orders
+	// must not block either target when exactly two cancel slots remain.
+	policy(8, 10000)
+	check(scope, a, nil)
+	check(scope, b, nil)
+	if err := CheckReservedOrder(ctx, db, scope.AccountID); !errors.Is(err, ErrOrderCondition) {
+		t.Fatal("serial submit admitted", err)
+	}
+	wrong := scope
+	wrong.CounterSessionID = "stale"
+	check(wrong, a, ErrOrderCondition)
+	wrong = scope
+	next := *scope.ConnectionGeneration + 1
+	wrong.ConnectionGeneration = &next
+	check(wrong, b, ErrOrderCondition)
+	unrelated := a
+	unrelated.GatewayOrderID = "not-protected"
+	check(scope, unrelated, ErrOrderCondition)
+	policy(7, 10000)
+	check(scope, a, ErrOrderCondition)
+	policy(8, 9999)
+	check(scope, b, ErrOrderCondition)
+	policy(20, 10000)
 }
 
 func checkLateFill(t *testing.T, ctx context.Context, db *sql.DB, store *SecuritiesCommandStore, scope CurrentBaselineScope, first string, order trading.Order) {

@@ -285,4 +285,35 @@ assert pub.replayed and pub.raw["publication"]=="published" and "status" not in 
 			t.Fatal("Relay condition leaked to OC")
 		}
 	}
+	t.Run("cancel_two_working_targets", func(t *testing.T) {
+		// Only the fixture overlaps the two serial submissions. There are
+		// exactly two ratio slots left, and no broker replies between cancels.
+		if _, err := h.db.ExecContext(ctx, `UPDATE orders SET status='working',gateway_status='working',
+ is_terminal=false,leaves_qty=order_qty,cancelled_qty=0,adapter_context=jsonb_build_object('counter_session_id',$2::text)
+ WHERE account_id=$1 AND gateway_order_id IN ('two','three','foreign')`, id, a.CounterSessionID); err != nil {
+			t.Fatal(err)
+		}
+		cancel := func(target, key string) error {
+			_, err := h.CancelOrder(ctx, trading.CancelOrderRequest{AccountID: id, GatewayOrderID: target,
+				CancelID: key, IdempotencyKey: key}, orderflow.CancelOptions{RequestID: key})
+			return err
+		}
+		if err := cancel("foreign", "outside-cancel"); err == nil {
+			t.Fatal("unrelated order consumed a reserved slot")
+		}
+		if err := cancel("two", "cancel-two"); err != nil {
+			t.Fatal(err)
+		}
+		if err := cancel("two", "second-cancel-two"); err == nil {
+			t.Fatal("second cancellation while the first is pending")
+		}
+		if err := cancel("three", "cancel-three"); err != nil {
+			t.Fatal(err)
+		}
+		cancelLookup("action=order.cancel", 200, "cancel-two")
+		cancelLookup("action=order.cancel", 200, "cancel-three")
+		if n, err := h.cache.XLen(ctx, stream).Result(); err != nil || n != 6 {
+			t.Fatal("expected exactly two additional commands", n, err)
+		}
+	})
 }

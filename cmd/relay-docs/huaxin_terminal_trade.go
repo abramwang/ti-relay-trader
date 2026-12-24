@@ -224,8 +224,8 @@ func (t *hxTerminal) sendOrder(ctx context.Context, sender config.Config, cmd *h
 	if err != nil || !held {
 		return fmt.Errorf("%w: 仿真发送通道占用或账本不匹配", traffic.ErrUnavailable)
 	}
-	if t.conditional {
-		if err := ledger.CheckReservedOrder(ctx, lock, t.account, cmd.cancel.GatewayOrderID); err != nil {
+	if t.conditional && !cancel {
+		if err := ledger.CheckReservedOrder(ctx, lock, t.account); err != nil {
 			return err
 		}
 	}
@@ -263,7 +263,14 @@ func (t *hxTerminal) sendOrder(ctx context.Context, sender config.Config, cmd *h
 	if !cancel {
 		cmd.submitted, err = s.SubmitOrder(ctx, cmd.order, orderflow.SubmitOptions{RequestID: cmd.request, Reservation: cmd.reservation})
 	} else {
-		cmd.cancelled, err = s.CancelOrder(ctx, cmd.cancel, orderflow.CancelOptions{RequestID: cmd.request})
+		opts := orderflow.CancelOptions{RequestID: cmd.request}
+		if t.conditional {
+			opts.ReservationScope = &ledger.CurrentBaselineScope{
+				Environment: string(sender.Service.Environment), AccountID: t.account, GatewayID: t.account, BrokerID: "huaxin",
+				TradeDate: strings.ReplaceAll(t.day, "-", ""), CounterSessionID: cmd.session, ConnectionGeneration: &cmd.generation,
+			}
+		}
+		cmd.cancelled, err = s.CancelOrder(ctx, cmd.cancel, opts)
 	}
 	if errors.Is(err, traffic.ErrBlocked) || errors.Is(err, traffic.ErrUnavailable) || errors.Is(err, ledger.ErrOrderCondition) || errors.Is(err, ledger.ErrCurrentBaselineStale) {
 		t.note("监测", cmd.request+" · "+err.Error())
