@@ -72,6 +72,7 @@ type hxTerminal struct {
 	unifiedOrders            bool
 	conditional              bool
 	window                   atomic.Pointer[accountbaseline.DayWindow]
+	usage                    *ledger.ReservationIndex // guarded by mu
 }
 
 var hxID = regexp.MustCompile(`^[0-9a-f]{32}$`)

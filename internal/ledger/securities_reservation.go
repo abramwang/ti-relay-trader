@@ -32,16 +32,20 @@ type ConditionalRegistration struct {
 	Revision               CurrentBaselineRevisionEvidence
 	// Only the server's verified account window may set this. Nil preserves
 	// the explicit single-predecessor contract.
-	AccountBasis                 *CurrentBaselineRevisionEvidence
-	BasisValidUntil              time.Time
-	ValidUntil                   time.Time
-	Session                      string
-	Generation                   int64
-	Day, Account, InstrumentType string
-	CashAvailable                string
-	Sellable                     int64
-	Order                        trading.Order
-	book, resource, amount, fee  string
+	AccountBasis                          *CurrentBaselineRevisionEvidence
+	StartingSellable                      map[string]int64
+	Previous                              *ReservationIndex
+	usage                                 accountUsage
+	first, registeredRevision, totalDebit string
+	BasisValidUntil                       time.Time
+	ValidUntil                            time.Time
+	Session                               string
+	Generation                            int64
+	Day, Account, InstrumentType          string
+	CashAvailable                         string
+	Sellable                              int64
+	Order                                 trading.Order
+	book, resource, amount, fee           string
 }
 
 var ErrOrderCondition = errors.New("conditional order requirements not met")
@@ -185,7 +189,9 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
 	usage := accountUsage{cashDebit: "0"}
 	var err error
 	if r.AccountBasis != nil {
+		r.first, r.registeredRevision, r.totalDebit = "", "", ""
 		usage, err = r.accountExposure(ctx, tx)
+		r.usage = usage
 	} else {
 		err = CheckReservedOrder(ctx, tx, r.Account)
 	}
@@ -221,11 +227,12 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
  FROM applicable)
  SELECT fee::text,(ceil((gross+fee)*100)/100)::text,
  CASE WHEN trade_side='S' THEN NOT $12 OR fee+$13::numeric<=$8::numeric
- ELSE ceil((gross+fee)*100)/100+$13::numeric<=$8::numeric END,rule_id,version
+ ELSE ceil((gross+fee)*100)/100+$13::numeric<=$8::numeric END,rule_id,version,
+ ($13::numeric + CASE WHEN trade_side='S' THEN fee ELSE ceil((gross+fee)*100)/100 END)::text
  FROM costs WHERE ($12 OR (rule_id=$9 AND version=$10)) AND (SELECT count(*) FROM applicable)=1 AND fee>=0
  AND (clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date=$2::date AND clock_timestamp()<$11`,
 		r.Account, r.Day, o.Exchange, r.InstrumentType, o.TradeSide, strconv.FormatFloat(o.LimitPrice, 'f', -1, 64), o.OrderQty, r.CashAvailable, c.FeeRuleID, c.FeeRuleVersion, r.ValidUntil,
-		r.AccountBasis != nil, usage.cashDebit).Scan(&r.fee, &r.amount, &ok, &r.Condition.FeeRuleID, &r.Condition.FeeRuleVersion)
+		r.AccountBasis != nil, usage.cashDebit).Scan(&r.fee, &r.amount, &ok, &r.Condition.FeeRuleID, &r.Condition.FeeRuleVersion, &r.totalDebit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: fee, day or version mismatch", ErrOrderCondition)
 	}
@@ -285,7 +292,13 @@ func (r *ConditionalRegistration) save(ctx context.Context, tx *sql.Tx, record S
 	if next.AccountRevision == r.Revision.AccountRevision || !time.Now().Before(r.ValidUntil) {
 		return ErrOrderCondition
 	}
-	condition, err := json.Marshal(r.Condition)
+	if r.AccountBasis != nil {
+		r.registeredRevision = next.AccountRevision
+		if r.first == "" {
+			r.first = record.ID
+		}
+	}
+	condition, err := r.storedCondition(record.ID)
 	if err != nil {
 		return err
 	}

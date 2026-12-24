@@ -4,8 +4,60 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
+	"strconv"
 	"strings"
 )
+
+// ReservationIndex is a discardable projection of the last confirmed submit.
+// Only the account publisher retains it. It is never a source of authority.
+type ReservationIndex struct {
+	revision                                                  CurrentBaselineRevisionEvidence
+	account, environment, day, session, baseline, first, book string
+	generation                                                int64
+	usage                                                     accountUsage
+}
+
+func (r *ConditionalRegistration) indexKey() ReservationIndex {
+	return ReservationIndex{revision: r.Revision, account: r.Account, environment: r.Environment, day: r.Day,
+		session: r.Session, generation: r.Generation, baseline: r.Condition.BaselineID, first: r.first, book: r.book}
+}
+
+func (i *ReservationIndex) matches(r *ConditionalRegistration) bool {
+	return i != nil && i.revision == r.Revision && i.account == r.Account && i.environment == r.Environment &&
+		i.session == r.Session && i.generation == r.Generation && i.day == r.Day && i.baseline == r.Condition.BaselineID &&
+		i.first == r.first && i.book == r.book
+}
+
+// ConfirmedIndex is called only after Complete committed the publication and
+// its exact archive. The three watched rows since registration are dispatch,
+// publication and archive. Any extra revision (also a cancel or fill) misses.
+func (r *ConditionalRegistration) ConfirmedIndex() *ReservationIndex {
+	if r == nil || r.AccountBasis == nil || r.first == "" || r.totalDebit == "" {
+		return nil
+	}
+	rev, err := strconv.ParseInt(r.registeredRevision, 10, 64)
+	if err != nil || rev < 1 {
+		return nil
+	}
+	next := r.indexKey()
+	next.revision.AccountRevision = strconv.FormatInt(rev+3, 10)
+	next.usage = r.usage
+	next.usage.cashDebit = r.totalDebit
+	next.usage.openOrders++
+	next.usage.securities = maps.Clone(r.usage.securities)
+	if next.usage.securities == nil {
+		next.usage.securities = make(map[string]securityUsage)
+	}
+	key := r.Order.Symbol + "." + string(r.Order.Exchange)
+	position := next.usage.securities[key]
+	position.openOrders++
+	if r.Order.TradeSide == "S" {
+		position.sellableDebit += r.Order.OrderQty
+	}
+	next.usage.securities[key] = position
+	return &next
+}
 
 // Freeze non-attributable inputs at the first registration. Only orders
 // reserved against this exact window (and their fills) may move independently.
@@ -68,6 +120,10 @@ SELECT COALESCE((SELECT min(command_id)::text FROM managed),''),
 	}
 	if previous != r.book {
 		return accountUsage{}, ErrCurrentBaselineStale
+	}
+	r.first = first
+	if r.Previous.matches(r) {
+		return r.Previous.usage, nil
 	}
 	scope := CurrentBaselineScope{Environment: r.Environment, BrokerID: "huaxin", GatewayID: r.GatewayID,
 		AccountID: r.Account, TradeDate: strings.ReplaceAll(r.Day, "-", ""), CounterSessionID: r.Session, ConnectionGeneration: &r.Generation}

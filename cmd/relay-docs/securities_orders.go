@@ -124,14 +124,19 @@ func (t *hxTerminal) executeSingle(ctx context.Context, cmd *hxCommand, account,
 		return fmt.Errorf("%w: 柜台会话、交易日或可执行状态未核实", traffic.ErrBlocked)
 	}
 	t.day, cmd.session, cmd.generation = h.TradeDate, h.Session, h.Generation
-	v, err := t.scope().Snapshot(ctx, t.db)
-	if err != nil || v.Revision == 0 || v.Problem != "" || v.Counts == nil {
-		return traffic.ErrUnavailable
-	}
-	if !cancel {
-		if v.Paused {
+	// Managed submissions take the stricter traffic + intake observation
+	// under the publisher lock after validation. Do not scan both twice.
+	managed := !cancel && cmd.reservation != nil && cmd.reservation.AccountBasis != nil
+	if !managed {
+		v, err := t.scope().Snapshot(ctx, t.db)
+		if err != nil || v.Revision == 0 || v.Problem != "" || v.Counts == nil {
+			return traffic.ErrUnavailable
+		}
+		if !cancel && v.Paused {
 			return fmt.Errorf("%w: 新报单已暂停", traffic.ErrBlocked)
 		}
+	}
+	if !cancel {
 		if cmd.reservation != nil && (!t.conditional || cmd.reservation.Session != h.Session ||
 			cmd.reservation.Generation != h.Generation || cmd.reservation.Day != h.TradeDate) {
 			return ledger.ErrOrderCondition
@@ -149,7 +154,7 @@ func (t *hxTerminal) executeSingle(ctx context.Context, cmd *hxCommand, account,
 		}
 		cmd.target = rows[0]
 	}
-	if redisstream.CheckHuaxinTerminalIntake(ctx, t.db, conn, t.receiver, account) != nil {
+	if !managed && redisstream.CheckHuaxinTerminalIntake(ctx, t.db, conn, t.receiver, account) != nil {
 		return fmt.Errorf("%w: 仿真收件位点未核实", traffic.ErrBlocked)
 	}
 	if err := t.sendOrder(ctx, sender, cmd); err != nil {

@@ -111,6 +111,7 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 	proof.AccountBasis = &basis
 	proof.BasisValidUntil = proof.ValidUntil
 	proof.Sellable = 400
+	proof.StartingSellable = map[string]int64{"510300.SH": 400}
 	publish := func(key string, qty int64) trading.Order {
 		t.Helper()
 		proof.Revision = revisionNow(t, ctx, db, scope.AccountID)
@@ -127,12 +128,26 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 		if err := store.Complete(ctx, rec, rec.ID+"-0"); err != nil {
 			t.Fatal(err)
 		}
+		proof.Previous = proof.ConfirmedIndex()
+		proof.Revision = revisionNow(t, ctx, db, scope.AccountID)
+		if !proof.Previous.matches(&proof) {
+			t.Fatalf("confirmed projection does not match %v: %+v", proof.Revision, proof.Previous)
+		}
 		return proof.Order
 	}
 	a := publish("first-sell", 100)
 	// The confirmed account book continues beyond the bootstrap deadline.
 	proof.BasisValidUntil = time.Now().Add(-time.Minute)
 	b := publish("other-sell", 300)
+	recovered, err := store.LoadReservationStart(ctx, scope.AccountID)
+	if err != nil || recovered.Sellable["510300.SH"] != 400 || recovered.Basis != basis || recovered.Environment != scope.Environment {
+		t.Fatal("account starting resources lost across children", err)
+	}
+	digest := recovered.checksum()
+	recovered.Sellable["510300.SH"]++
+	if recovered.checksum() == digest {
+		t.Fatal("inventory change not covered by digest")
+	}
 	proof.Revision = revisionNow(t, ctx, db, scope.AccountID)
 	proof.Condition.LedgerRevision = proof.Revision.AccountRevision
 	if _, created, err := store.RegisterConditional(ctx, makeIntent("over-sell", ""), &proof); created || !errors.Is(err, ErrOrderCondition) || !strings.Contains(err.Error(), "insufficient cash or sellable") {
@@ -141,6 +156,10 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 	proof.Order = b
 	execRevision(t, ctx, db, `UPDATE orders SET status='working',gateway_status='working'
  WHERE account_id=$1 AND gateway_order_id IN ($2,$3)`, scope.AccountID, a.GatewayOrderID, b.GatewayOrderID)
+	proof.Revision = revisionNow(t, ctx, db, scope.AccountID)
+	if proof.Previous.matches(&proof) {
+		t.Fatal("new report did not invalidate cached exposure")
+	}
 	u, err := readAccountUsage(ctx, db, scope, first)
 	if err != nil || u.openOrders != 2 || u.securities["510300.SH"] != (securityUsage{sellableDebit: 400, openOrders: 2}) {
 		t.Fatal("sells did not share the account's inventory", u, err)

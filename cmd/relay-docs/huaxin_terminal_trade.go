@@ -241,6 +241,7 @@ func (t *hxTerminal) reserveSubmission(ctx context.Context, lock *sql.Tx, cmd *h
 		return ledger.ErrOrderCondition
 	}
 	p.Revision = v.Revision
+	p.Previous = t.usage
 	p.Condition.LedgerRevision = v.Revision.AccountRevision
 	p.Condition.PolicyRevision = v.PolicyRevision
 	p.ValidUntil = v.ValidUntil
@@ -326,6 +327,7 @@ func (t *hxTerminal) sendOrder(ctx context.Context, sender config.Config, cmd *h
 	if err != nil || entry == "" {
 		return ledger.ErrSecuritiesCommandUncertain
 	}
+	t.usage = cmd.reservation.ConfirmedIndex()
 	if v, err := t.scope().Snapshot(ctx, t.db); err == nil && v.Counts != nil {
 		c := v.Counts
 		t.note("监测", fmt.Sprintf("%s · 报单 %d，撤单 %d，单日申报 %d/%d，滚动 1 秒 %d/%d · %s", cmd.request, c.Orders, c.Cancels, c.Orders+c.Cancels, v.Limits.Daily, c.Second, v.Limits.Second, warning))

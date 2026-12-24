@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"ti-relay-trader/internal/accountbaseline"
 	"ti-relay-trader/internal/api"
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/huaxin"
@@ -101,6 +103,9 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 				p.Trading.Lookup = store.LookupConditional
 				p.Trading.LookupCancel = store.LookupCancel
 				p.Trading.Window = &h.window
+				if err := h.resumeReservations(store); err != nil && !errors.Is(err, sql.ErrNoRows) {
+					s.logger.Warn("account reservation start unavailable; new scoped submits require reconciliation", "account", id)
+				}
 			}
 		}
 		p.Dependencies.Market = deps.Market
@@ -133,6 +138,21 @@ func (s *portalServer) securitiesAPI(deps api.Dependencies, selected, refresh st
 		}
 	}
 	return handler, err
+}
+
+func (h *hxTerminal) resumeReservations(store *ledger.SecuritiesCommandStore) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	a, err := store.LoadReservationStart(ctx, h.account)
+	if err != nil {
+		return err
+	}
+	w, err := accountbaseline.ResumeReservations(a)
+	if err != nil {
+		return err
+	}
+	h.window.CompareAndSwap(nil, w)
+	return nil
 }
 
 // SDK requests have no browser origin. Never accept a cross-site form post

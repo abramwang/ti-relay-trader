@@ -118,6 +118,18 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 		receipt.Data.Condition.FeeRuleID != "account-buy" || receipt.Data.Publication != "published" {
 		t.Fatal(res.Code, res.Body)
 	}
+	store, err := ledger.NewRepository(h.db).SecuritiesCommandStore(h.receiver.Database.ExpectedName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.window.Store(nil)
+	h.usage = nil
+	if err = h.resumeReservations(store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.window.Load().Page("positions", "", 10); err == nil {
+		t.Fatal("private start exposed as a public page")
+	}
 	mutate(`UPDATE orders SET status='working',gateway_status='working',adapter_context=jsonb_build_object('counter_session_id',$2::text)
  WHERE account_id=$1 AND gateway_order_id='a'`, id, v.Session)
 	if res := post(a, "test"); res.Code != 200 || !strings.Contains(res.Body.String(), `"replayed":true`) {

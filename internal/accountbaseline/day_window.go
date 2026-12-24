@@ -51,11 +51,14 @@ type DayWindow struct {
 }
 
 func (w *DayWindow) Page(resource, cursor string, limit int) (ledger.CurrentBaselinePage, error) {
+	if w == nil || w.window == nil {
+		return ledger.CurrentBaselinePage{}, ledger.ErrCurrentBaselineUnavailable
+	}
 	return w.window.Page(w.Manifest.CurrentBaselineManifest, resource, cursor, limit)
 }
 
 func (w *DayWindow) Matches(other *DayWindow) bool {
-	return w != nil && other != nil && w.window.Digest() == other.window.Digest()
+	return w != nil && other != nil && w.window != nil && other.window != nil && w.window.Digest() == other.window.Digest()
 }
 
 // BuildSimulationWindow is the only deployed source adapter. No caller can

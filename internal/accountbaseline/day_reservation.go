@@ -22,10 +22,28 @@ func (w *DayWindow) AccountReservation(env string, req trading.SubmitOrderReques
 		return nil, err
 	}
 	p.AccountBasis = &b
+	p.StartingSellable = w.sellable
 	p.BasisValidUntil = *w.Manifest.ValidUntil
 	// This proof is unusable until the sender attaches a live traffic sample.
 	p.ValidUntil = time.Time{}
 	return p, nil
+}
+
+// ResumeReservations builds a private, expired starting point. Only managed
+// orders with a matching existing registration may use it. It has no pages.
+func ResumeReservations(a *ledger.ReservationStart) (*DayWindow, error) {
+	cash, err := json.Marshal(map[string]json.Number{"cash_available": json.Number(a.Cash)})
+	if err != nil || a.Cash == "" {
+		return nil, ledger.ErrOrderCondition
+	}
+	w := &DayWindow{sellable: a.Sellable}
+	m := &w.Manifest
+	m.Scope = ledger.CurrentBaselineScope{Environment: a.Environment, BrokerID: "huaxin", GatewayID: a.Account,
+		AccountID: a.Account, TradeDate: strings.ReplaceAll(a.Day, "-", ""), CounterSessionID: a.Session, ConnectionGeneration: &a.Generation}
+	m.BaselineID, m.RevisionEvidence, m.Cash = a.Baseline, &a.Basis, cash
+	m.ValidUntil, m.Completeness, m.MissingSecurityMeansZero = &time.Time{}, "complete", true
+	m.Consistency.Coverage = map[string]any{"policy": dayPolicy}
+	return w, nil
 }
 
 // Reservation supplies server-side resources only. Registration must still
