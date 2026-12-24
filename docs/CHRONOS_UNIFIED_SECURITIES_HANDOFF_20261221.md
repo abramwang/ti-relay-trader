@@ -305,7 +305,7 @@ positions = client.get_positions_raw()  # 0.1.46 只读，自动全页；旧版�
 
 ### 条件单笔与原命令取回
 
-12-24 更新：[按订单回报推进篮子](CHRONOS_BASKET_ORDER_FLOW_20261224.md)是下一阶段提案，未开放并行发送。下面的 v1 仍需按整户修订与前单释放串行推进，不用普通批量或更换篮子替代。
+12-24 更新：[统一证券交易服务](ARCHITECTURE.md#统一证券交易服务)是下一阶段目标，[调仓](CHRONOS_BASKET_ORDER_FLOW_20261224.md)只是调用示例，无独立篮子接口。下面的 v1 仍需按整户修订与前单释放串行推进，不用普通批量或更换篮子替代。
 
 两处都需有 `orders.conditional_submit.v1` 和 `orders.intent_lookup.v1`。SDK 0.1.48 在原 `submit_order` 校验能力，增加显式 `condition`。不另起执行端点，不在 OC 指令中加入这些条件。
 

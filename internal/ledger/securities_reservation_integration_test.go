@@ -56,6 +56,9 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
    VALUES ('buy',$1,1,'active',current_date-2,'SH','etf','S','B',0.00005,0.1),
     ('sell',$1,2,'active',current_date-2,'SH','etf','S','S',0.00005,0.1)`, id)
 			now := time.Now().UTC()
+			generation := int64(1)
+			scope := CurrentBaselineScope{Environment: env, AccountID: id, BrokerID: "huaxin", GatewayID: id,
+				TradeDate: strings.ReplaceAll(day, "-", ""), CounterSessionID: "login", ConnectionGeneration: &generation}
 			var parent string
 			for _, side := range []string{"B", "S"} {
 				key := "key-" + side
@@ -134,7 +137,7 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 				if err != nil || receipt.Reservation.State != "unresolved" || receipt.Publication != "dispatch_unknown" || receipt.Order != payload {
 					t.Fatal(receipt, err)
 				}
-				if _, err := proof.protectedUsage(ctx, db, record.ID); !errors.Is(err, ErrOrderCondition) {
+				if _, err := readAccountUsage(ctx, db, scope, record.ID); !errors.Is(err, ErrOrderCondition) {
 					t.Fatal("unknown dispatch allowed", err)
 				}
 				if err = store.Complete(ctx, record, record.ID+"-0"); err != nil {
@@ -171,13 +174,13 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 						t.Fatal("unconfirmed cancel treated as published", claim, e)
 					}
 				}
-				if _, err := proof.protectedUsage(ctx, db, record.ID); !errors.Is(err, ErrOrderCondition) {
+				if _, err := readAccountUsage(ctx, db, scope, record.ID); !errors.Is(err, ErrOrderCondition) {
 					t.Fatal("unknown cancellation allowed", err)
 				}
 				if err := store.Complete(ctx, c, c.ID+"-0"); err != nil {
 					t.Fatal(err)
 				}
-				if u, err := proof.protectedUsage(ctx, db, record.ID); err != nil || !u.securityOpen || u.openOrders != 1 {
+				if u, err := readAccountUsage(ctx, db, scope, record.ID); err != nil || u.securities[o.Symbol+".SH"].openOrders != 1 || u.openOrders != 1 {
 					t.Fatal("published cancellation released exposure", u, err)
 				}
 				pub, err := store.LookupCancel(ctx, id, key)
@@ -195,8 +198,11 @@ func TestCurrentAccountBaselineConditionalParity(t *testing.T) {
 					t.Fatal(receipt, err)
 				}
 				if side == "S" {
-					t.Run("protected_usage", func(t *testing.T) {
-						checkBasketUsage(t, ctx, db, proof, parent)
+					t.Run("account_usage", func(t *testing.T) {
+						checkAccountUsage(t, ctx, db, scope, parent)
+					})
+					t.Run("independent_sources", func(t *testing.T) {
+						checkIndependentSources(t, ctx, db, store, scope, proof, parent)
 					})
 				}
 				parent = record.ID

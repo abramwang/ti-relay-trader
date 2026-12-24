@@ -1,11 +1,11 @@
 # TI Relay Trader
 
-Relay 管理账户、交易决策、可靠收件、账本与绩效。OC 对接柜台，Meridian 提供行情，Chronos 使用账户数据执行策略。业务时区为 `Asia/Shanghai`。
+Relay 是统一交易服务，负责账户、报撤准入、可靠收件、账本与绩效。交易员和策略决定买卖意图，通过终端或 SDK 提交；OC 对接柜台，Meridian 提供行情。业务时区为 `Asia/Shanghai`。
 
 ## 新进程接手
 
 1. 先读 [AGENTS.md](AGENTS.md)，执行 `git status --short --untracked-files=all`，保留已有修改。
-2. 当前最高优先级：[证券实盘与仿真统一接入](docs/ROADMAP.md#p0-1-证券实盘与仿真统一接入)。见 [Chronos 对接说明](docs/CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md)和[架构与评审](docs/ARCHITECTURE.md)。
+2. 当前最高优先级：[证券实盘与仿真统一接入](docs/ROADMAP.md#p0-1-证券实盘与仿真统一接入)。见[统一交易服务边界](docs/ARCHITECTURE.md#统一证券交易服务)。
 3. 线上操作先核对[实际进程与发布版本](docs/RUNTIME_PROCESSES.md)。源码、已部署版本和在线验收是三件事。
 
 ## 运行边界
