@@ -123,12 +123,16 @@ func (s *Service) publishWithRegistration(ctx context.Context, stream string, en
 	}
 	in := ledger.SecuritiesCommandIntent{Environment: string(s.cfg.Service.Environment), AccountID: account, StreamKey: stream, Action: envelope.Action, MessageID: envelope.MessageID, IdempotencyKey: envelope.IdempotencyKey, Body: string(body)}
 	register := s.commandJournal.Register
+	claimAtRegistration := reservation != nil && reservation.AccountBasis != nil
 	if reservation != nil {
 		store, ok := s.commandJournal.(*ledger.SecuritiesCommandStore)
 		if !ok {
 			return redisstream.CommandPublishResult{}, ErrTradingDisabled
 		}
 		register = func(ctx context.Context, i ledger.SecuritiesCommandIntent) (ledger.SecuritiesCommandRecord, bool, error) {
+			if claimAtRegistration {
+				return store.RegisterAndClaim(ctx, i, reservation)
+			}
 			return store.RegisterConditional(ctx, i, reservation)
 		}
 	} else if store, ok := s.commandJournal.(*ledger.SecuritiesCommandStore); ok && s.cfg.AccountProfile() == "" {
@@ -144,7 +148,11 @@ func (s *Service) publishWithRegistration(ctx context.Context, stream string, en
 	if !created {
 		return redisstream.CommandPublishResult{}, fmt.Errorf("%w: original message_id=%s", ledger.ErrSecuritiesCommandUncertain, r.MessageID)
 	}
-	if err = s.commandJournal.Claim(ctx, r); err != nil {
+	if claimAtRegistration {
+		if r.DispatchedAt == nil {
+			return redisstream.CommandPublishResult{}, ledger.ErrSecuritiesCommandUncertain
+		}
+	} else if err = s.commandJournal.Claim(ctx, r); err != nil {
 		return redisstream.CommandPublishResult{}, fmt.Errorf("%w: dispatch claim not confirmed for message_id=%s: %v", ledger.ErrSecuritiesCommandUncertain, r.MessageID, err)
 	}
 	p, err := s.publisher.(singleAttemptPublisher).PublishCommandBodyOnce(ctx, stream, []byte(r.Body))

@@ -3,6 +3,7 @@ package traffic
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -45,7 +46,7 @@ var ErrBlocked = errors.New("申报拦截")
 var ErrUnavailable = errors.New("申报统计或发布结果待核对，未发送新指令")
 var ErrChanged = errors.New("设置已被修改，请重新读取")
 
-func (s Scope) read(ctx context.Context, db reader) (Policy, error) {
+func (s Scope) ReadPolicy(ctx context.Context, db reader) (Policy, error) {
 	var p Policy
 	err := db.QueryRowContext(ctx, `SELECT daily,per_second,cancel_bp,paused,revision FROM order_traffic_settings WHERE scope=$1`, s.key()).Scan(&p.Limits.Daily, &p.Limits.Second, &p.Limits.CancelBP, &p.Paused, &p.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -59,7 +60,7 @@ func (s Scope) read(ctx context.Context, db reader) (Policy, error) {
 }
 
 func (s Scope) Snapshot(ctx context.Context, db *sql.DB) (State, error) {
-	p, err := s.read(ctx, db)
+	p, err := s.ReadPolicy(ctx, db)
 	if err != nil {
 		return State{}, err
 	}
@@ -76,7 +77,7 @@ func (s Scope) Snapshot(ctx context.Context, db *sql.DB) (State, error) {
 // Observe reads the same publication counters as admission, from the caller's
 // repeatable-read snapshot. A missing policy must not expose suggested limits.
 func (s Scope) Observe(ctx context.Context, tx *sql.Tx) (Policy, *Counts, error) {
-	p, err := s.read(ctx, tx)
+	p, err := s.ReadPolicy(ctx, tx)
 	if err != nil || p.Revision <= 0 {
 		return Policy{}, nil, ErrUnavailable
 	}
@@ -88,6 +89,81 @@ func (s Scope) Observe(ctx context.Context, tx *sql.Tx) (Policy, *Counts, error)
 		return p, nil, nil
 	}
 	return p, &c, nil
+}
+
+// Window is a discardable observation of attributed units on one snapshot.
+// Only ledger can prove that nothing else was published since that snapshot.
+type Window struct {
+	scope  Scope
+	at     time.Time
+	counts Counts
+	recent []int64 // database microseconds, one per child, ascending
+}
+
+func (s Scope) ObserveWindow(ctx context.Context, tx *sql.Tx) (Policy, *Window, error) {
+	if !s.CounterTradeDate || s.Environment != "test" || s.FuturesRoute != "" {
+		return Policy{}, nil, ErrUnavailable
+	}
+	if day, err := time.Parse(time.DateOnly, s.Day); err != nil || day.Year() == 0 {
+		return Policy{}, nil, ErrUnavailable
+	}
+	p, err := s.ReadPolicy(ctx, tx)
+	if err != nil || p.Revision <= 0 {
+		return Policy{}, nil, ErrUnavailable
+	}
+	w := &Window{scope: s}
+	var recent []byte
+	var uncertain bool
+	err = tx.QueryRowContext(ctx, `WITH t AS (SELECT transaction_timestamp() AS now),`+counterUnits+totalsSelect+`,
+	t.now, coalesce(json_agg((extract(epoch FROM at)*1000000)::bigint ORDER BY at)
+	FILTER (WHERE at>t.now-interval '1 second'),'[]'::json)
+	`+totalsFrom, s.Account, s.Environment, s.Day).Scan(new(string), &w.counts.Orders, &w.counts.Cancels, &w.counts.Second, &uncertain, &w.at, &recent)
+	if err != nil || json.Unmarshal(recent, &w.recent) != nil || int64(len(w.recent)) != w.counts.Second {
+		return Policy{}, nil, ErrUnavailable
+	}
+	if uncertain {
+		return p, nil, nil
+	}
+	return p, w, nil
+}
+
+// At ages the rolling window without mutating a snapshot shared by readers.
+func (w *Window) At(s Scope, now time.Time) *Counts {
+	if w == nil || w.scope != s || now.Before(w.at) {
+		return nil
+	}
+	c := w.counts
+	for _, us := range w.recent {
+		if us > now.Add(-time.Second).UnixMicro() {
+			break
+		}
+		c.Second--
+	}
+	return &c
+}
+
+func (w *Window) PublishedSubmit(s Scope, received time.Time) *Window {
+	c := w.At(s, received)
+	if c == nil {
+		return nil
+	}
+	recent := make([]int64, c.Second+1)
+	copy(recent, w.recent[int64(len(w.recent))-c.Second:])
+	recent[c.Second] = received.UnixMicro()
+	c.Orders++
+	c.Second++
+	return &Window{scope: s, at: received, counts: *c, recent: recent}
+}
+
+// Recheck policy after the publication lock. A cached count never carries
+// permission, and a clock regression cannot free a slot.
+func (s Scope) Recheck(ctx context.Context, tx *sql.Tx, w *Window) (Policy, *Counts, error) {
+	p, err := s.ReadPolicy(ctx, tx)
+	var now time.Time
+	if err != nil || p.Revision <= 0 || tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now) != nil {
+		return Policy{}, nil, ErrUnavailable
+	}
+	return p, w.At(s, now), nil
 }
 
 func (s Scope) Save(ctx context.Context, db *sql.DB, p Policy) error {
@@ -102,7 +178,7 @@ func (s Scope) Save(ctx context.Context, db *sql.DB, p Policy) error {
 	if err = s.lock(ctx, tx); err != nil {
 		return err
 	}
-	prev, err := s.read(ctx, tx)
+	prev, err := s.ReadPolicy(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -173,13 +249,15 @@ pub AS (
 flow AS (SELECT action,finished_at AS at,1 AS n FROM pub WHERE state='published'),
 unknown AS (SELECT EXISTS(SELECT FROM pub WHERE state='attempted') AS pending)`
 
-const totals = `
+const totalsSelect = `
 SELECT (t.now AT TIME ZONE 'Asia/Shanghai')::date::text,
  coalesce(sum(n) FILTER(WHERE action IN ('order.submit','order.batch.submit')),0),
  count(*) FILTER(WHERE action='order.cancel'),
  coalesce(sum(n) FILTER(WHERE at>t.now-interval '1 second'),0),
- unknown.pending OR coalesce(bool_or(at>t.now OR n IS NULL OR n<1 OR action NOT IN ('order.submit','order.batch.submit','order.cancel')) FILTER(WHERE at IS NOT NULL),false)
+ unknown.pending OR coalesce(bool_or(at>t.now OR n IS NULL OR n<1 OR action NOT IN ('order.submit','order.batch.submit','order.cancel')) FILTER(WHERE at IS NOT NULL),false)`
+const totalsFrom = `
  FROM t CROSS JOIN unknown LEFT JOIN flow ON true GROUP BY t.now,unknown.pending`
+const totals = totalsSelect + totalsFrom
 
 func (s Scope) counts(ctx context.Context, db reader) (string, Counts, error) {
 	day, c, uncertain, err := s.readCounts(ctx, db, false)
@@ -230,7 +308,7 @@ func (s Scope) lock(ctx context.Context, tx *sql.Tx) error {
 // confirmed archive (securities) or the durable attempted marker (CTP).
 func (s Scope) CheckTx(ctx context.Context, tx *sql.Tx, cancel bool, n int64) (string, error) {
 	// Accounts with no policy must not contend with concurrent publications.
-	p, err := s.read(ctx, tx)
+	p, err := s.ReadPolicy(ctx, tx)
 	if err != nil || p.Revision == 0 {
 		return "", err
 	}
@@ -247,7 +325,7 @@ func (s Scope) checkConfigured(ctx context.Context, tx *sql.Tx, cancel bool, n i
 // Check is also used before CTP registration to reject an over-limit
 // request before allocating a close reservation. Publication rechecks it.
 func (s Scope) Check(ctx context.Context, tx reader, cancel bool, n int64) (string, error) {
-	p, err := s.read(ctx, tx)
+	p, err := s.ReadPolicy(ctx, tx)
 	if err != nil || p.Revision == 0 {
 		return "", err
 	}
@@ -264,7 +342,7 @@ func (s Scope) Check(ctx context.Context, tx reader, cancel bool, n int64) (stri
 
 func (s Scope) Acquire(ctx context.Context, db *sql.DB, cancel bool, n int64) (func(), string, error) {
 	// Avoid reserving a second pool connection on accounts with no policy.
-	p, err := s.read(ctx, db)
+	p, err := s.ReadPolicy(ctx, db)
 	if err != nil {
 		return nil, "", err
 	}

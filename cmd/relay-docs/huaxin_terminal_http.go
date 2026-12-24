@@ -46,8 +46,9 @@ func (t *hxTerminal) snapshot(ctx context.Context) hxView {
 	reader := &hxTerminal{db: t.db, account: t.account, day: h.TradeDate, receiver: t.receiver}
 	t.mu.Lock()
 	t.day = h.TradeDate
+	index := t.usage
 	t.mu.Unlock()
-	state, err := reader.scope().Snapshot(ctx, t.db)
+	state, err := index.DisplayTraffic(ctx, t.db, reader.scope(), h.Session, h.Generation)
 	v := hxView{Account: t.account, State: state, Gateway: h, DayClosed: reader.dayClosed(), UnifiedOrders: t.unifiedOrders}
 	if err != nil {
 		v.Problem = err.Error()

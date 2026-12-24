@@ -12,6 +12,7 @@ import (
 // ReservationIndex is a discardable projection of the last confirmed submit.
 // Only the account publisher retains it. It is never a source of authority.
 type ReservationIndex struct {
+	flow                                                      *submissionFlow
 	revision                                                  CurrentBaselineRevisionEvidence
 	basis                                                     CurrentBaselineRevisionEvidence
 	cash, extra                                               string
@@ -50,6 +51,7 @@ func (r *ConditionalRegistration) ConfirmedIndex() *ReservationIndex {
 		return nil
 	}
 	next := r.indexKey()
+	next.flow = r.confirmedFlow
 	next.revision.AccountRevision = strconv.FormatInt(rev+3, 10)
 	// Intent, draft, dispatch and publication advance exposure_changes. The raw archive
 	// advances only the full revision.

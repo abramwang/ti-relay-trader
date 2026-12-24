@@ -75,6 +75,7 @@ type hxTerminal struct {
 	conditional              bool
 	window                   atomic.Pointer[accountbaseline.DayWindow]
 	usage                    *ledger.ReservationIndex // guarded by mu
+	buffer                   ledger.CashBuffer
 }
 
 var hxID = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -183,7 +184,13 @@ func (t *hxTerminal) cancelScope(ctx context.Context, session, only, ownCancelKe
 	if session == "" {
 		return nil, nil, nil
 	}
-	rows, err := t.db.QueryContext(ctx, `SELECT o.gateway_order_id,o.symbol||'.'||o.exchange,o.leaves_qty,
+	rows, err := t.db.QueryContext(ctx, `WITH pending AS MATERIALIZED (
+		SELECT DISTINCT i.body_text::jsonb#>>'{payload,gateway_order_id}' AS gateway_order_id
+		FROM securities_command_intents i WHERE i.account_id=$1 AND i.action='order.cancel'
+		AND i.idempotency_key<>$5 AND NOT EXISTS(SELECT FROM order_cancel_attempts a WHERE a.account_id=i.account_id
+			AND a.trade_date=$2::date AND a.gateway_order_id=i.body_text::jsonb#>>'{payload,gateway_order_id}'
+			AND a.origin_message_id=i.message_id AND a.status='rejected' AND NOT a.reconciliation_required))
+	SELECT o.gateway_order_id,o.symbol||'.'||o.exchange,o.leaves_qty,
 	CASE
 	WHEN COALESCE(o.adapter_context->>'counter_session_id','')='' THEN 'missing_session'
 	WHEN o.adapter_context->>'counter_session_id'<>$3
@@ -200,12 +207,7 @@ func (t *hxTerminal) cancelScope(ctx context.Context, session, only, ownCancelKe
 	WHEN EXISTS (SELECT 1 FROM order_cancel_attempts a WHERE
 		a.account_id=o.account_id AND a.trade_date=o.trade_date AND a.gateway_order_id=o.gateway_order_id
 		AND (a.status<>'rejected' OR a.reconciliation_required))
-	OR EXISTS (SELECT 1 FROM securities_command_intents i WHERE i.account_id=o.account_id AND i.action='order.cancel'
-		AND i.idempotency_key<>$5
-		AND i.body_text::jsonb#>>'{payload,gateway_order_id}'=o.gateway_order_id
-		AND NOT EXISTS(SELECT 1 FROM order_cancel_attempts a WHERE a.account_id=i.account_id
-			AND a.trade_date=o.trade_date AND a.gateway_order_id=o.gateway_order_id
-			AND a.origin_message_id=i.message_id AND a.status='rejected' AND NOT a.reconciliation_required))
+	OR o.gateway_order_id IN (SELECT gateway_order_id FROM pending)
 	THEN 'cancel_pending' ELSE '' END
 	FROM orders o WHERE o.account_id=$1 AND o.trade_date=$2::date AND NOT o.is_terminal
 	AND o.status IN ('working','partially_filled') AND o.gateway_status='working'

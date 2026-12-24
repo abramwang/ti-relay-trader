@@ -2,6 +2,9 @@ package ledger
 
 import (
 	"context"
+	"database/sql"
+	"strconv"
+	"strings"
 	"time"
 
 	"ti-relay-trader/internal/traffic"
@@ -24,6 +27,78 @@ type OrderTraffic struct {
 }
 
 func (q *TestReceiptQuery) OrderTraffic(ctx context.Context, day string) (OrderTraffic, error) {
+	return q.SubmissionTraffic(ctx, day, nil)
+}
+
+type submissionFlow struct {
+	window   *traffic.Window
+	revision CurrentBaselineRevisionEvidence
+	active   int64
+	policy   traffic.Policy
+	reused   bool
+}
+
+// DisplayTraffic may age the last confirmed window on an unchanged ledger.
+// It never supplies a reservation or admission. A cold reader, new login or
+// changed book falls back to the authoritative observation.
+func (i *ReservationIndex) DisplayTraffic(ctx context.Context, db *sql.DB, scope traffic.Scope, session string, generation int64) (traffic.State, error) {
+	if i != nil && i.flow != nil && i.account == scope.Account && i.environment == scope.Environment &&
+		i.session == session && i.generation == generation && i.day == scope.Day {
+		var now time.Time
+		var rev CurrentBaselineRevisionEvidence
+		err := db.QueryRowContext(ctx, `SELECT statement_timestamp(),epoch,revision::text,
+			COALESCE((SELECT revision FROM account_baseline_revisions WHERE account_id=''),0)::text
+			FROM account_baseline_revision_epoch CROSS JOIN account_baseline_revisions WHERE singleton AND account_id=$1`, scope.Account).
+			Scan(&now, &rev.Epoch, &rev.AccountRevision, &rev.UnscopedRevision)
+		if err == nil && rev == i.revision {
+			if n := i.flow.window.At(scope, now); n != nil {
+				p, e := scope.ReadPolicy(ctx, db)
+				return traffic.State{Policy: p, Day: scope.Day, Counts: n}, e
+			}
+		}
+	}
+	return scope.Snapshot(ctx, db)
+}
+
+// A verified submit adds exactly one active order and one archived message.
+// Nothing else can be inferred from a revision delta. Allow at most one
+// extra acknowledgement, and only with the independent economics watcher.
+func (q *TestReceiptQuery) reuseFlow(ctx context.Context, r *ConditionalRegistration, rev CurrentBaselineRevisionEvidence, day string) (*submissionFlow, time.Time, error) {
+	i := r.Previous
+	if i == nil || i.flow == nil || i.account != q.account || i.environment != "test" || i.day != day ||
+		i.session != r.Session || i.generation != r.Generation || i.revision.Epoch != rev.Epoch ||
+		i.revision.UnscopedRevision != rev.UnscopedRevision || strings.HasPrefix(i.extra, "rows:") {
+		return nil, time.Time{}, nil
+	}
+	before, _ := strconv.ParseInt(i.revision.AccountRevision, 10, 64)
+	current, _ := strconv.ParseInt(rev.AccountRevision, 10, 64)
+	if current < before || current-before > 1 {
+		return nil, time.Time{}, nil
+	}
+	var at time.Time
+	var ok bool
+	// A command with a damaged account index may not advance this account's
+	// revision. Verify physical ownership separately, even on a cache hit.
+	err := q.tx.QueryRowContext(ctx, `SELECT transaction_timestamp(),
+		(v.revision=$2 OR (v.source_table='orders' AND v.source_operation='UPDATE'))
+		AND coalesce((to_jsonb(v)->>'exposure_changes')::bigint,0)=$3
+		AND NOT EXISTS (SELECT FROM raw_stream_messages WHERE stream_key=$4
+			AND stream_key LIKE 'relay:test:v1:huaxin:%:cmd.trade'
+			AND (stream_key IS DISTINCT FROM 'relay:test:v1:huaxin:'||account_id||':cmd.trade'
+				OR parse_error IS NOT NULL OR direction IS DISTINCT FROM 'in'
+				OR stream_role IS DISTINCT FROM 'cmd.trade' OR action IS NULL))
+		FROM account_baseline_revisions v WHERE account_id=$1`, q.account, before, i.exposureChanges,
+		"relay:test:v1:huaxin:"+q.account+":cmd.trade").Scan(&at, &ok)
+	if err != nil || !ok {
+		return nil, time.Time{}, err
+	}
+	f := *i.flow
+	f.revision = rev
+	f.reused = true
+	return &f, at, nil
+}
+
+func (q *TestReceiptQuery) SubmissionTraffic(ctx context.Context, day string, r *ConditionalRegistration) (OrderTraffic, error) {
 	var out OrderTraffic
 	if q.writable || q.stream != "relay:test:v1:huaxin:"+q.account+":cmd.query" {
 		return out, ErrLedgerCaptureBinding
@@ -33,7 +108,28 @@ func (q *TestReceiptQuery) OrderTraffic(ctx context.Context, day string) (OrderT
 		return out, err
 	}
 	scope := traffic.Scope{Environment: "test", Account: q.account, Day: day, CounterTradeDate: true}
-	p, counts, err := scope.Observe(ctx, q.tx)
+	if r != nil {
+		r.flow = nil
+		f, at, e := q.reuseFlow(ctx, r, revision, day)
+		if e != nil {
+			return out, e
+		}
+		if f != nil {
+			p, e := scope.ReadPolicy(ctx, q.tx)
+			if e != nil || p.Revision <= 0 {
+				return out, traffic.ErrUnavailable
+			}
+			// Preflight describes the pinned transaction, not a later instant.
+			if n := f.window.At(scope, at); n != nil {
+				f.policy = p
+				r.flow = f
+				remaining := p.Limits.Remaining(*n)
+				return OrderTraffic{PolicyRevision: p.Revision, Paused: p.Paused, Limits: p.Limits, SampledAt: at,
+					Revision: revision, Counts: n, Remaining: &remaining, ActiveOrders: f.active, Complete: true, Reasons: []string{}}, nil
+			}
+		}
+	}
+	p, window, err := scope.ObserveWindow(ctx, q.tx)
 	if err != nil {
 		return out, err
 	}
@@ -62,6 +158,7 @@ func (q *TestReceiptQuery) OrderTraffic(ctx context.Context, day string) (OrderT
 		return OrderTraffic{}, err
 	}
 	out.Reasons = []string{}
+	counts := window.At(scope, out.SampledAt)
 	if out.PublicationUnknown {
 		out.Reasons = append(out.Reasons, "publication_unknown")
 	}
@@ -70,6 +167,9 @@ func (q *TestReceiptQuery) OrderTraffic(ctx context.Context, day string) (OrderT
 	}
 	out.Complete = len(out.Reasons) == 0
 	if out.Complete {
+		if r != nil {
+			r.flow = &submissionFlow{window: window, revision: revision, active: out.ActiveOrders, policy: p}
+		}
 		remaining := p.Limits.Remaining(*counts)
 		out.Counts, out.Remaining = counts, &remaining
 	}

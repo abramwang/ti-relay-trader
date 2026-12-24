@@ -266,6 +266,20 @@ func (s *SecuritiesCommandStore) RegisterLegacy(ctx context.Context, in Securiti
 }
 
 func (s *SecuritiesCommandStore) register(ctx context.Context, in SecuritiesCommandIntent, legacy bool, reservation *ConditionalRegistration) (SecuritiesCommandRecord, bool, error) {
+	return s.registerIntent(ctx, in, legacy, reservation, false)
+}
+
+// RegisterAndClaim commits the draft and single-use dispatch claim together.
+// Only the caller receiving a successful commit for a newly created intent
+// can send. A failed commit or a repeated key never grants another claim.
+func (s *SecuritiesCommandStore) RegisterAndClaim(ctx context.Context, in SecuritiesCommandIntent, r *ConditionalRegistration) (SecuritiesCommandRecord, bool, error) {
+	if r == nil || r.AccountBasis == nil || !s.validConditional(in, r) {
+		return SecuritiesCommandRecord{}, false, ErrLedgerCaptureBinding
+	}
+	return s.registerIntent(ctx, in, false, r, true)
+}
+
+func (s *SecuritiesCommandStore) registerIntent(ctx context.Context, in SecuritiesCommandIntent, legacy bool, reservation *ConditionalRegistration, claim bool) (SecuritiesCommandRecord, bool, error) {
 	if in.Environment != s.environment {
 		return SecuritiesCommandRecord{}, false, ErrLedgerCaptureBinding
 	}
@@ -331,6 +345,13 @@ func (s *SecuritiesCommandStore) register(ctx context.Context, in SecuritiesComm
 		}
 		if err = reservation.save(ctx, tx, r); err != nil {
 			return r, false, err
+		}
+		if claim {
+			if err = tx.QueryRowContext(ctx, `INSERT INTO securities_command_dispatches(command_id,account_id)
+				VALUES($1::bigint,$2) RETURNING dispatched_at`, r.ID, r.AccountID).Scan(&r.DispatchedAt); err != nil {
+				return r, false, err
+			}
+			r.State = "dispatch_unknown"
 		}
 	}
 	if err = tx.Commit(); err != nil {

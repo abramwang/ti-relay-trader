@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,11 +44,15 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	if load {
 		policy.Policy.Limits = traffic.Limits{Daily: 104, Second: 100, CancelBP: 10000}
 		if series {
-			policy.Policy.Limits.Daily = 416
+			policy.Policy.Limits.Daily = int64(seriesSize() * 2)
+			if os.Getenv("RELAY_TEST_SUSTAINED") == "1" {
+				// Long synthetic runs exercise publication, not OC heartbeats.
+				h.receiver.Operations.HeartbeatStaleSeconds = 300
+			}
 			// Old heartbeat history must not turn each tail check into a sort.
 			mutate(`INSERT INTO raw_stream_messages(stream_key,stream_id,account_id,direction,stream_role,body,received_at)
- SELECT $1,n::text||'-0',$2,'out','hb','{}',now()-interval '1 day' FROM generate_series(1,5000) n`,
-				h.receiver.Accounts[0].StreamPrefix+":hb", id)
+ SELECT $1,n::text||'-0',$2,'out','hb','{}',now()-interval '1 day' FROM generate_series(1,$3::int) n`,
+				h.receiver.Accounts[0].StreamPrefix+":hb", id, map[bool]int{false: 5000, true: 50000}[os.Getenv("RELAY_TEST_SUSTAINED") == "1"])
 			mutate("ANALYZE raw_stream_messages")
 		}
 		if os.Getenv("RELAY_TEST_LARGE_BOOK") == "1" {
@@ -81,7 +86,7 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	if load {
 		m.Cash = json.RawMessage(`{"cash_available":6468.80}`)
 		if series {
-			m.Cash = json.RawMessage(`{"cash_available":25875.20}`)
+			m.Cash = json.RawMessage(`{"cash_available":500000.00}`)
 		}
 	}
 	h.window.Store(&w)
@@ -116,7 +121,7 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	start := time.Now()
 	if series {
 		checkSDKThroughput(t, h, handler, v.TradeDate)
-		if h.cache.XLen(ctx, streams.CmdTrade).Val() != 208 || h.cache.XLen(ctx, streams.CmdQuery).Val() != initial {
+		if h.cache.XLen(ctx, streams.CmdTrade).Val() != int64(seriesSize()) || h.cache.XLen(ctx, streams.CmdQuery).Val() != initial {
 			t.Fatal("unexpected command count")
 		}
 		return
@@ -160,6 +165,11 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 		}
 	}
 	setRate(1)
+	h.buffer = ledger.CashBuffer{MinimumCents: 24881, Enforce: true}
+	if res := post(order("cushion-block", "510300"), "test"); res.Code != 409 || h.cache.XLen(ctx, streams.CmdTrade).Val() != 0 {
+		t.Fatal("cash cushion did not block before registration", res.Code, res.Body)
+	}
+	h.buffer = ledger.CashBuffer{BasisPoints: 7000}
 	res := post(a, "test")
 	var receipt struct{ Data ledger.ConditionalReceipt }
 	if res.Code != 202 || json.Unmarshal(res.Body.Bytes(), &receipt) != nil || !receipt.Data.AccountManaged ||
@@ -169,6 +179,10 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 	if !slices.ContainsFunc(h.records, func(e hxRecord) bool { return e.Category == "监测" && strings.Contains(e.Message, "达到 1 笔/s") }) {
 		t.Fatal("missing at-limit warning for managed order")
 	}
+	if !slices.ContainsFunc(h.records, func(e hxRecord) bool { return strings.Contains(e.Message, "触及资金缓冲") }) {
+		t.Fatal("missing shadow observation")
+	}
+	h.buffer = ledger.CashBuffer{}
 	setRate(20)
 	store, err := ledger.NewRepository(h.db).SecuritiesCommandStore(h.receiver.Database.ExpectedName)
 	if err != nil {
@@ -304,6 +318,13 @@ for i,r in enumerate(result):
 	}
 }
 
+func seriesSize() int {
+	if os.Getenv("RELAY_TEST_SUSTAINED") == "1" {
+		return 52 * 48
+	}
+	return 208
+}
+
 func checkSDKThroughput(t *testing.T, h *hxTerminal, handler http.Handler, day string) {
 	t.Helper()
 	if os.Getenv("RELAY_TEST_SQL_PROFILE") == "1" {
@@ -335,6 +356,28 @@ func checkSDKThroughput(t *testing.T, h *hxTerminal, handler http.Handler, day s
 		}()
 	}
 	reports := os.Getenv("RELAY_TEST_ORDER_REPORTS") == "1"
+	if os.Getenv("RELAY_TEST_ORDER_REFRESH") == "1" {
+		stop := make(chan struct{})
+		done := make(chan int)
+		go func() {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			n := 0
+			for {
+				select {
+				case <-stop:
+					done <- n
+					return
+				case <-ticker.C:
+					if v := h.snapshot(t.Context()); v.Account != h.account || v.Gateway.TradeDate != day {
+						t.Error("terminal view lost its scope")
+					}
+					n++
+				}
+			}
+		}()
+		defer func() { close(stop); t.Log("concurrent views", <-done) }()
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Host = "127.0.0.1:9092"
 		if reports && r.Method == "POST" && r.URL.Path == "/v1/orders" {
@@ -372,23 +415,26 @@ import sys,time,urllib.request
 sys.path.insert(0,"../../sdk/python")
 from relay_sdk import RelayClient
 c=RelayClient(sys.argv[1],account_id=sys.argv[2],opener=urllib.request.build_opener(urllib.request.ProxyHandler({})))
+count=int(sys.argv[4])
 orders=[dict(symbol=str(510300+i%52),exchange="SH",trade_side="B",price=1.243,qty=100,offset_type="O",
-             trade_date=sys.argv[3],gateway_order_id=f"load-{i}",idempotency_key=f"intent-{i}") for i in range(208)]
+             trade_date=sys.argv[3],gateway_order_id=f"load-{i}",idempotency_key=f"intent-{i}") for i in range(count)]
 times=[]
 def received(i,r):
     assert i==len(times) and r.raw["publication"]=="published" and not r.replayed
     times.append(time.perf_counter())
+    if count>208:
+        time.sleep(max(0,start+(i+1)/40-time.perf_counter()))
 start=time.perf_counter()
 result=c.submit_orders(orders,expected_environment="test",on_receipt=received)
 elapsed=time.perf_counter()-start
 assert len(result)==len(times)==len({r.message_id for r in result})==len({r.raw["stream_id"] for r in result})==len(orders)
 ms=sorted((b-a)*1000 for a,b in zip([start]+times,times))
-print(f"SDK 52 symbols / 208 published: {elapsed:.3f}s, {len(result)/elapsed:.2f}/s, P50/95/99 {ms[103]:.1f}/{ms[197]:.1f}/{ms[205]:.1f}ms, per 52: "+
-      ", ".join(f"{52/(times[i+51]-(times[i-1] if i else start)):.2f}/s" for i in range(0,208,52)))
+print(f"SDK 52 symbols / {count} published: {elapsed:.3f}s, {len(result)/elapsed:.2f}/s, P50/95/99 {ms[count//2-1]:.1f}/{ms[int(count*.95)]:.1f}/{ms[int(count*.99)]:.1f}ms, per 52: "+
+      ", ".join(f"{52/(times[i+51]-(times[i-1] if i else start)):.2f}/s" for i in range(0,count,52)))
 slow=max(b-a for a,b in zip([start]+times,times[51:]))
 print(f"slowest rolling 52: {slow:.3f}s ({52/slow:.2f}/s)")
-assert len(result)/elapsed >= 20, "SDK publication throughput below 20 orders/s"
-`, srv.URL, h.account, day)
+assert slow<=2.6 and len(result)/elapsed >= 20, "SDK publication throughput below 20 orders/s"
+`, srv.URL, h.account, day, strconv.Itoa(seriesSize()))
 	output, err := probe.CombinedOutput()
 	if err != nil {
 		t.Fatal(err, string(output))

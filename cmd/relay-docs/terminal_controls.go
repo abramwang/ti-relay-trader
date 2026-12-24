@@ -21,6 +21,7 @@ import (
 	"ti-relay-trader/internal/api"
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/huaxin"
+	"ti-relay-trader/internal/ledger"
 	"ti-relay-trader/internal/terminalquery"
 	"ti-relay-trader/internal/traffic"
 	"ti-relay-trader/internal/worker"
@@ -37,6 +38,7 @@ type controlGrant struct {
 	Profile         string                           `json:"profile,omitempty"`
 	Sender          string                           `json:"sender,omitempty"`
 	UnifiedOrders   bool                             `json:"unified_orders,omitempty"`
+	CashBuffer      *ledger.CashBuffer               `json:"cash_buffer,omitempty"`
 	SimulationCarry *accountbaseline.SimulationCarry `json:"simulation_carry,omitempty"`
 }
 type accountControls struct {
@@ -137,6 +139,9 @@ func (s *portalServer) bindControls(mux *http.ServeMux, path string, deps api.De
 		}
 	}()
 	for _, g := range grants {
+		if g.CashBuffer != nil && (g.Scope != "test" || !g.UnifiedOrders || !g.CashBuffer.Valid()) {
+			return nil, errControls
+		}
 		if g.SimulationCarry != nil && (g.Scope != "test" || !g.SimulationCarry.ValidFor(g.Account)) {
 			return nil, errControls
 		}
@@ -160,6 +165,10 @@ func (s *portalServer) bindControls(mux *http.ServeMux, path string, deps api.De
 			}
 			c.scope, c.db = c.paper.scope(), c.paper.db
 			c.paper.market = deps.Market
+			c.paper.buffer = ledger.CashBuffer{BasisPoints: 100}
+			if g.CashBuffer != nil {
+				c.paper.buffer = *g.CashBuffer
+			}
 			continue
 		}
 		if g.Routes != "" || g.Sender != "" || g.Profile != "" || g.UnifiedOrders {

@@ -35,6 +35,9 @@ type ConditionalRegistration struct {
 	AccountBasis                          *CurrentBaselineRevisionEvidence
 	StartingSellable                      map[string]int64
 	Previous                              *ReservationIndex
+	Buffer                                CashBuffer
+	bufferReached                         bool
+	flow, confirmedFlow                   *submissionFlow
 	usage                                 accountUsage
 	extra                                 string
 	exposureChanges                       int64
@@ -51,13 +54,65 @@ type ConditionalRegistration struct {
 	book, resource, amount, fee           string
 }
 
+// CashBuffer is server policy, never an order field. The floor always
+// refers to the verified starting cash, not the previous reduced balance.
+type CashBuffer struct {
+	BasisPoints  int64 `json:"basis_points"`
+	MinimumCents int64 `json:"minimum_cents"`
+	Enforce      bool  `json:"enforce"`
+}
+
+func (b CashBuffer) Valid() bool {
+	return b.BasisPoints >= 0 && b.BasisPoints <= 10000 && b.MinimumCents >= 0
+}
+
+func (r *ConditionalRegistration) BufferReached() bool { return r != nil && r.bufferReached }
+
 var ErrOrderCondition = errors.New("conditional order requirements not met")
 
 func (r *ConditionalRegistration) TrafficWarning() string { return r.trafficWarning }
 
+// PublishedTraffic is a post-commit projection. A failed observation can
+// only force the next full read; it must never change a publication result.
+func (r *ConditionalRegistration) PublishedTraffic(ctx context.Context, db *sql.DB, entry string) (traffic.State, bool) {
+	if r == nil || r.flow == nil || r.AccountBasis == nil || r.registeredRevision == "" {
+		return traffic.State{}, false
+	}
+	r.confirmedFlow = nil
+	before, _ := strconv.ParseInt(r.flow.revision.AccountRevision, 10, 64)
+	registered, _ := strconv.ParseInt(r.registeredRevision, 10, 64)
+	if registered != before+2 {
+		return traffic.State{}, false
+	}
+	s := traffic.Scope{Environment: r.Environment, Account: r.Account, CounterTradeDate: true, Day: r.Day}
+	var at time.Time
+	// Adding a duplicate gateway ID on another day could change attribution
+	// of a historical cancellation. Rebuild rather than carry that count.
+	err := db.QueryRowContext(ctx, `SELECT received_at FROM raw_stream_messages
+		WHERE stream_key=$1 AND stream_id=$2 AND account_id=$3 AND gateway_order_id=$4 AND origin_message_id=$5
+		AND body#>>'{payload,trade_date}'=$6 AND action='order.submit' AND direction='in' AND stream_role='cmd.trade' AND parse_error IS NULL
+		AND NOT EXISTS (SELECT FROM orders WHERE account_id=$3 AND gateway_order_id=$4 AND trade_date<>$6::text::date)`,
+		"relay:test:v1:huaxin:"+r.Account+":cmd.trade", entry, r.Account, r.Order.GatewayOrderID, r.Order.OriginMessageID, r.Day).Scan(&at)
+	if err != nil {
+		return traffic.State{}, false
+	}
+	f := *r.flow
+	f.window = f.window.PublishedSubmit(s, at)
+	if f.window == nil {
+		return traffic.State{}, false
+	}
+	f.active++
+	r.confirmedFlow = &f
+	return traffic.State{Policy: f.policy, Day: r.Day, Counts: f.window.At(s, at)}, true
+}
+
+func (s *SecuritiesCommandStore) validConditional(in SecuritiesCommandIntent, r *ConditionalRegistration) bool {
+	return r != nil && r.Environment == s.environment && in.Environment == s.environment && r.Account == in.AccountID &&
+		r.GatewayID == r.Account && in.Action == "order.submit" && in.StreamKey == s.conditionalStream(in.AccountID)
+}
+
 func (s *SecuritiesCommandStore) RegisterConditional(ctx context.Context, in SecuritiesCommandIntent, r *ConditionalRegistration) (SecuritiesCommandRecord, bool, error) {
-	if r == nil || r.Environment != s.environment || in.Environment != s.environment || r.Account != in.AccountID ||
-		r.GatewayID != r.Account || in.Action != "order.submit" || in.StreamKey != s.conditionalStream(in.AccountID) {
+	if !s.validConditional(in, r) {
 		return SecuritiesCommandRecord{}, false, ErrLedgerCaptureBinding
 	}
 	return s.register(ctx, in, false, r)
@@ -206,7 +261,20 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
 	// Match orderflow's day basis: the ordinary simulator uses the verified
 	// login date, production retains the Shanghai trading-day clock.
 	scope := traffic.Scope{Environment: in.Environment, Account: r.Account, CounterTradeDate: in.Environment == "test", Day: r.Day}
-	policy, n, err := scope.Observe(ctx, tx)
+	var policy traffic.Policy
+	var n *traffic.Counts
+	r.confirmedFlow = nil
+	// If any watcher was replaced or the economic proof changed since
+	// preflight, also rebuild the attribution of historical cancellations.
+	if r.flow != nil && r.flow.reused && (r.Previous == nil || r.Previous.extra != r.extra || r.Previous.exposureChanges != r.exposureChanges) {
+		r.flow = nil
+	}
+	if r.flow != nil && r.AccountBasis != nil && r.flow.revision == r.Revision {
+		policy, n, err = scope.Recheck(ctx, tx, r.flow.window)
+	} else {
+		r.flow = nil
+		policy, n, err = scope.Observe(ctx, tx)
+	}
 	if r.AccountBasis != nil && err == nil && n != nil {
 		warning, blocked := policy.Limits.Check(*n, false, policy.Paused, 1)
 		if blocked != nil {
@@ -228,6 +296,9 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
 		}
 	}
 	// Keep decimal fee math in PG; round the required cash up to the next cent.
+	if !r.Buffer.Valid() {
+		return ErrOrderCondition
+	}
 	var ok bool
 	err = tx.QueryRowContext(ctx, `WITH applicable AS (
  SELECT *, $6::numeric*$7::bigint AS gross FROM performance_fee_rules
@@ -236,15 +307,17 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
  ), costs AS (
  SELECT *,ceil(100*(greatest(gross*commission_rate,minimum_commission)
  +gross*(stamp_duty_rate+transfer_fee_rate+handling_fee_rate+other_rate+estimated_friction_rate)+fixed_fee))/100 AS fee
- FROM applicable)
+ FROM applicable), projected AS (
+ SELECT *, $13::numeric + CASE WHEN trade_side='S' THEN fee ELSE ceil((gross+fee)*100)/100 END AS debit,
+ greatest(ceil($8::numeric*$14::numeric/100),$15::numeric)/100 AS cushion FROM costs)
  SELECT fee::text,(ceil((gross+fee)*100)/100)::text,
  CASE WHEN trade_side='S' THEN NOT $12 OR fee+$13::numeric<=$8::numeric
  ELSE ceil((gross+fee)*100)/100+$13::numeric<=$8::numeric END,rule_id,version,
- ($13::numeric + CASE WHEN trade_side='S' THEN fee ELSE ceil((gross+fee)*100)/100 END)::text
- FROM costs WHERE ($12 OR (rule_id=$9 AND version=$10)) AND (SELECT count(*) FROM applicable)=1 AND fee>=0
+ debit::text, $12 AND cushion>0 AND debit>greatest(0,$8::numeric-cushion)
+ FROM projected WHERE ($12 OR (rule_id=$9 AND version=$10)) AND (SELECT count(*) FROM applicable)=1 AND fee>=0
  AND (clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date=$2::date AND clock_timestamp()<$11`,
 		r.Account, r.Day, o.Exchange, r.InstrumentType, o.TradeSide, strconv.FormatFloat(o.LimitPrice, 'f', -1, 64), o.OrderQty, r.CashAvailable, c.FeeRuleID, c.FeeRuleVersion, r.ValidUntil,
-		r.AccountBasis != nil, usage.cashDebit).Scan(&r.fee, &r.amount, &ok, &r.Condition.FeeRuleID, &r.Condition.FeeRuleVersion, &r.totalDebit)
+		r.AccountBasis != nil, usage.cashDebit, r.Buffer.BasisPoints, r.Buffer.MinimumCents).Scan(&r.fee, &r.amount, &ok, &r.Condition.FeeRuleID, &r.Condition.FeeRuleVersion, &r.totalDebit, &r.bufferReached)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: fee, day or version mismatch", ErrOrderCondition)
 	}
@@ -254,6 +327,9 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
 	used := usage.securities[o.Symbol+"."+string(o.Exchange)].sellableDebit
 	if !ok || o.TradeSide == "S" && (r.Sellable < used || o.OrderQty > r.Sellable-used) {
 		return fmt.Errorf("%w: insufficient cash or sellable quantity", ErrOrderCondition)
+	}
+	if r.Buffer.Enforce && r.bufferReached {
+		return fmt.Errorf("%w: cash buffer reserved", ErrOrderCondition)
 	}
 	r.resource = "cash"
 	if o.TradeSide == "S" {

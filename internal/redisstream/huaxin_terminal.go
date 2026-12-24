@@ -251,6 +251,10 @@ type HuaxinOrderTraffic struct {
 // ReadHuaxinOrderTraffic pins the receipt binding, policy, counts and ledger
 // revision to one read-only transaction. It never reserves or sends anything.
 func ReadHuaxinOrderTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error) (HuaxinOrderTraffic, error) {
+	return ReadHuaxinSubmissionTraffic(ctx, db, conn, cfg, account, verify, nil)
+}
+
+func ReadHuaxinSubmissionTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error, registration *ledger.ConditionalRegistration) (HuaxinOrderTraffic, error) {
 	var result HuaxinOrderTraffic
 	a, ok := cfg.ProfileJobAccount(account, false)
 	if !ok || a.CounterTradeDate || db == nil {
@@ -268,7 +272,7 @@ func ReadHuaxinOrderTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, c
 	if err := checkTerminalIntake(ctx, q, conn, a, first.binding, &first); err != nil {
 		return result, err
 	}
-	stats, err := q.OrderTraffic(ctx, first.TradeDate)
+	stats, err := q.SubmissionTraffic(ctx, first.TradeDate, registration)
 	if err != nil {
 		return result, err
 	}

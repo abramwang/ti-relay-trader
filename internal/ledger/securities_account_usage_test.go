@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -112,21 +113,58 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 	proof.BasisValidUntil = proof.ValidUntil
 	proof.Sellable = 400
 	proof.StartingSellable = map[string]int64{"510300.SH": 400}
+	observe := func() {
+		t.Helper()
+		if scope.Environment != "test" {
+			return
+		}
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		q := TestReceiptQuery{ProfileReview: &ProfileReview{tx: tx}, stream: currentBaselineStreamPrefix(scope) + ":cmd.query", account: scope.AccountID}
+		full, err := q.OrderTraffic(ctx, proof.Day)
+		if err != nil || !full.Complete {
+			t.Fatal("full traffic", err, full)
+		}
+		indexed, err := q.SubmissionTraffic(ctx, proof.Day, &proof)
+		if err != nil || !reflect.DeepEqual(full, indexed) {
+			t.Fatal("traffic diverged", err, full, indexed)
+		}
+		if i := proof.Previous; i != nil {
+			actual, e := readAccountUsage(ctx, tx, scope, i.first)
+			if e != nil || actual.openOrders != i.usage.openOrders || !reflect.DeepEqual(i.usage.securities, actual.securities) {
+				t.Fatal("usage diverged", e, i.usage, actual)
+			}
+			want, _ := new(big.Rat).SetString(actual.cashDebit)
+			have, _ := new(big.Rat).SetString(i.usage.cashDebit)
+			if want.Cmp(have) != 0 {
+				t.Fatal("cash diverged", have, want)
+			}
+		}
+	}
 	publish := func(key string, qty int64) trading.Order {
 		t.Helper()
 		proof.Revision = revisionNow(t, ctx, db, scope.AccountID)
 		proof.Condition.LedgerRevision = proof.Revision.AccountRevision
 		proof.Order.OrderQty, proof.Order.LeavesQty, proof.Request.Qty = qty, qty, qty
 		in := makeIntent(key, "basket-"+key)
-		rec, created, err := store.RegisterConditional(ctx, in, &proof)
+		observe()
+		rec, created, err := store.RegisterAndClaim(ctx, in, &proof)
 		if err != nil || !created {
 			t.Fatal("independent submit", err)
 		}
-		if err := store.Claim(ctx, rec); err != nil {
-			t.Fatal(err)
+		if err := store.Claim(ctx, rec); !errors.Is(err, ErrSecuritiesCommandUncertain) {
+			t.Fatal("duplicate claim", err)
 		}
 		if err := store.Complete(ctx, rec, rec.ID+"-0"); err != nil {
 			t.Fatal(err)
+		}
+		if scope.Environment == "test" {
+			if _, ok := proof.PublishedTraffic(ctx, db, rec.ID+"-0"); !ok {
+				t.Fatal("missing archived publication")
+			}
 		}
 		proof.Previous = proof.ConfirmedIndex()
 		proof.Revision = revisionNow(t, ctx, db, scope.AccountID)
@@ -139,6 +177,7 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 	// The confirmed account book continues beyond the bootstrap deadline.
 	proof.BasisValidUntil = time.Now().Add(-time.Minute)
 	b := publish("other-sell", 300)
+	observe()
 	recovered, err := store.LoadReservationStart(ctx, scope.AccountID)
 	if err != nil || recovered.Sellable["510300.SH"] != 400 || recovered.Basis != basis || recovered.Environment != scope.Environment {
 		t.Fatal("account starting resources lost across children", err)

@@ -234,14 +234,15 @@ func (t *hxTerminal) reserveSubmission(ctx context.Context, lock *sql.Tx, cmd *h
 	}
 	conn := t.cache.Conn()
 	defer conn.Close()
-	v, err := redisstream.ReadHuaxinOrderTraffic(ctx, t.db, conn, t.receiver, t.account, t.verify)
+	p.Previous = t.usage
+	p.Buffer = t.buffer
+	v, err := redisstream.ReadHuaxinSubmissionTraffic(ctx, t.db, conn, t.receiver, t.account, t.verify, p)
 	if err != nil || !v.Complete || v.PublicationUnknown || v.Paused || v.AccountID != t.account ||
 		v.Session != cmd.session || v.Generation != cmd.generation || v.TradeDate != t.day ||
 		v.Session != p.Session || v.Generation != p.Generation || v.TradeDate != p.Day {
 		return ledger.ErrOrderCondition
 	}
 	p.Revision = v.Revision
-	p.Previous = t.usage
 	p.Condition.LedgerRevision = v.Revision.AccountRevision
 	p.Condition.PolicyRevision = v.PolicyRevision
 	p.ValidUntil = v.ValidUntil
@@ -327,8 +328,15 @@ func (t *hxTerminal) sendOrder(ctx context.Context, sender config.Config, cmd *h
 	if err != nil || entry == "" {
 		return ledger.ErrSecuritiesCommandUncertain
 	}
+	v, observed := cmd.reservation.PublishedTraffic(ctx, t.db, entry)
 	t.usage = cmd.reservation.ConfirmedIndex()
-	if v, err := t.scope().Snapshot(ctx, t.db); err == nil && v.Counts != nil {
+	if cmd.reservation.BufferReached() {
+		t.note("监测", cmd.request+" · 触及资金缓冲（仅观测，未额外扣款）")
+	}
+	if !observed {
+		v, err = t.scope().Snapshot(ctx, t.db)
+	}
+	if err == nil && v.Counts != nil {
 		c := v.Counts
 		t.note("监测", fmt.Sprintf("%s · 报单 %d，撤单 %d，单日申报 %d/%d，滚动 1 秒 %d/%d · %s", cmd.request, c.Orders, c.Cancels, c.Orders+c.Cancels, v.Limits.Daily, c.Second, v.Limits.Second, warning))
 	}
