@@ -13,11 +13,13 @@ import (
 	"regexp"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 
+	"ti-relay-trader/internal/accountbaseline"
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/huaxin"
 	"ti-relay-trader/internal/ledger"
@@ -69,6 +71,7 @@ type hxTerminal struct {
 	paused                   bool
 	unifiedOrders            bool
 	conditional              bool
+	window                   atomic.Pointer[accountbaseline.DayWindow]
 }
 
 var hxID = regexp.MustCompile(`^[0-9a-f]{32}$`)

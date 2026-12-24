@@ -22,7 +22,7 @@ import (
 	"ti-relay-trader/internal/traffic"
 )
 
-func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, conditional bool) {
+func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, protected func(*testing.T, *hxTerminal, http.Handler)) {
 	ctx, id := t.Context(), h.account
 	s := testSecuritiesPortal(t, h, other)
 	c := s.controls["test/"+id]
@@ -38,7 +38,8 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, conditional bool)
 	ready = strings.ReplaceAll(ready, `"trade_date":`, `"connection_generation":1,"trade_date":`)
 	var reconnect atomic.Bool
 	meta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("security_ids") != "515300.SH" {
+		security := r.URL.Query().Get("security_ids")
+		if security != "515300.SH" && security != "510300.SH" {
 			http.NotFound(w, r)
 			return
 		}
@@ -48,7 +49,7 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, conditional bool)
 				t.Error(err)
 			}
 		}
-		fmt.Fprint(w, hxETFMeta)
+		fmt.Fprint(w, strings.ReplaceAll(hxETFMeta, "515300.SH", security))
 	}))
 	defer meta.Close()
 	var err error
@@ -114,9 +115,9 @@ func checkSecuritiesOrders(t *testing.T, h, other *hxTerminal, conditional bool)
 	call(budget, "", "", 503) // no anchored reply yet
 	call(budget+"?day=20261222", "", "", 400)
 	call("/v1/accounts/"+other.account+"/order-traffic", "", "", 404)
-	if conditional {
+	if protected != nil {
 		put(streams.Reply, fmt.Sprintf(`{"protocol":"relay.stream.v1","message_type":"reply","message_id":"asset-%s","origin_message_id":"asset-query-serial","request_id":"asset","produced_at":%q,"action":"account.asset.query","result_type":"asset_page","status":"completed","chunk":{"is_last":true},"routing":{"env":"test","broker_id":"huaxin","gateway_id":%q,"account_id":%q},"payload":{"account":{"account_id":%q,"cash_total":800,"cash_available":800,"net_asset":800}}}`, id, time.Now().Format(time.RFC3339Nano), id, id, id))
-		checkConditionalOrders(t, h, handler)
+		protected(t, h, handler)
 		return
 	}
 	fees := "/v1/performance/fee-rules?account_id="

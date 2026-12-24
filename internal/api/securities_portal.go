@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"ti-relay-trader/internal/accountbaseline"
 	"ti-relay-trader/internal/config"
 	"ti-relay-trader/internal/httpx"
 	"ti-relay-trader/internal/ledger"
@@ -20,6 +22,7 @@ import (
 // SecuritiesTrading binds a verified single-account sender. Neither a reader
 // nor a refresh grant can enable order entry by itself.
 type SecuritiesTrading struct {
+	Window       *atomic.Pointer[accountbaseline.DayWindow]
 	Account      string
 	Orders       SingleOrderService
 	Traffic      func(context.Context, string) (redisstream.HuaxinOrderTraffic, error)
@@ -59,6 +62,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 	snapshotReaders := map[string]*Server{}
 	hasWindows, hasFeeRules, hasTraffic := false, live.feeReader() != nil, false
 	hasConditional, hasCancelLookup := false, false
+	hasAccountSubmit := false
 	for _, a := range cfg.Accounts {
 		accounts[a.AccountID] = live
 	}
@@ -114,6 +118,7 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 		}
 		accounts[a.AccountID] = s
 		hasConditional = hasConditional || s.conditionalEnabled(a.AccountID)
+		hasAccountSubmit = hasAccountSubmit || s.accountSubmitEnabled(a.AccountID)
 		hasCancelLookup = hasCancelLookup || s.conditionalEnabled(a.AccountID) && s.singleTrades.LookupCancel != nil
 		servers = append(servers, s)
 	}
@@ -187,6 +192,9 @@ func NewWithSecuritiesReads(cfg config.Config, logger *slog.Logger, deps Depende
 			}
 			if hasConditional {
 				catalog.Capabilities = append(catalog.Capabilities, trading.CapabilityConditionalSubmit, trading.CapabilityIntentLookup)
+			}
+			if hasAccountSubmit {
+				catalog.Capabilities = append(catalog.Capabilities, trading.CapabilityAccountSubmit)
 			}
 			if hasCancelLookup {
 				catalog.Capabilities = append(catalog.Capabilities, trading.CapabilityCancelIntentLookup)

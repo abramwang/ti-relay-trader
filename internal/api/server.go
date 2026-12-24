@@ -2175,12 +2175,8 @@ func (s *Server) handleSubmitOrder(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "order price cannot be represented exactly", nil)
 		return
 	}
-	if input.Condition != nil {
+	if input.Condition != nil || len(r.Header.Values(conditionalEnvironmentHeader)) != 0 {
 		s.submitConditional(w, r, req, input.Condition)
-		return
-	}
-	if len(r.Header.Values(conditionalEnvironmentHeader)) != 0 {
-		httpx.WriteError(w, r, http.StatusBadRequest, httpx.CodeBadRequest, "environment assertion requires an order condition", nil)
 		return
 	}
 	result, err := orders.SubmitOrder(r.Context(), req, orderflow.SubmitOptions{
@@ -2258,6 +2254,16 @@ func (s *Server) handleCancelOrder(w http.ResponseWriter, r *http.Request, gatew
 		return
 	}
 
+	if len(r.Header.Values(conditionalEnvironmentHeader)) != 0 {
+		if _, ok := s.conditionalStream(req.AccountID, r.Header); !ok || !s.accountSubmitEnabled(req.AccountID) {
+			httpx.WriteError(w, r, http.StatusConflict, "ACCOUNT_SCOPE_MISMATCH", "cancel account route mismatch", nil)
+			return
+		}
+		if !conditionalID.MatchString(req.CancelID) || !conditionalID.MatchString(req.IdempotencyKey) {
+			httpx.WriteError(w, r, 400, httpx.CodeBadRequest, "explicit cancel ID and idempotency key required", nil)
+			return
+		}
+	}
 	result, err := orders.CancelOrder(r.Context(), req, orderflow.CancelOptions{
 		RequestID: httpx.RequestID(r),
 	})

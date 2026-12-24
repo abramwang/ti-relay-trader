@@ -1,6 +1,6 @@
 # relay 统一交易接口 Schema
 
-更新时间：`2026-12-22`
+更新时间：`2026-12-24`
 
 ## 统一证券单笔报撤
 
@@ -15,9 +15,17 @@
 
 首次发布返回 202，已登记且可核实的相同命令可返回 200 和 `replayed=true`；同标识异内容冲突。回执是投递证据，不是成交或撤成。超时、409 或结果未知时按原身份核对命令、委托、成交和撤单尝试，禁止改号补发或改用另一入口。此项不声明普通仿真批量执行、当前账户基线、条件预留或自动调仓能力。
 
+### 账户统一预留
+
+SDK 0.1.52 仍用单笔报撤接口。门户和单户同时提供 `orders.account_submit.v1`、`orders.intent_lookup.v1`、`orders.cancel_intent_lookup.v1` 才可使用。目前仅普通仿真。请求以单值 `X-Relay-Expected-Environment` 核对环境；报单不传 `condition`，显式提供 ISO 交易日、委托号及幂等键。篮子号可省。撤单另用独立撤单号及幂等键。无环境声明的旧请求不享有新回执契约，不能用作失败降级。
+
+先获取完整的当前账户基线。首笔在基线有效期内核对整户修订，后续检查同一账户、柜台日、会话、代次、当前收件及阈值，按当日费率、订单与成交核算增量。非关联变动、未核平终态、发布未明或缺少起始证据时拒绝新增风险。未明只按原键取证，重启后不自动续发。
+
+报单回执沿用下节格式，另有 `account_managed=true`，其中 `condition` 为服务端采用的证据，**不回填为下一笔的条件**。同一键不得改用另一种契约。原键查询和撤单发布取证沿用下节方法。[SDK 示例和验收](CHRONOS_BASKET_ORDER_FLOW_20261224.md)。
+
 ### 证券条件单笔
 
-SDK 0.1.49 在 `submit_order(condition=...)` 和 `get_order_intent(...)` 接收同一 `account_id`、`expected_environment`。SDK 用单值 `X-Relay-Expected-Environment` 断言已选账户的环境（`test` / `production`）；旧请求无该头只允许 TEST。仅用于核对，不参与选路、幂等或 OC 消息。已启用账户的环境、Redis 环境、华鑫网关或前缀不符返回 409 `ACCOUNT_SCOPE_MISMATCH`，不会登记新单；普通 POST 不接受该头。原键取回、重读和提交回执须匹配同户、原键和精确的 `relay:<test|prod>:v1:huaxin:<account_id>:cmd.trade`。回执冲突属于执行结果不确定，不可据此重发。当前不开放实盘条件单。
+SDK 0.1.49 在 `submit_order(condition=...)` 和 `get_order_intent(...)` 接收同一 `account_id`、`expected_environment`。SDK 用单值 `X-Relay-Expected-Environment` 断言已选账户的环境（`test` / `production`）；旧请求无该头只允许 TEST。仅用于核对，不参与选路、幂等或 OC 消息。已启用账户的环境、Redis 环境、华鑫网关或前缀不符返回 409 `ACCOUNT_SCOPE_MISMATCH`，不会登记新单；无 condition 的该头请求改按上节账户统一预留核验。原键取回、重读和提交回执须匹配同户、原键和精确的 `relay:<test|prod>:v1:huaxin:<account_id>:cmd.trade`。回执冲突属于执行结果不确定，不可据此重发。当前不开放实盘条件单。
 
 门户和单户必须同时声明 `orders.conditional_submit.v1`、`orders.intent_lookup.v1`。本版只对华鑫普通仿真启用。SDK 0.1.48 的[接入示例与响应字段](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#条件单笔与原命令取回)对应以下接口：
 

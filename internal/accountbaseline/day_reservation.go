@@ -9,14 +9,37 @@ import (
 	"ti-relay-trader/internal/trading"
 )
 
+// AccountReservation takes its starting resources from the server's fixed
+// view. The publisher will attach a new revision and policy under its lock.
+func (w *DayWindow) AccountReservation(env string, req trading.SubmitOrderRequest, now time.Time) (*ledger.ConditionalRegistration, error) {
+	if w == nil || w.Manifest.RevisionEvidence == nil {
+		return nil, ledger.ErrOrderCondition
+	}
+	b := *w.Manifest.RevisionEvidence
+	c := ledger.OrderCondition{BaselineID: w.Manifest.BaselineID, LedgerRevision: b.AccountRevision}
+	p, err := w.reservation(env, c, req, now, true)
+	if err != nil {
+		return nil, err
+	}
+	p.AccountBasis = &b
+	p.BasisValidUntil = *w.Manifest.ValidUntil
+	// This proof is unusable until the sender attaches a live traffic sample.
+	p.ValidUntil = time.Time{}
+	return p, nil
+}
+
 // Reservation supplies server-side resources only. Registration must still
 // recheck the revision under lock; an immutable read by itself holds nothing.
 func (w *DayWindow) Reservation(environment string, c ledger.OrderCondition, req trading.SubmitOrderRequest, now time.Time) (*ledger.ConditionalRegistration, error) {
+	return w.reservation(environment, c, req, now, false)
+}
+
+func (w *DayWindow) reservation(environment string, c ledger.OrderCondition, req trading.SubmitOrderRequest, now time.Time, managed bool) (*ledger.ConditionalRegistration, error) {
 	m := w.Manifest
 	if m.Scope.AccountID != req.AccountID || m.Scope.Environment != environment || m.Scope.BrokerID != "huaxin" || m.Scope.GatewayID != req.AccountID ||
 		m.Consistency.Coverage["policy"] != dayPolicy ||
 		m.Scope.TradeDate != strings.ReplaceAll(req.TradeDate, "-", "") || m.Scope.ConnectionGeneration == nil ||
-		m.ValidUntil == nil || !now.Before(*m.ValidUntil) || m.RevisionEvidence == nil || m.RevisionEvidence.AccountRevision != c.LedgerRevision ||
+		m.ValidUntil == nil || !managed && !now.Before(*m.ValidUntil) || m.RevisionEvidence == nil || m.RevisionEvidence.AccountRevision != c.LedgerRevision ||
 		m.Completeness != "complete" || !m.MissingSecurityMeansZero || c.BaselineID != m.BaselineID {
 		return nil, ledger.ErrOrderCondition
 	}
@@ -29,29 +52,10 @@ func (w *DayWindow) Reservation(environment string, c ledger.OrderCondition, req
 	p := &ledger.ConditionalRegistration{Environment: environment, GatewayID: m.Scope.GatewayID, Request: req, Condition: c, Revision: *m.RevisionEvidence, Account: req.AccountID, Day: req.TradeDate,
 		ValidUntil: *m.ValidUntil, Session: m.Scope.CounterSessionID, Generation: *m.Scope.ConnectionGeneration, CashAvailable: asset.Cash.String()}
 	if req.TradeSide == "S" {
-		cursor := ""
-		for {
-			page, err := w.Page("positions", cursor, 500)
-			if err != nil {
-				return nil, ledger.ErrOrderCondition
-			}
-			for _, raw := range page.Items {
-				var pos struct {
-					ID  string `json:"security_id"`
-					Qty *int64 `json:"sellable_qty"`
-				}
-				if json.Unmarshal(raw, &pos) != nil {
-					return nil, ledger.ErrOrderCondition
-				}
-				if pos.ID == req.Symbol+"."+string(req.Exchange) && pos.Qty != nil {
-					p.Sellable = *pos.Qty
-					return p, nil
-				}
-			}
-			if page.NextCursor == "" {
-				return nil, ledger.ErrOrderCondition
-			}
-			cursor = page.NextCursor
+		var ok bool
+		p.Sellable, ok = w.sellable[req.Symbol+"."+string(req.Exchange)]
+		if !ok {
+			return nil, ledger.ErrOrderCondition
 		}
 	}
 	return p, nil

@@ -47,6 +47,7 @@ type DayManifest struct {
 type DayWindow struct {
 	Manifest DayManifest
 	window   *ledger.BaselineWindow
+	sellable map[string]int64
 }
 
 func (w *DayWindow) Page(resource, cursor string, limit int) (ledger.CurrentBaselinePage, error) {
@@ -113,6 +114,7 @@ func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, 
 	wireEnv, prefix := baselineRoute(s)
 	c := ledger.CurrentBaselineCandidate{Scope: s, StartedAt: w.FirstSentAt, CompletedAt: w.LastReceivedAt, RevisionEvidence: &r.Revision, Resources: map[string][]ledger.CurrentBaselineRecord{}}
 	var m DayManifest
+	sellable := make(map[string]int64, len(projected["positions"]))
 	for i, role := range []string{"cmd.trade", "cmd.query", "reply", "event", "dlq"} {
 		h := r.History[i]
 		if h.Stream != prefix+":"+role || h.Rows > 0 && (h.Digest == "" || h.Tail == "") {
@@ -208,6 +210,12 @@ func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, 
 					return nil, DayWindowBlock("order_closure_unverified")
 				}
 			case "positions":
+				key := text(fields["security_id"])
+				n, err := integer(fields["sellable_qty"])
+				if _, exists := sellable[key]; exists || err != nil {
+					return nil, DayWindowBlock("day_sellable_delta_unverified")
+				}
+				sellable[key] = n
 				// No active orders to reserve against. Use only the counter's actual
 				// sellable amount. In particular quantity-sellable is NOT frozen_qty.
 				fields["sellable_includes_frozen_deduction"] = json.RawMessage("true")
@@ -260,7 +268,7 @@ func buildDayWindow(r dayEvidence, checks DayReview, account, openingID string, 
 		m.Resources[k] = resource
 	}
 	m.Consistency.CurrentBaselineConsistency = ledger.CurrentBaselineConsistency{Level: "reconciled_current", CoverageVerified: true, QueryEffectsReconciled: true}
-	return &DayWindow{Manifest: m, window: prepared}, nil
+	return &DayWindow{Manifest: m, window: prepared, sellable: sellable}, nil
 }
 
 func compatibleDeduction(raw json.RawMessage) bool {

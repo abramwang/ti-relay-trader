@@ -1,0 +1,187 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"ti-relay-trader/internal/accountbaseline"
+	"ti-relay-trader/internal/huaxin"
+	"ti-relay-trader/internal/ledger"
+	"ti-relay-trader/internal/redisstream"
+	"ti-relay-trader/internal/trading"
+	"ti-relay-trader/internal/traffic"
+)
+
+// Supply a verified starting view, not a broker. Exercise the real portal,
+// account lock, PG journal, Redis publisher and original-key recovery.
+func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
+	ctx, id := t.Context(), h.account
+	mutate := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := h.db.ExecContext(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mutate(`INSERT INTO performance_fee_rules
+ (rule_id,account_id,version,status,effective_from,market,instrument_type,business_type,trade_side,commission_rate,minimum_commission)
+ VALUES ('account-buy',$1,1,'active',current_date-2,'SH','etf','S','B',0.00005,0.1)`, id)
+	policy, err := h.scope().Snapshot(ctx, h.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.Policy.Limits = traffic.Limits{Daily: 20, Second: 20, CancelBP: 10000}
+	load := os.Getenv("RELAY_TEST_ACCOUNT_LOAD") == "1"
+	if load {
+		policy.Policy.Limits = traffic.Limits{Daily: 104, Second: 100, CancelBP: 10000}
+	}
+	if err = h.scope().Save(ctx, h.db, policy.Policy); err != nil {
+		t.Fatal(err)
+	}
+	conn := h.cache.Conn()
+	v, err := redisstream.ReadHuaxinOrderTraffic(ctx, h.db, conn, h.receiver, id, h.verify)
+	conn.Close()
+	if err != nil || !v.Complete {
+		t.Fatal(v, err)
+	}
+	var w accountbaseline.DayWindow
+	m := &w.Manifest
+	m.BaselineID = "ab-managed"
+	m.RevisionEvidence = &v.Revision
+	m.Scope = ledger.CurrentBaselineScope{Environment: "test", BrokerID: "huaxin", GatewayID: id, AccountID: id,
+		CounterSessionID: v.Session, ConnectionGeneration: &v.Generation, TradeDate: strings.ReplaceAll(v.TradeDate, "-", "")}
+	until := time.Now().Add(time.Minute)
+	m.ValidUntil, m.Completeness, m.MissingSecurityMeansZero = &until, "complete", true
+	m.Consistency.Coverage = map[string]any{"policy": "huaxin_cash_equity_day.v1"}
+	m.Cash = json.RawMessage(`{"cash_available":373.20}`)
+	if load {
+		m.Cash = json.RawMessage(`{"cash_available":6468.80}`)
+	}
+	h.window.Store(&w)
+	streams := redisstream.NewStreams(h.receiver.Accounts[0].StreamPrefix)
+	initial := h.cache.XLen(ctx, streams.CmdQuery).Val()
+	order := func(key, symbol string) trading.SubmitOrderRequest {
+		return trading.SubmitOrderRequest{AccountID: id, TradeDate: v.TradeDate, TradeSide: "B", BusinessType: "S", OffsetType: "O",
+			Symbol: symbol, Exchange: "SH", GatewayOrderID: key, ClientOrderID: key, IdempotencyKey: "intent-" + key, Price: 1.243, Qty: 100}
+	}
+	post := func(o trading.SubmitOrderRequest, env string) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(o)
+		r := httptest.NewRequest("POST", testSecuritiesOrigin+"/v1/orders", strings.NewReader(string(raw)))
+		r.RemoteAddr = "127.0.0.1:9091"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Relay-Expected-Environment", env)
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, r)
+		return out
+	}
+	a := order("a", "515300")
+	if res := post(a, "production"); res.Code != 409 {
+		t.Fatal(res.Code, res.Body)
+	}
+	expired := w
+	past := time.Now().Add(-time.Minute)
+	expired.Manifest.ValidUntil = &past
+	h.window.Store(&expired)
+	if res := post(a, "test"); res.Code != 409 {
+		t.Fatal("expired bootstrap", res.Code, res.Body)
+	}
+	h.window.Store(&w)
+	start := time.Now()
+	if load {
+		durations := make([]time.Duration, 52)
+		for i := range durations {
+			now := time.Now()
+			resp := post(order(fmt.Sprintf("load-%d", i), []string{"515300", "510300"}[i%2]), "test")
+			durations[i] = time.Since(now)
+			if resp.Code != 202 || !strings.Contains(resp.Body.String(), `"publication":"published"`) {
+				t.Fatalf("order %d: %d %s", i, resp.Code, resp.Body)
+			}
+		}
+		elapsed := time.Since(start)
+		slices.Sort(durations)
+		if h.cache.XLen(ctx, streams.CmdTrade).Val() != 52 || h.cache.XLen(ctx, streams.CmdQuery).Val() != initial {
+			t.Fatal("unexpected publication count")
+		}
+		t.Logf("isolated HTTP->publication 52 outstanding, no queries: total=%v throughput=%.2f/s P50=%v P95=%v P99=%v", elapsed, 52/elapsed.Seconds(), durations[25], durations[49], durations[51])
+		return
+	}
+	res := post(a, "test")
+	var receipt struct{ Data ledger.ConditionalReceipt }
+	if res.Code != 202 || json.Unmarshal(res.Body.Bytes(), &receipt) != nil || !receipt.Data.AccountManaged ||
+		receipt.Data.Condition.FeeRuleID != "account-buy" || receipt.Data.Publication != "published" {
+		t.Fatal(res.Code, res.Body)
+	}
+	mutate(`UPDATE orders SET status='working',gateway_status='working',adapter_context=jsonb_build_object('counter_session_id',$2::text)
+ WHERE account_id=$1 AND gateway_order_id='a'`, id, v.Session)
+	if res := post(a, "test"); res.Code != 200 || !strings.Contains(res.Body.String(), `"replayed":true`) {
+		t.Fatal(res.Code, res.Body)
+	}
+	if res := post(order("a", "510300"), "test"); res.Code != 409 {
+		t.Fatal(res.Code, res.Body)
+	}
+	// A terminal-originated order must use the very same cash pool.
+	b := order("b", "510300")
+	sender, err := huaxin.Sender(h.senderFile, h.receiver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	err = h.sendOrder(ctx, sender, &hxCommand{order: b, target: hxTarget{ID: "b"}, session: v.Session, generation: v.Generation, request: "manual-b"})
+	h.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for _, k := range []string{"c", "d"} {
+		go func() { results <- post(order(k, "515300"), "test") }()
+	}
+	r1, r2 := <-results, <-results
+	if r2.Code == 202 {
+		r1, r2 = r2, r1
+	}
+	if r1.Code != 202 || r2.Code != 409 {
+		t.Fatal(r1.Code, r1.Body, r2.Code, r2.Body)
+	}
+	t.Log("three published with A still working; two competing for last cash slot", time.Since(start))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = "127.0.0.1:9092"
+		handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	probe := exec.CommandContext(ctx, "python3", "-B", "-I", "-S", "-c", `
+import sys, urllib.request
+sys.path.insert(0, "../../sdk/python")
+from relay_sdk import RelayClient
+c=RelayClient(sys.argv[1],account_id=sys.argv[2],opener=urllib.request.build_opener(urllib.request.ProxyHandler({})))
+a=c.get_order_intent(idempotency_key="intent-a",expected_environment="test")
+assert a.raw["account_managed"] and a.raw["order_status"]=="working"
+b=c.submit_order(symbol="515300",exchange="SH",trade_side="B",price=1.243,qty=100,offset_type="O",
+                 trade_date=sys.argv[3],gateway_order_id="a",idempotency_key="intent-a",expected_environment="test")
+assert b.replayed and a.message_id==b.message_id
+cancel=c.cancel_order("a",cancel_id="cancel-a",idempotency_key="cancel-a",expected_environment="test")
+assert c.get_cancel_intent(cancel_id="cancel-a",idempotency_key="cancel-a",gateway_order_id="a",
+    trade_date=sys.argv[3],submit_command_id=a.raw["command_id"],expected_environment="test").message_id==cancel.message_id
+`, srv.URL, id, v.TradeDate)
+	if output, err := probe.CombinedOutput(); err != nil {
+		t.Fatal(err, string(output))
+	}
+	mutate(`UPDATE orders SET status='cancelled',is_terminal=true,cancelled_qty=order_qty,leaves_qty=0 WHERE account_id=$1 AND gateway_order_id='a'`, id)
+	if res := post(order("e", "515300"), "test"); res.Code != 202 {
+		t.Fatal(res.Code, res.Body)
+	}
+	mutate(`UPDATE orders SET status='cancelled',is_terminal=true,cancelled_qty=order_qty,leaves_qty=0 WHERE account_id=$1 AND gateway_order_id='b'`, id)
+	mutate(`INSERT INTO cash_ledger(entry_id,effective_at,account_id,trade_date,ledger_type,amount) VALUES('fixture-flow',now(),$1,$2,'withdraw',-100)`, id, v.TradeDate)
+	if res := post(order("f", "515300"), "test"); res.Code != 409 {
+		t.Fatal(res.Code, res.Body)
+	}
+	if h.cache.XLen(ctx, streams.CmdTrade).Val() != 5 || h.cache.XLen(ctx, streams.CmdQuery).Val() != initial {
+		t.Fatal("extra command or query")
+	}
+}

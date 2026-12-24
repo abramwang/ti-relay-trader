@@ -2,8 +2,81 @@ package ledger
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"strings"
 )
+
+// Freeze non-attributable inputs at the first registration. Only orders
+// reserved against this exact window (and their fills) may move independently.
+// A new query, cash movement, fee observation or external trade requires a
+// new reconciliation. No client supplies the lower command bound.
+func (r *ConditionalRegistration) accountExposure(ctx context.Context, tx *sql.Tx) (accountUsage, error) {
+	b := *r.AccountBasis
+	if !b.valid() || b.Epoch != r.Revision.Epoch || b.UnscopedRevision != r.Revision.UnscopedRevision ||
+		r.Condition.ParentCommandID != "" || r.Condition.PolicyRevision <= 0 {
+		return accountUsage{}, ErrOrderCondition
+	}
+	var first, previous string
+	var outside bool
+	err := tx.QueryRowContext(ctx, `WITH managed AS (
+ SELECT command_id,gateway_order_id,prior_book FROM securities_reservations
+ WHERE account_id=$1 AND trade_date=$2 AND condition->>'baseline_id'=$3 AND prior_book LIKE 'account.v1:%'
+), others AS (
+ SELECT o.* FROM orders o WHERE account_id=$1 AND trade_date=$2
+ AND NOT EXISTS(SELECT FROM managed m WHERE m.gateway_order_id=o.gateway_order_id)
+), facts AS (
+ SELECT 'order' AS kind,to_jsonb(o) AS data FROM others o
+ UNION ALL SELECT 'fill',to_jsonb(f) FROM fills f WHERE account_id=$1 AND trade_date=$2
+ AND NOT EXISTS(SELECT FROM managed m WHERE m.gateway_order_id=f.gateway_order_id)
+ UNION ALL SELECT 'asset',to_jsonb(a) FROM asset_snapshots a WHERE account_id=$1 AND trade_date=$2
+ UNION ALL SELECT 'position',to_jsonb(p) FROM positions p WHERE account_id=$1
+ UNION ALL SELECT 'opening',to_jsonb(p) FROM position_snapshots p WHERE account_id=$1 AND trade_date=$2 AND snapshot_type='open'
+ UNION ALL SELECT 'cash',to_jsonb(c) FROM cash_ledger c WHERE account_id=$1 AND trade_date=$2
+ UNION ALL SELECT 'transfer',to_jsonb(c) FROM etf_component_transfers c WHERE account_id=$1 AND trade_date=$2
+ UNION ALL SELECT 'fee',to_jsonb(f) FROM order_fee_records f WHERE account_id=$1 AND trade_date=$2
+ UNION ALL SELECT 'schedule',to_jsonb(f) FROM performance_fee_rules f WHERE account_id=$1 AND status='active'
+ UNION ALL SELECT 'account',to_jsonb(a) FROM accounts a WHERE account_id=$1
+ UNION ALL SELECT 'route',to_jsonb(a) FROM account_gateway_routes a WHERE account_id=$1
+ UNION ALL SELECT 'stream',jsonb_build_array(stream_key,stream_id) FROM raw_stream_messages
+ WHERE account_id=$1 AND received_at>=($2::date::timestamp AT TIME ZONE 'Asia/Shanghai')
+ AND (parse_error IS NOT NULL OR stream_role IN ('dlq','cmd.query') OR (stream_role='reply' AND action LIKE '%.query'))
+)
+SELECT COALESCE((SELECT min(command_id)::text FROM managed),''),
+ COALESCE((SELECT prior_book FROM managed ORDER BY command_id LIMIT 1),''),
+ EXISTS(SELECT FROM others WHERE is_terminal IS NOT TRUE),
+ 'account.v1:'||encode(sha256(convert_to(jsonb_build_array($4::text,$5::text,$6::text,$7::text,
+ (SELECT jsonb_agg(jsonb_build_array(kind,data) ORDER BY kind,data) FROM facts))::text,'UTF8')),'hex')`,
+		r.Account, r.Day, r.Condition.BaselineID, b.Epoch, b.AccountRevision, b.UnscopedRevision, r.CashAvailable).
+		Scan(&first, &previous, &outside, &r.book)
+	if err != nil {
+		return accountUsage{}, err
+	}
+	if outside {
+		return accountUsage{}, fmt.Errorf("%w: unreserved active order", ErrOrderCondition)
+	}
+	if first == "" {
+		if b != r.Revision {
+			return accountUsage{}, ErrCurrentBaselineStale
+		}
+		// Bootstrap must still be fresh. Once established, freshness belongs
+		// to each new intake/traffic proof, not to the historical starting sum.
+		if r.BasisValidUntil.Before(r.ValidUntil) {
+			r.ValidUntil = r.BasisValidUntil
+		}
+		return accountUsage{cashDebit: "0"}, CheckReservedOrder(ctx, tx, r.Account)
+	}
+	if previous != r.book {
+		return accountUsage{}, ErrCurrentBaselineStale
+	}
+	scope := CurrentBaselineScope{Environment: r.Environment, BrokerID: "huaxin", GatewayID: r.GatewayID,
+		AccountID: r.Account, TradeDate: strings.ReplaceAll(r.Day, "-", ""), CounterSessionID: r.Session, ConnectionGeneration: &r.Generation}
+	u, err := readAccountUsage(ctx, tx, scope, first)
+	if err == nil && u.unconfirmedOrders != 0 {
+		return accountUsage{}, ErrSecuritiesCommandUncertain
+	}
+	return u, err
+}
 
 // Debits relative to the reconciled account state, not a balance or permission
 // to publish. No caller, strategy or basket owns a separate pool.
@@ -40,6 +113,10 @@ func readAccountUsage(ctx context.Context, q Queryer, scope CurrentBaselineScope
  (p.stream_id IS NULL OR `+unresolvedCancel+`) AS unconfirmed,
  (i.environment=$3 AND r.trade_date=$4 AND r.counter_session_id=$5 AND r.connection_generation=$6
   AND i.stream_key=$7 AND i.action='order.submit'
+  AND o.trade_side=i.body_text::jsonb#>>'{payload,trade_side}'
+  AND o.business_type='S' AND o.business_type=i.body_text::jsonb#>>'{payload,business_type}'
+  AND o.gateway_order_id=i.body_text::jsonb#>>'{payload,gateway_order_id}'
+  AND o.origin_message_id=i.message_id
   AND o.symbol=i.body_text::jsonb#>>'{payload,symbol}' AND o.exchange=i.body_text::jsonb#>>'{payload,exchange}'
   AND o.order_qty=(i.body_text::jsonb#>>'{payload,qty}')::bigint
   AND o.limit_price=(i.body_text::jsonb#>>'{payload,price}')::numeric
@@ -48,6 +125,7 @@ func readAccountUsage(ctx context.Context, q Queryer, scope CurrentBaselineScope
   AND NOT EXISTS (SELECT FROM fills f WHERE f.account_id=r.account_id AND f.trade_date=r.trade_date
    AND f.gateway_order_id=r.gateway_order_id AND (NULLIF(f.fill_id,'') IS NULL OR f.fill_id LIKE 'relay-summary:%'
     OR (f.symbol,f.exchange,f.trade_side) IS DISTINCT FROM (o.symbol,o.exchange,o.trade_side)
+    OR f.qty<=0 OR f.price<=0
     OR (o.trade_side='B' AND f.price>o.limit_price) OR (o.trade_side='S' AND f.price<o.limit_price)))) AS bound
  `+reservationJoin+`
  WHERE r.account_id=$1 AND r.command_id >= $2

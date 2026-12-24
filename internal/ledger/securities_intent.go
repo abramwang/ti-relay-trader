@@ -23,6 +23,7 @@ type ConditionalReceipt struct {
 	Acceptance       string                     `json:"acceptance"`
 	Publication      string                     `json:"publication"`
 	Replayed         bool                       `json:"replayed"`
+	AccountManaged   bool                       `json:"account_managed,omitempty"`
 	Condition        OrderCondition             `json:"condition"`
 	Order            trading.SubmitOrderRequest `json:"order"`
 	RevisionBefore   string                     `json:"revision_before"`
@@ -154,8 +155,8 @@ func (s *SecuritiesCommandStore) LookupConditional(ctx context.Context, account,
 	err = tx.QueryRowContext(ctx, `SELECT r.condition,r.revision_after::text,r.counter_session_id,r.connection_generation,r.resource,
  r.amount::text,r.estimated_fee::text,o.status,o.cum_filled_qty,`+settled+`,
  `+cancelBudgetConsumed+`,
- `+unresolvedCancel+reservationJoin+` WHERE r.command_id=$1 AND r.account_id=$2 AND r.gateway_order_id=$3 AND r.trade_date=$4`, r.ID, account, v.Order.GatewayOrderID, v.Order.TradeDate).Scan(
-		&condition, &v.RevisionAfter, &v.CounterSessionID, &v.Generation, &a.Resource, &a.Amount, &a.EstimatedFee, &v.Status, &v.Filled, &done, &cancelled, &uncertain)
+ `+unresolvedCancel+`, r.prior_book LIKE 'account.v1:%'`+reservationJoin+` WHERE r.command_id=$1 AND r.account_id=$2 AND r.gateway_order_id=$3 AND r.trade_date=$4`, r.ID, account, v.Order.GatewayOrderID, v.Order.TradeDate).Scan(
+		&condition, &v.RevisionAfter, &v.CounterSessionID, &v.Generation, &a.Resource, &a.Amount, &a.EstimatedFee, &v.Status, &v.Filled, &done, &cancelled, &uncertain, &v.AccountManaged)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, ErrSecuritiesCommandConflict
 	}

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
+	"time"
 
 	"ti-relay-trader/internal/trading"
 )
@@ -104,11 +106,16 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 			IdempotencyKey: key, Body: string(body)}
 	}
 	proof.Condition.ParentCommandID = ""
+	proof.Condition.BaselineID = "shared-sellable"
+	basis := revisionNow(t, ctx, db, scope.AccountID)
+	proof.AccountBasis = &basis
+	proof.BasisValidUntil = proof.ValidUntil
+	proof.Sellable = 400
 	publish := func(key string, qty int64) trading.Order {
 		t.Helper()
 		proof.Revision = revisionNow(t, ctx, db, scope.AccountID)
 		proof.Condition.LedgerRevision = proof.Revision.AccountRevision
-		proof.Order.OrderQty, proof.Order.LeavesQty, proof.Request.Qty, proof.Sellable = qty, qty, qty, qty
+		proof.Order.OrderQty, proof.Order.LeavesQty, proof.Request.Qty = qty, qty, qty
 		in := makeIntent(key, "basket-"+key)
 		rec, created, err := store.RegisterConditional(ctx, in, &proof)
 		if err != nil || !created {
@@ -122,20 +129,19 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 		}
 		return proof.Order
 	}
-	// v1 still requires a closed predecessor. Restore working state only
-	// in the fixture to exercise cancellation with two published orders.
 	a := publish("first-sell", 100)
-	execRevision(t, ctx, db, `UPDATE orders SET status='rejected',is_terminal=true,leaves_qty=0
- WHERE account_id=$1 AND gateway_order_id=$2`, scope.AccountID, a.GatewayOrderID)
+	// The confirmed account book continues beyond the bootstrap deadline.
+	proof.BasisValidUntil = time.Now().Add(-time.Minute)
 	b := publish("other-sell", 300)
-	u, err := readAccountUsage(ctx, db, scope, first)
-	if err != nil || u.openOrders != 1 || u.securities["510300.SH"].sellableDebit != 300 {
-		t.Fatal("different basket omitted", u, err)
+	proof.Revision = revisionNow(t, ctx, db, scope.AccountID)
+	proof.Condition.LedgerRevision = proof.Revision.AccountRevision
+	if _, created, err := store.RegisterConditional(ctx, makeIntent("over-sell", ""), &proof); created || !errors.Is(err, ErrOrderCondition) || !strings.Contains(err.Error(), "insufficient cash or sellable") {
+		t.Fatal("sellable capacity was not shared", created, err)
 	}
-	// Model overlapping sells of the same security from separate baskets.
-	execRevision(t, ctx, db, `UPDATE orders SET status='working',gateway_status='working',is_terminal=false,leaves_qty=order_qty,cancelled_qty=0
+	proof.Order = b
+	execRevision(t, ctx, db, `UPDATE orders SET status='working',gateway_status='working'
  WHERE account_id=$1 AND gateway_order_id IN ($2,$3)`, scope.AccountID, a.GatewayOrderID, b.GatewayOrderID)
-	u, err = readAccountUsage(ctx, db, scope, first)
+	u, err := readAccountUsage(ctx, db, scope, first)
 	if err != nil || u.openOrders != 2 || u.securities["510300.SH"] != (securityUsage{sellableDebit: 400, openOrders: 2}) {
 		t.Fatal("sells did not share the account's inventory", u, err)
 	}

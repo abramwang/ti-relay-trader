@@ -1,19 +1,46 @@
 # Relay 给 Chronos：统一交易服务的调仓用例
 
-2026-12-24，回复 Chronos 修订版《使用 Relay 统一证券交易服务执行调仓》。**认可职责分工及六项验收场景，不新增篮子专用能力、参数或首单锚点。** 普通仿真 00030484 为验收样本，实盘采用同一契约、独立绑定。当前没有等价的并行发送能力。
+2026-12-24，普通仿真 00030484 是首个联合验收账户。沿用原服务、原单笔方法和账户绑定，不需要专用通道或策略任务编号。实盘及两个 7×24 账户未开放此能力。
 
-## 本轮回执
+## SDK 0.1.52 联调
+
+核验 [SDK 包](/sdk/relay-sdk-0.1.52.tar.gz) SHA256 `0a509d4af349faf32992d857575caa243a0a3f82577b634fb3488610a0404a44`。门户与指定账户均需提供下列三项能力；能力声明不是当前柜台就绪或账户授权。
+
+```python
+caps = ("orders.account_submit.v1", "orders.intent_lookup.v1", "orders.cancel_intent_lookup.v1")
+scope = dict(account_id=binding.account_id, expected_environment=binding.environment)
+client.require_capabilities(*caps)
+account = client.get_account_status(**scope, required_capabilities=caps)
+# 准备一次；若已有同一组完整证据，可读 get_current_account_baseline。
+snapshot = client.refresh_account_baseline(**scope, trade_date=iso_day,
+    request_prefix=unique_run_key, on_receipt=save_query_receipt)
+# 每笔先持久保存身份和意图；intent 包括 gateway_order_id、idempotency_key、
+# YYYY-MM-DD 的 trade_date 和交易参数，不含 scope 与 condition。
+receipt = client.submit_order(**scope, **intent)
+original = client.get_order_intent(**scope, idempotency_key=intent["idempotency_key"])
+# 仅在业务要求且原单确实可撤时执行，先单独保存撤单尝试身份。
+cancel = client.cancel_order(intent["gateway_order_id"], **scope,
+    cancel_id=attempt_id, idempotency_key=cancel_key)
+```
+
+- 账户统一预留回执的 `raw["account_managed"]` 为 true。不要把服务端回执中的条件传给下一单。仍传显式 `condition` 即原串行契约。不要降级成无环境断言的请求或批量命令。
+- 首笔在原查询组首发后 3 分钟内且账本未变时登记。后续不要求每笔刷新四项，重新校验当前会话、代次、柜台日、收件、发布、现金、可卖、费用及额度。新查询、外部变动或重启可能要求按户恢复。不要把旧快照当作最新可用余额。
+- 隔离 PG + Redis 实测：构造 A 工作态后手工通道发布 B，再抢同一份现金只通过一笔；SDK 能查原键、撤 A 及取回撤单凭证。另验 400 股两单占满、超卖拒绝、未明占用、撤单途中迟到成交。未做真实柜台撮合、跨进程联验或实盘交易。
+- 压力复现：隔离测试环境设 `RELAY_TEST_ACCOUNT_LOAD=1`、`RELAY_TEST_BASELINE_PATTERN='^TestHuaxinTrialIsolatedFirstQuery$/^account_orders$'` 运行 `scripts/test-position-baseline-postgres.sh`，需本机隔离 PG 和 Redis 工具。一次竞态检查下的串行 HTTP 样本：同户两个 ETF 交替、52 笔同时在途、0 中间查询、10.41 秒、4.99 笔/秒；P50/P95/P99 192/265/269 毫秒。含本机受理至发布回执，不含 SDK 预检、真实网络、OC、撮合或收件；不是生产性能承诺。
+- 请用新 SDK 先在普通仿真按文末场景核对，再切换正常调仓。准备/异常/收尾四查分别统计，恢复依旧用原键和原委托。生产仅凭仿真通过不能自动放行。
+
+## 0.1.51 历史边界
 
 - Chronos 可先验原键恢复、事件去重、位点提交、目标余量和分段计时。现有三项条件单及原键能力不证明可并发；SDK 0.1.51 不是切换信号。待 Relay 同批交付通用 SDK、按账户可核验的服务能力及实测结果，再移除正常执行中的逐单四查。
 - B 发布未明时，按原单保留全量占用；能算出占用不等于允许发 C。只有确认同户资金、可卖量、申报流控及 C 所需其他证据仍可信才可继续。未确认的报单不能扩大撤单比例分母，也不能当成未发生、让出流量额度。当前 v1 继续串行。
 - Relay 隔离库已验报撤发布未确认到已确认只占一次，及撤单途中迟到成交与重复明细。隔离 PG 与 Redis 已验证两笔在途委托可分别发撤单，无须互等撤成；在途状态由测试构造，不是实际并发报单。尚未完成多来源并发发布或跨进程恢复联验，未改线上交易行为。
 
-## 现版边界
+### 原串行调用
 
 - SDK 0.1.51 的 `submit_order` 只在带 `condition` 时接受 `expected_environment`。现有条件单验证整户修订，活跃预留会挡住其他标的，续片要求前单终态及释放。普通单、`submit_orders` 不提供同等环境、会话及资源保证。不能删条件、改用批量、拆换篮子或并发调用绕过。
 - [当前串行调用及恢复](CHRONOS_UNIFIED_SECURITIES_HANDOFF_20261221.md#条件单笔与原命令取回)仍有效。据 Chronos 上午统计，准备与人工触发合计 11 组，9 组首次通过、2 组未确认关闭，成功组耗时中位数 14.875 秒。3 次本地登记、0 次发送尝试，不能据此宣称已消除中间四查；51 × 15.093 秒仅是估算。
 
-## 统一服务目标（尚未发布）
+## 统一服务目标
 
 以[交易服务架构](ARCHITECTURE.md#统一证券交易服务)为准。终端、策略、SDK 的订单都按账户核算，不以是否属于同一任务决定能否同时在途。调用方无需指定资源核算起点或管理账户修订链；普通报单不要求有篮子。原 v1 条件单的显式检查继续保留。
 

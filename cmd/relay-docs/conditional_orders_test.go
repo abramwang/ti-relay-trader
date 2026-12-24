@@ -118,7 +118,7 @@ func checkConditionalOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 		t.Fatal(b)
 	}
 	call("", input, 409, "production")
-	call("", order, 400, "test")
+	call("", order, 409, "test") // same key cannot change the reservation contract
 	call(order.IdempotencyKey, nil, 409, "test", "test")
 	call(order.IdempotencyKey, nil, 409, "production")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

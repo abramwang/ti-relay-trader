@@ -1,4 +1,4 @@
-"""Explicit serial order conditions, separate from broker execution evidence."""
+"""Account-managed orders and explicit serial conditions, not execution evidence."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from .errors import RelayCommandOutcomeUnknownError
 from .models import CommandReceipt
 
 CAPABILITIES = ("orders.conditional_submit.v1", "orders.intent_lookup.v1")
+ACCOUNT_CAPABILITIES = ("orders.account_submit.v1", "orders.intent_lookup.v1", "orders.cancel_intent_lookup.v1")
 ENVIRONMENT_HEADER = "X-Relay-Expected-Environment"
 _STREAM_ENV = {"test": "test", "production": "prod"}
 
@@ -96,10 +97,12 @@ def conditional_receipt(data: Mapping[str, Any], account: str, key: str,
             and data["message_id"] and isinstance(data.get("replayed"), bool)
             and _positive(data.get("connection_generation")) and data.get("counter_session_id"))
     order, reservation = data.get("order"), data.get("reservation")
+    managed = data.get("account_managed", False)
+    require(type(managed) is bool)
     require(isinstance(order, Mapping) and isinstance(reservation, Mapping)
             and order.get("account_id") == account and order.get("idempotency_key") == key
             and order.get("trade_side") in ("B", "S") and _positive(order.get("qty"))
-            and order.get("gateway_order_id") and order.get("basket_id"))
+            and order.get("gateway_order_id") and (managed or order.get("basket_id")))
     try:
         condition = validate_condition(data.get("condition"))
         amount = Decimal(reservation["amount"])
@@ -111,8 +114,10 @@ def conditional_receipt(data: Mapping[str, Any], account: str, key: str,
             and _version(data.get("revision_after"))
             and int(data["revision_after"]) > int(data["revision_before"]))
     if submitted is not None:
-        require(condition == submitted["condition"] and
+        require(managed == ("condition" not in submitted)
+                and (managed or condition == submitted["condition"]) and
                 all(order.get(k) == v for k, v in submitted.items() if k != "condition"))
+    require(not managed or "parent_command_id" not in condition)
     filled, state = data.get("cum_filled_qty"), reservation.get("state")
     pub = data.get("publication")
     require(pub in ("published", "registered_not_dispatched", "dispatch_unknown")

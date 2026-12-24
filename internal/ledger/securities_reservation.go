@@ -26,10 +26,14 @@ type OrderCondition struct {
 }
 
 type ConditionalRegistration struct {
-	Request                      trading.SubmitOrderRequest
-	Environment, GatewayID       string
-	Condition                    OrderCondition
-	Revision                     CurrentBaselineRevisionEvidence
+	Request                trading.SubmitOrderRequest
+	Environment, GatewayID string
+	Condition              OrderCondition
+	Revision               CurrentBaselineRevisionEvidence
+	// Only the server's verified account window may set this. Nil preserves
+	// the explicit single-predecessor contract.
+	AccountBasis                 *CurrentBaselineRevisionEvidence
+	BasisValidUntil              time.Time
 	ValidUntil                   time.Time
 	Session                      string
 	Generation                   int64
@@ -178,7 +182,14 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
 	if err := checkCurrentBaselineRevisionForPublication(ctx, tx, r.Account, &r.Revision); err != nil {
 		return err
 	}
-	if err := CheckReservedOrder(ctx, tx, r.Account); err != nil {
+	usage := accountUsage{cashDebit: "0"}
+	var err error
+	if r.AccountBasis != nil {
+		usage, err = r.accountExposure(ctx, tx)
+	} else {
+		err = CheckReservedOrder(ctx, tx, r.Account)
+	}
+	if err != nil {
 		return err
 	}
 	// Match orderflow's day basis: the ordinary simulator uses the verified
@@ -186,15 +197,17 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
 	scope := traffic.Scope{Environment: in.Environment, Account: r.Account, CounterTradeDate: in.Environment == "test", Day: r.Day}
 	policy, n, err := scope.Observe(ctx, tx)
 	if err != nil || n == nil || policy.Paused || policy.Revision != c.PolicyRevision ||
-		!policy.Limits.CanReserveSubmit(*n, 0) {
+		!policy.Limits.CanReserveSubmit(*n, usage.openOrders) {
 		return fmt.Errorf("%w: unverified policy or insufficient submission/cancel budget", ErrOrderCondition)
 	}
-	if err := r.checkParent(ctx, tx); err != nil {
-		return err
-	}
-	r.book, err = bookFingerprint(ctx, tx, r.Account, r.Day, "")
-	if err != nil {
-		return err
+	if r.AccountBasis == nil {
+		if err := r.checkParent(ctx, tx); err != nil {
+			return err
+		}
+		r.book, err = bookFingerprint(ctx, tx, r.Account, r.Day, "")
+		if err != nil {
+			return err
+		}
 	}
 	// Keep decimal fee math in PG; round the required cash up to the next cent.
 	var ok bool
@@ -206,17 +219,21 @@ func (r *ConditionalRegistration) prepare(ctx context.Context, tx *sql.Tx, in Se
  SELECT *,ceil(100*(greatest(gross*commission_rate,minimum_commission)
  +gross*(stamp_duty_rate+transfer_fee_rate+handling_fee_rate+other_rate+estimated_friction_rate)+fixed_fee))/100 AS fee
  FROM applicable)
- SELECT fee::text,(ceil((gross+fee)*100)/100)::text, (ceil((gross+fee)*100)/100<=$8::numeric OR trade_side='S')
- FROM costs WHERE rule_id=$9 AND version=$10 AND (SELECT count(*) FROM applicable)=1 AND fee>=0
+ SELECT fee::text,(ceil((gross+fee)*100)/100)::text,
+ CASE WHEN trade_side='S' THEN NOT $12 OR fee+$13::numeric<=$8::numeric
+ ELSE ceil((gross+fee)*100)/100+$13::numeric<=$8::numeric END,rule_id,version
+ FROM costs WHERE ($12 OR (rule_id=$9 AND version=$10)) AND (SELECT count(*) FROM applicable)=1 AND fee>=0
  AND (clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date=$2::date AND clock_timestamp()<$11`,
-		r.Account, r.Day, o.Exchange, r.InstrumentType, o.TradeSide, strconv.FormatFloat(o.LimitPrice, 'f', -1, 64), o.OrderQty, r.CashAvailable, c.FeeRuleID, c.FeeRuleVersion, r.ValidUntil).Scan(&r.fee, &r.amount, &ok)
+		r.Account, r.Day, o.Exchange, r.InstrumentType, o.TradeSide, strconv.FormatFloat(o.LimitPrice, 'f', -1, 64), o.OrderQty, r.CashAvailable, c.FeeRuleID, c.FeeRuleVersion, r.ValidUntil,
+		r.AccountBasis != nil, usage.cashDebit).Scan(&r.fee, &r.amount, &ok, &r.Condition.FeeRuleID, &r.Condition.FeeRuleVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: fee, day or version mismatch", ErrOrderCondition)
 	}
 	if err != nil {
 		return err
 	}
-	if !ok || o.TradeSide == "S" && o.OrderQty > r.Sellable {
+	used := usage.securities[o.Symbol+"."+string(o.Exchange)].sellableDebit
+	if !ok || o.TradeSide == "S" && (r.Sellable < used || o.OrderQty > r.Sellable-used) {
 		return fmt.Errorf("%w: insufficient cash or sellable quantity", ErrOrderCondition)
 	}
 	r.resource = "cash"

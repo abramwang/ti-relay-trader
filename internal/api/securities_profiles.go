@@ -212,6 +212,9 @@ func (s *Server) handleProfileAccountStatus(w http.ResponseWriter, r *http.Reque
 	}
 	if s.conditionalEnabled(account.AccountID) {
 		capabilities = append(capabilities, trading.CapabilityConditionalSubmit, trading.CapabilityIntentLookup)
+		if s.accountSubmitEnabled(account.AccountID) {
+			capabilities = append(capabilities, trading.CapabilityAccountSubmit)
+		}
 		if s.singleTrades.LookupCancel != nil {
 			capabilities = append(capabilities, trading.CapabilityCancelIntentLookup)
 		}

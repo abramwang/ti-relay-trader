@@ -3,7 +3,7 @@ import json
 import unittest
 
 from relay_sdk import RelayClient, RelayError
-from relay_sdk.conditional import CAPABILITIES
+from relay_sdk.conditional import ACCOUNT_CAPABILITIES, CAPABILITIES
 
 
 class SerialOrders(unittest.TestCase):
@@ -39,11 +39,12 @@ class SerialOrders(unittest.TestCase):
             data = dict(meta, status="ok", account=self.account, dependencies=deps)
         elif request.full_url.endswith("/orders"):
             original = json.loads(request.data)
-            condition = original.pop("condition")
+            managed = "condition" not in original
+            condition = original.pop("condition", {k:v for k,v in self.params["condition"].items() if v is not None})
             self.assertNotIn("parent_command_id", condition)
             self.result = data = dict(
                 account_id="00012345", action="order.submit", command_id="7", message_id="msg-7",
-                acceptance="accepted", publication="published", stream_id="10-0", replayed=False,
+                acceptance="accepted", publication="published", stream_id="10-0", replayed=False, account_managed=managed,
                 stream_key=self.stream, idempotency_key="key-1",
                 counter_session_id="session", connection_generation=1, order=original,
                 condition=condition, revision_before="81", revision_after="83", order_status="created",
@@ -141,9 +142,26 @@ class SerialOrders(unittest.TestCase):
                 self.client.submit_order(**self.params, expected_environment=env)
             with self.assertRaises(ValueError):
                 self.client.get_order_intent(idempotency_key="key-1", expected_environment=env)
-        with self.assertRaises(ValueError):
-            self.client.submit_order(**dict(self.params, condition=None), expected_environment="test")
         self.assertFalse(self.calls)
+
+    def test_account_order_without_basket(self):
+        self.capabilities = list(ACCOUNT_CAPABILITIES)
+        params = dict(self.params, condition=None, basket_id=None, expected_environment="test")
+        receipt = self.client.submit_order(**params)
+        self.assertTrue(receipt.raw["account_managed"])
+        self.assertNotIn("condition", json.loads(self.calls[-1][2]))
+        self.assertEqual(receipt.message_id, self.client.get_order_intent(
+            idempotency_key="key-1", expected_environment="test").message_id)
+        self.result.pop("account_managed")
+        with self.assertRaises(RelayError):
+            self.client.get_order_intent(idempotency_key="key-1", expected_environment="test")
+
+    def test_no_fallback_to_old_service(self):
+        with self.assertRaises(RelayError):
+            self.client.submit_order(**dict(self.params, condition=None), expected_environment="test")
+        with self.assertRaises(RelayError):
+            self.client.cancel_order("order-1", cancel_id="cancel", idempotency_key="ck", expected_environment="test")
+        self.assertFalse(any(call[0] == "POST" for call in self.calls))
 
     def test_no_fallback(self):
         for k in ("idempotency_key", "basket_id", "trade_date", "gateway_order_id"):

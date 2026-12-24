@@ -66,13 +66,13 @@ from .account_baseline import (
     QUERY_ACTIONS, read_account_baseline,
 )
 from .order_traffic import check_scope, validate_traffic
-from .conditional import (CAPABILITIES as CONDITIONAL_CAPABILITIES, ENVIRONMENT_HEADER, check_key,
+from .conditional import (ACCOUNT_CAPABILITIES, CAPABILITIES as CONDITIONAL_CAPABILITIES, ENVIRONMENT_HEADER, check_key,
                           cancel_publication, check_submit_command_id, conditional_environment,
                           conditional_receipt, validate_condition)
 
 
 TERMINAL_STATUSES = {"filled", "cancelled", "rejected"}
-SDK_VERSION = "0.1.51"
+SDK_VERSION = "0.1.52"
 _REFRESH_ACTIONS = {**QUERY_ACTIONS, "fees": "fee.list.query"}
 _REFRESH_RESULTS = {
     "account.asset.query": "asset_page", "account.positions.query": "position_page",
@@ -2700,7 +2700,7 @@ class RelayClient:
 
     def get_order_intent(self, *, idempotency_key: str, account_id: str | None = None,
                          expected_environment: str | None = None) -> CommandReceipt:
-        """Read an accepted conditional order, including unresolved publication. A 404 is not permission to resend."""
+        """Read a reserved order, including unresolved publication. A 404 is not permission to resend."""
         account = self._resolve_account(account_id)
         check_key(account)
         check_key(idempotency_key)
@@ -2752,18 +2752,21 @@ class RelayClient:
         expected_environment: str | None = None,
     ) -> CommandReceipt:
         account_id = self._resolve_account(account_id)
-        if condition is None and expected_environment is not None:
-            raise ValueError("expected_environment requires an order condition")
-        if condition is not None:
+        protected = condition is not None or expected_environment is not None
+        if protected:
             environment = conditional_environment(expected_environment)
-            for key in (account_id, gateway_order_id, basket_id, idempotency_key):
+            for key in (account_id, gateway_order_id, idempotency_key):
                 check_key(key)
-            condition = validate_condition(condition)
+            if condition is not None or basket_id is not None:
+                check_key(basket_id)
+            if condition is not None:
+                condition = validate_condition(condition)
             if not trade_date or canonical_date(trade_date) != trade_date:
-                raise ValueError("conditional order needs explicit YYYY-MM-DD trade_date")
-            self.require_capabilities(*CONDITIONAL_CAPABILITIES)
+                raise ValueError("protected order needs explicit YYYY-MM-DD trade_date")
+            required = CONDITIONAL_CAPABILITIES if condition is not None else ACCOUNT_CAPABILITIES
+            self.require_capabilities(*required)
             selected = self.get_account_status(account_id, expected_environment=environment,
-                                               required_capabilities=CONDITIONAL_CAPABILITIES)
+                                               required_capabilities=required)
             if (selected.status != "ok" or selected.account.broker_id != "huaxin"
                     or selected.account.gateway_id != account_id or not selected.account.enabled
                     or not selected.account.trading_enabled):
@@ -2792,6 +2795,7 @@ class RelayClient:
         }
         if condition is not None:
             payload["condition"] = condition
+        if protected:
             data = self._request("POST", "/v1/orders", json_body=payload,
                                  headers={ENVIRONMENT_HEADER: environment})
             return conditional_receipt(data, account_id, idempotency_key, payload, expected_environment=environment)
@@ -2929,8 +2933,19 @@ class RelayClient:
         account_id: str | None = None,
         cancel_id: str | None = None,
         idempotency_key: str | None = None,
+        expected_environment: str | None = None,
     ) -> CommandReceipt:
         account_id = self._resolve_account(account_id)
+        headers = {}
+        if expected_environment is not None:
+            environment = conditional_environment(expected_environment)
+            for key in (account_id, gateway_order_id, cancel_id, idempotency_key):
+                check_key(key)
+            self.require_capabilities(*ACCOUNT_CAPABILITIES)
+            selected = self.get_account_status(account_id, expected_environment=environment, required_capabilities=ACCOUNT_CAPABILITIES)
+            if selected.account.broker_id != "huaxin" or selected.account.gateway_id != account_id:
+                raise RelayError("cancel account mismatch", code="ACCOUNT_SCOPE_MISMATCH")
+            headers[ENVIRONMENT_HEADER] = environment
         cancel_id = cancel_id or self._new_id("cancel", account_id)
         idempotency_key = idempotency_key or f"cancel:{account_id}:{gateway_order_id}:{cancel_id}"
         payload = {
@@ -2939,8 +2954,19 @@ class RelayClient:
             "cancel_id": cancel_id,
             "idempotency_key": idempotency_key,
         }
-        data = self._request("POST", f"/v1/orders/{parse.quote(gateway_order_id)}/cancel", json_body=payload)
-        return _require_write_receipt_action(CommandReceipt.from_dict(data), "order.cancel")
+        data = self._request("POST", f"/v1/orders/{parse.quote(gateway_order_id)}/cancel", json_body=payload, headers=headers)
+        receipt = _require_write_receipt_action(CommandReceipt.from_dict(data), "order.cancel")
+        if expected_environment is not None:
+            prefix = "test" if environment == "test" else "prod"
+            if (receipt.account_id != account_id or receipt.cancel_id != cancel_id or not receipt.message_id
+                    or not receipt.stream_id or receipt.idempotency_key != idempotency_key
+                    or receipt.stream_key != f"relay:{prefix}:v1:huaxin:{account_id}:cmd.trade"
+                    or receipt.order is None or receipt.order.gateway_order_id != gateway_order_id
+                    or receipt.order.account_id != account_id):
+                raise RelayCommandOutcomeUnknownError(
+                    "unverified cancel receipt; reconcile the original key without resubmitting",
+                    code="CANCEL_RECEIPT_INVALID", raw_response=data)
+        return receipt
 
     def wait_order_terminal(
         self,

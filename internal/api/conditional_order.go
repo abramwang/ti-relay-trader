@@ -52,6 +52,10 @@ func (s *Server) conditionalEnabled(id string) bool {
 		s.singleTrades != nil && s.singleTrades.Account == id && s.singleTrades.Traffic != nil && s.singleTrades.Lookup != nil && s.feeReader() != nil
 }
 
+func (s *Server) accountSubmitEnabled(id string) bool {
+	return s.conditionalEnabled(id) && s.singleTrades.Window != nil && s.singleTrades.LookupCancel != nil
+}
+
 func (s *Server) handleOrderIntent(w http.ResponseWriter, r *http.Request) {
 	account := r.PathValue("account")
 	if !s.conditionalEnabled(account) {
@@ -111,7 +115,7 @@ func (s *Server) handleOrderIntent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) submitConditional(w http.ResponseWriter, r *http.Request, req trading.SubmitOrderRequest, raw json.RawMessage) {
-	if !s.conditionalEnabled(req.AccountID) {
+	if !s.conditionalEnabled(req.AccountID) || raw == nil && !s.accountSubmitEnabled(req.AccountID) {
 		s.writeOrderError(w, r, orderflow.ErrTradingDisabled)
 		return
 	}
@@ -121,12 +125,15 @@ func (s *Server) submitConditional(w http.ResponseWriter, r *http.Request, req t
 		return
 	}
 	var c ledger.OrderCondition
+	managed := raw == nil
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&c) != nil || !conditionalID.MatchString(req.IdempotencyKey) || !conditionalID.MatchString(req.BasketID) ||
-		!conditionalID.MatchString(req.GatewayOrderID) || !conditionalID.MatchString(c.BaselineID) ||
-		c.LedgerRevision == "" || c.PolicyRevision < 1 || c.FeeRuleID == "" || c.FeeRuleVersion < 1 || req.TradeDate == "" {
-		httpx.WriteError(w, r, 400, httpx.CodeBadRequest, "invalid order condition or missing explicit order, basket, date or idempotency key", nil)
+	if !conditionalID.MatchString(req.IdempotencyKey) || !conditionalID.MatchString(req.GatewayOrderID) ||
+		(!managed || req.BasketID != "") && !conditionalID.MatchString(req.BasketID) ||
+		managed && len(r.Header.Values(conditionalEnvironmentHeader)) != 1 ||
+		!managed && (dec.Decode(&c) != nil || !conditionalID.MatchString(c.BaselineID) ||
+			c.LedgerRevision == "" || c.PolicyRevision < 1 || c.FeeRuleID == "" || c.FeeRuleVersion < 1) || req.TradeDate == "" {
+		httpx.WriteError(w, r, 400, httpx.CodeBadRequest, "invalid order condition or missing explicit order, date or idempotency key", nil)
 		return
 	}
 	if req.ClientOrderID == "" {
@@ -144,7 +151,7 @@ func (s *Server) submitConditional(w http.ResponseWriter, r *http.Request, req t
 			s.writeOrderError(w, r, ledger.ErrSecuritiesCommandUncertain)
 			return
 		}
-		if existing.Order != req || existing.Condition != c {
+		if existing.Order != req || existing.AccountManaged != managed || !managed && existing.Condition != c {
 			s.writeOrderError(w, r, orderflow.ErrIdempotencyConflict)
 			return
 		}
@@ -160,24 +167,33 @@ func (s *Server) submitConditional(w http.ResponseWriter, r *http.Request, req t
 	reader := s.simulationBaseline
 	reader.mu.Lock()
 	fixed := reader.fixed
-	if fixed == nil || fixed.Manifest.BaselineID != c.BaselineID || fixed.Manifest.Scope.TradeDate != day.Format("20060102") {
+	if managed {
+		fixed = s.singleTrades.Window.Load()
+	}
+	if fixed == nil || !managed && fixed.Manifest.BaselineID != c.BaselineID || fixed.Manifest.Scope.TradeDate != day.Format("20060102") {
 		reader.mu.Unlock()
 		httpx.WriteError(w, r, http.StatusConflict, "ORDER_CONDITION_FAILED", ledger.ErrOrderCondition.Error(),
 			map[string]any{"reasons": []string{"fixed_baseline_unavailable"}})
 		return
 	}
-	latest, err := s.simulationWindow(r.Context(), req.AccountID)
-	reader.mu.Unlock()
-	if err != nil || !fixed.Matches(latest) {
-		reason := "baseline_changed"
-		if err != nil {
-			reason = baselineReason(err)
+	var proof *ledger.ConditionalRegistration
+	if managed {
+		reader.mu.Unlock()
+		proof, err = fixed.AccountReservation(string(s.cfg.Service.Environment), req, time.Now())
+	} else {
+		latest, readErr := s.simulationWindow(r.Context(), req.AccountID)
+		reader.mu.Unlock()
+		if readErr != nil || !fixed.Matches(latest) {
+			reason := "baseline_changed"
+			if readErr != nil {
+				reason = baselineReason(readErr)
+			}
+			httpx.WriteError(w, r, http.StatusConflict, "ORDER_CONDITION_FAILED", ledger.ErrCurrentBaselineStale.Error(),
+				map[string]any{"reasons": []string{reason}})
+			return
 		}
-		httpx.WriteError(w, r, http.StatusConflict, "ORDER_CONDITION_FAILED", ledger.ErrCurrentBaselineStale.Error(),
-			map[string]any{"reasons": []string{reason}})
-		return
+		proof, err = fixed.Reservation(string(s.cfg.Service.Environment), c, req, time.Now())
 	}
-	proof, err := fixed.Reservation(string(s.cfg.Service.Environment), c, req, time.Now())
 	if err != nil {
 		s.writeOrderError(w, r, err)
 		return
@@ -191,7 +207,7 @@ func (s *Server) submitConditional(w http.ResponseWriter, r *http.Request, req t
 	}
 	accepted, err := lookup(r.Context(), req.AccountID, req.IdempotencyKey)
 	if err != nil || !matchesConditionalScope(accepted, req.AccountID, req.IdempotencyKey, stream) ||
-		accepted.MessageID != result.MessageID || accepted.Order != req || accepted.Condition != c {
+		accepted.MessageID != result.MessageID || accepted.Order != req || accepted.AccountManaged != managed || !managed && accepted.Condition != c {
 		s.writeOrderError(w, r, ledger.ErrSecuritiesCommandUncertain)
 		return
 	}

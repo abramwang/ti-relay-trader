@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.52
+
+- Support account-managed single orders and scoped cancellation on the existing
+  methods. Require explicit identities and per-account capabilities, validate
+  the original stream and receipt, and retain serial conditional semantics.
+
 ## 0.1.51
 
 - Support single-account simulation capture and valuation history in `list_job_runs`

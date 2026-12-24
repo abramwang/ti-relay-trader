@@ -194,6 +194,9 @@ func (s *Server) handleSimulationBaseline(w http.ResponseWriter, r *http.Request
 		if !reader.fixed.Matches(latest) {
 			reader.fixed = latest
 		}
+		if s.accountSubmitEnabled(account) {
+			s.singleTrades.Window.Store(reader.fixed)
+		}
 		t.compare, t.result = time.Since(check), "current"
 		httpx.WriteOK(w, r, http.StatusOK, reader.fixed.Manifest)
 		return

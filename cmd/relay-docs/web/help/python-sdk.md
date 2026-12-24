@@ -2,12 +2,18 @@
 
 ## 下载与校验
 
-从当前服务下载 [relay-sdk 0.1.51](/sdk/relay-sdk-0.1.51.tar.gz) 和 [SHA256 文件](/sdk/relay-sdk-0.1.51.tar.gz.sha256)。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
+从当前服务下载 [relay-sdk 0.1.52](/sdk/relay-sdk-0.1.52.tar.gz) 和 [SHA256 文件](/sdk/relay-sdk-0.1.52.tar.gz.sha256)。使用发布方提供的可信摘要核对版本，再在独立 Python 环境安装。
 
 ```bash
-sha256sum -c relay-sdk-0.1.51.tar.gz.sha256
-python -m pip install ./relay-sdk-0.1.51.tar.gz
+sha256sum -c relay-sdk-0.1.52.tar.gz.sha256
+python -m pip install ./relay-sdk-0.1.52.tar.gz
 ```
+
+## 同户多笔在途
+
+门户与当前账户都需声明 `orders.account_submit.v1`、`orders.intent_lookup.v1`、`orders.cancel_intent_lookup.v1`。普通仿真先核实一次账户基线。沿用 `submit_order`，传预期环境、账户、交易日、原单号和幂等键，不传 `condition`，无需篮子号。撤单用 `cancel_order`，传相同环境、账户及原单号，另给独立撤单号和撤单键。
+
+发布不等于成交。结果未明按原键查证，禁止换键重发。柜台换代、外部变动或证据缺失时先核对账户；正常执行中间不逐单刷新四项。现有显式条件单仍按串行约定执行。
 
 ## 账户任务历史
 

@@ -13,8 +13,36 @@ python -m pip install -e sdk/python
 Internal package install:
 
 ```bash
-python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.51.tar.gz"
+python -m pip install "http://relay-trader.quantstage.com/sdk/relay-sdk-0.1.52.tar.gz"
 ```
+
+## Account-managed securities orders (0.1.52)
+
+Require `orders.account_submit.v1`, `orders.intent_lookup.v1` and
+`orders.cancel_intent_lookup.v1` at both portal and account. Currently enabled
+only on the ordinary Huaxin simulation binding. Prepare one verified account
+baseline using `refresh_account_baseline` or `get_current_account_baseline`.
+Persist the scope, order and independent keys **before** each write.
+
+```python
+scope = dict(account_id=binding.account_id, expected_environment=binding.environment)
+receipt = client.submit_order(**scope, **intent)  # no condition or basket required
+original = client.get_order_intent(**scope, idempotency_key=intent["idempotency_key"])
+# Only for a verified cancellable order:
+cancel = client.cancel_order(intent["gateway_order_id"], **scope,
+                             cancel_id=attempt_id, idempotency_key=cancel_key)
+```
+
+Use explicit `gateway_order_id`, `idempotency_key` and ISO `trade_date` in
+`intent`. The environment assertion without `condition` opts into account
+reservation. A successful receipt has `raw["account_managed"] is True`.
+Do not echo its server-selected condition back on the next order. No
+automatic retry or downgrade: on uncertainty resolve the original keys.
+Starting another four-query group changes the evidence: reconcile as an
+account, not per order. The service can refuse new risk after a session
+change, stale bootstrap, unverified inputs or restart. Track existing
+orders and their fills independently. A published cancel is not a fill
+or release. This is not a batch or an atomic basket.
 
 ## Conditional securities orders
 

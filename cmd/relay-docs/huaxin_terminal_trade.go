@@ -206,6 +206,47 @@ func (t *hxTerminal) dispatch(ctx context.Context, sender config.Config, a hxAct
 
 var errHxChangedTarget = errors.New("委托状态变化或已有撤单，未发")
 
+// Called under the account publisher lock for both terminal and API orders.
+// An unscoped order cannot bypass a protected order. It can join the same
+// verified window, but never start a separate allocation against those funds.
+func (t *hxTerminal) reserveSubmission(ctx context.Context, lock *sql.Tx, cmd *hxCommand) error {
+	p := cmd.reservation
+	if p == nil {
+		err := ledger.CheckReservedOrder(ctx, lock, t.account)
+		window := t.window.Load()
+		if err != nil && !errors.Is(err, ledger.ErrOrderCondition) {
+			return err
+		}
+		if err == nil && (window == nil || window.Manifest.ValidUntil == nil || !time.Now().Before(*window.Manifest.ValidUntil)) {
+			return nil
+		}
+		p, err = window.AccountReservation(string(t.receiver.Service.Environment), cmd.order, time.Now())
+		if err != nil {
+			return err
+		}
+		if err = t.validateSingle(ctx, &cmd.order, p); err != nil {
+			return err
+		}
+		cmd.reservation = p
+	}
+	if p.AccountBasis == nil {
+		return ledger.CheckReservedOrder(ctx, lock, t.account)
+	}
+	conn := t.cache.Conn()
+	defer conn.Close()
+	v, err := redisstream.ReadHuaxinOrderTraffic(ctx, t.db, conn, t.receiver, t.account, t.verify)
+	if err != nil || !v.Complete || v.PublicationUnknown || v.Paused || v.AccountID != t.account ||
+		v.Session != cmd.session || v.Generation != cmd.generation || v.TradeDate != t.day ||
+		v.Session != p.Session || v.Generation != p.Generation || v.TradeDate != p.Day {
+		return ledger.ErrOrderCondition
+	}
+	p.Revision = v.Revision
+	p.Condition.LedgerRevision = v.Revision.AccountRevision
+	p.Condition.PolicyRevision = v.PolicyRevision
+	p.ValidUntil = v.ValidUntil
+	return nil
+}
+
 // All single orders and every child of an emergency cancellation share
 // the same account lock, WATCH guard, registration, limits and receipts.
 func (t *hxTerminal) sendOrder(ctx context.Context, sender config.Config, cmd *hxCommand) error {
@@ -225,7 +266,7 @@ func (t *hxTerminal) sendOrder(ctx context.Context, sender config.Config, cmd *h
 		return fmt.Errorf("%w: 仿真发送通道占用或账本不匹配", traffic.ErrUnavailable)
 	}
 	if t.conditional && !cancel {
-		if err := ledger.CheckReservedOrder(ctx, lock, t.account); err != nil {
+		if err := t.reserveSubmission(ctx, lock, cmd); err != nil {
 			return err
 		}
 	}
