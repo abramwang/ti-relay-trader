@@ -1,5 +1,20 @@
 # Repository Workflow
 
+## Functional Delivery Gate
+
+- Every functional change requires a real order through the deployed candidate
+  on an authorized broker simulation account before delivery. Use the normal
+  terminal or SDK and verify the affected behavior end to end against actual
+  broker responses. A trade by Chronos or the user counts if traceable to that
+  build and scenario. Never use a live-money account for this gate.
+- Unit tests, isolated benchmarks, mocks, archived trades, read-only probes and
+  deployment checks are supporting evidence only. Until the gate passes, report
+  "pending simulation acceptance", not complete, delivered or accepted. State
+  the missing scenario or blocker. The gate itself grants no trading authority.
+- Record the build, simulation account, broker day, order correlation, observed
+  result and remaining exposure per scenario. Follow the acceptance rules in
+  [docs/ROADMAP.md](docs/ROADMAP.md#功能交付验收). Keep private evidence out of Git.
+
 ## Git Completion Policy
 
 - The user requires a local Git commit at the end of each functional iteration.
