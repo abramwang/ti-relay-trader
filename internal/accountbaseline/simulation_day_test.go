@@ -74,6 +74,35 @@ func TestSimulationDayRealisticSample(t *testing.T) {
 	}
 }
 
+func TestSimulationDayFillSourcePrice(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, source, stored string
+		match                       bool
+	}{
+		{"SH tail", "0.9560000000000001", "0.9560000000000001", "0.956000", true},
+		{"SZ tail", "1.2610000000000001", "1.2610000000000001", "1.261000", true},
+		{"decimal spelling", "1.26100", "1.261", "1.261000", true},
+		{"different original", "0.9560000000000001", "0.9560000000000002", "0.956000", false},
+		{"query matches only rounded price", "0.956", "0.9560000000000001", "0.956000", false},
+		{"ledger mismatch", "1.2610000000000001", "1.2610000000000001", "1.261001", false},
+		{"unproven tail", "1.2610000000000001", "null", "1.261000", false},
+		{"legacy exact", "1.261", "null", "1.261000", true},
+		{"bad source", "1.261", `"invalid"`, "1.261000", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := simulationFixture(t)
+			p := &r.Sample.Queries[3].LogicalPages[0]
+			p.Payload = json.RawMessage(strings.Replace(string(p.Payload), `"price":10`, `"price":`+tc.query, 1))
+			f := &r.DayFacts.Fills[0]
+			*f = json.RawMessage(strings.Replace(string(*f), `"price":10`, `"price":`+tc.stored+`,"source_price":`+tc.source, 1))
+			v := ReviewSimulationDay(r, fixtureStart.Add(time.Minute))
+			if v.FillsMatched != tc.match || v.SampleMatched != tc.match || !v.FillTotalsMatched || !v.CashMatched {
+				t.Fatal(v)
+			}
+		})
+	}
+}
+
 func TestSimulationDayRejectsGaps(t *testing.T) {
 	for name, mutate := range map[string]func(*redisstream.TestBaselineSources){
 		"missing IDs":        func(r *redisstream.TestBaselineSources) { r.Sample.Queries = r.Sample.Queries[:2] },

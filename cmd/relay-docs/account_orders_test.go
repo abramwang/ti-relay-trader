@@ -136,6 +136,11 @@ func checkAccountOrders(t *testing.T, h *hxTerminal, handler http.Handler) {
 		if res := post(a, "test"); res.Code != 409 || h.cache.XLen(ctx, streams.CmdTrade).Val() != 0 {
 			t.Fatal("other login generation", res.Code, res.Body)
 		}
+		if !slices.ContainsFunc(h.records, func(e hxRecord) bool {
+			return e.Category == "错误" && strings.Contains(e.Message, "login_or_trade_date")
+		}) {
+			t.Fatal("missing login mismatch diagnostic")
+		}
 	}
 	h.window.Store(&w)
 	start := time.Now()

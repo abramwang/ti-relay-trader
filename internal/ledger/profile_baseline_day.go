@@ -78,7 +78,7 @@ func (q *TestReceiptQuery) DayFacts(ctx context.Context, asOf time.Time) (TestDa
         (SELECT gateway_order_id,symbol,exchange,trade_side,order_qty,cum_filled_qty,leaves_qty,
                 is_terminal,status,limit_price FROM orders WHERE account_id=$1 AND trade_date=$2::date) o
         UNION ALL SELECT 'fill',to_jsonb(f) FROM
-        (SELECT fill_id,gateway_order_id,symbol,exchange,trade_side,qty,price FROM fills
+        (SELECT fill_id,gateway_order_id,symbol,exchange,trade_side,qty,price,raw_payload->'price' AS source_price FROM fills
             WHERE account_id=$1 AND trade_date=$2::date) f
         UNION ALL SELECT 'opening',to_jsonb(p) FROM
         (SELECT symbol,exchange,quantity,sellable_qty FROM position_snapshots

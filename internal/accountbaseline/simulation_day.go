@@ -340,6 +340,12 @@ func dayRowsMatch(day string, rows []ledger.CurrentBaselineRecord, persisted []j
 		}
 		delete(index, id)
 		for _, k := range fields {
+			if key == "fill_id" && k == "price" {
+				if !dayFillPriceMatches(m[k], p) {
+					return false
+				}
+				continue
+			}
 			a, e1 := comparisonValue(k, m[k])
 			b, e2 := comparisonValue(k, p[k])
 			if e1 != nil || e2 != nil || a == "" || a == "null" || a != b {
@@ -348,6 +354,25 @@ func dayRowsMatch(day string, rows []ledger.CurrentBaselineRecord, persisted []j
 		}
 	}
 	return len(index) == 0
+}
+
+// The query and the persisted fill payload must agree before applying
+// PostgreSQL numeric(20,6) rounding. A rounded match alone is not evidence.
+func dayFillPriceMatches(query json.RawMessage, fill dayRow) bool {
+	price, stored := dayAmount(query), dayAmount(fill["price"])
+	if price == nil || stored == nil || price.Sign() <= 0 || stored.Sign() <= 0 {
+		return false
+	}
+	raw := fill["source_price"]
+	if len(raw) == 0 || string(raw) == "null" {
+		return price.Cmp(stored) == 0
+	}
+	source := dayAmount(raw)
+	if source == nil || price.Cmp(source) != 0 {
+		return false
+	}
+	rounded, _ := new(big.Rat).SetString(source.FloatString(6))
+	return rounded.Cmp(stored) == 0
 }
 
 func dayAmount(raw json.RawMessage) *big.Rat {

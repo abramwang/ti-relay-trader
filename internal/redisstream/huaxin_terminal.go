@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -210,6 +211,8 @@ func CheckHuaxinTerminalIntake(ctx context.Context, db *sql.DB, conn *redis.Conn
 	return checkTerminalIntake(ctx, q, conn, a, binding, nil, nil)
 }
 
+var errOutputTailMismatch = fmt.Errorf("%w: output tail differs from archive", ledger.ErrLedgerCaptureBinding)
+
 func checkTerminalIntake(ctx context.Context, q *ledger.TestReceiptQuery, conn *redis.Conn, a config.AccountRouteConfig, binding string, observed *HuaxinTerminalState, tail *ledger.ProfileBoundary) error {
 	s := NewStreams(a.StreamPrefix)
 	keys := []string{s.HB, s.Reply, s.Event}
@@ -258,27 +261,39 @@ func checkTerminalIntake(ctx context.Context, q *ledger.TestReceiptQuery, conn *
 		if key == s.Event && b.ArchiveID == "" && len(rows) == 0 {
 			continue
 		}
-		if len(rows) != 1 || rows[0].ID != b.ArchiveID || len(rows[0].Values) != 1 {
-			return ledger.ErrLedgerCaptureBinding
+		if err := checkIntakeAnchor(b, rows, observed != nil && key != s.HB); err != nil {
+			return err
 		}
-		if body, ok := bodyString(rows[0].Values["body"]); !ok || body != b.Body {
-			return ledger.ErrLedgerCaptureBinding
-		}
+	}
+	return nil
+}
+
+func checkIntakeAnchor(b ledger.ProfileBoundary, rows []redis.XMessage, latestOutput bool) error {
+	if latestOutput && len(rows) == 1 && rows[0].ID != b.ArchiveID {
+		return errOutputTailMismatch
+	}
+	if len(rows) != 1 || rows[0].ID != b.ArchiveID || len(rows[0].Values) != 1 {
+		return ledger.ErrLedgerCaptureBinding
+	}
+	if body, ok := bodyString(rows[0].Values["body"]); !ok || body != b.Body {
+		return ledger.ErrLedgerCaptureBinding
 	}
 	return nil
 }
 
 type HuaxinOrderTraffic struct {
 	ledger.OrderTraffic
-	AssetClass  config.AssetClass  `json:"asset_class"`
-	AccountID   string             `json:"account_id"`
-	BrokerID    string             `json:"broker_id"`
-	GatewayID   string             `json:"gateway_id"`
-	Environment config.Environment `json:"environment"`
-	TradeDate   string             `json:"trade_date"`
-	Session     string             `json:"counter_session_id"`
-	Generation  int64              `json:"connection_generation"`
-	ValidUntil  time.Time          `json:"valid_until"`
+	// Only populated on error. Do not expose Redis or database errors to callers.
+	FailureStage string             `json:"-"`
+	AssetClass   config.AssetClass  `json:"asset_class"`
+	AccountID    string             `json:"account_id"`
+	BrokerID     string             `json:"broker_id"`
+	GatewayID    string             `json:"gateway_id"`
+	Environment  config.Environment `json:"environment"`
+	TradeDate    string             `json:"trade_date"`
+	Session      string             `json:"counter_session_id"`
+	Generation   int64              `json:"connection_generation"`
+	ValidUntil   time.Time          `json:"valid_until"`
 }
 
 // ReadHuaxinOrderTraffic pins the receipt binding, policy, counts and ledger
@@ -296,13 +311,14 @@ func ReadHuaxinTrafficView(ctx context.Context, db *sql.DB, conn *redis.Conn, cf
 }
 
 func readHuaxinTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg config.Config, account string, verify func(context.Context, string) error, registration *ledger.ConditionalRegistration, view *ledger.TrafficView) (HuaxinOrderTraffic, error) {
-	var result HuaxinOrderTraffic
+	result := HuaxinOrderTraffic{FailureStage: "account_route"}
 	a, ok := cfg.ProfileJobAccount(account, false)
 	if !ok || a.CounterTradeDate || db == nil {
 		return result, ledger.ErrLedgerCaptureBinding
 	}
 	var first HuaxinTerminalState
 	var err error
+	result.FailureStage = "login_or_trade_date"
 	managed := registration != nil && registration.AccountBasis != nil
 	if managed {
 		first, _, err = InspectHuaxinOrderGateway(ctx, conn, cfg, account, verify)
@@ -315,6 +331,7 @@ func readHuaxinTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg co
 	if err != nil || !first.Broker || first.Generation <= 0 || first.TradeDate != timeutil.Now().Format(time.DateOnly) {
 		return result, ledger.ErrLedgerCaptureBinding
 	}
+	result.FailureStage = "receipt_snapshot"
 	q, err := ledger.BeginTestReceiptQuery(ctx, db, cfg.Database.ExpectedName, a.StreamPrefix, account, first.binding, false)
 	if err != nil {
 		return result, err
@@ -322,8 +339,13 @@ func readHuaxinTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg co
 	defer q.Close()
 	var tail ledger.ProfileBoundary
 	if err := checkTerminalIntake(ctx, q, conn, a, first.binding, &first, &tail); err != nil {
+		result.FailureStage = "receipt_checkpoint"
+		if errors.Is(err, errOutputTailMismatch) {
+			result.FailureStage = "reply_or_event_tail_mismatch"
+		}
 		return result, err
 	}
+	result.FailureStage = "traffic_snapshot"
 	var stats ledger.OrderTraffic
 	if view != nil {
 		stats, err = q.ViewTraffic(ctx, first.TradeDate, first.Session, first.Generation, view)
@@ -336,6 +358,7 @@ func readHuaxinTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg co
 	// Detect an XADD ahead of the archive, including a legacy publisher
 	// without a command intent. A consumer ACK is not publication evidence.
 	key := a.StreamPrefix + ":cmd.trade"
+	result.FailureStage = "command_stream"
 	info, err := conn.XInfoStream(ctx, key).Result()
 	if err != nil {
 		return result, ledger.ErrLedgerCaptureBinding
@@ -351,6 +374,7 @@ func readHuaxinTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg co
 	// Managed sends are bracketed by the publisher's Ready and WATCH
 	// guards against this same login. Standalone reads have no such guard.
 	if !managed {
+		result.FailureStage = "login_recheck"
 		last, err := InspectHuaxinTerminal(ctx, conn, cfg, account, verify)
 		if err != nil || !last.Broker || first.binding != last.binding || first.Session != last.Session ||
 			first.Generation != last.Generation || first.TradeDate != last.TradeDate {
@@ -363,6 +387,7 @@ func readHuaxinTraffic(ctx context.Context, db *sql.DB, conn *redis.Conn, cfg co
 	}
 	now := timeutil.Now()
 	if stats.SampledAt.After(now) || !now.Before(deadline) || timeutil.InBusinessLocation(deadline).Format(time.DateOnly) != first.TradeDate {
+		result.FailureStage = "traffic_clock_or_expiry"
 		return result, ledger.ErrLedgerCaptureBinding
 	}
 	return HuaxinOrderTraffic{OrderTraffic: stats, AssetClass: config.AssetSecurities, AccountID: account, BrokerID: a.BrokerID, GatewayID: a.GatewayID,

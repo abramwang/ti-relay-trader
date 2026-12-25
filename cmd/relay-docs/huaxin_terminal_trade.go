@@ -239,10 +239,18 @@ func (t *hxTerminal) reserveSubmission(ctx context.Context, lock *sql.Tx, cmd *h
 	p.Previous = t.usage
 	p.Buffer = t.buffer
 	v, err := redisstream.ReadHuaxinSubmissionTraffic(ctx, t.db, conn, t.receiver, t.account, t.verify, p)
-	if err != nil || !v.Complete || v.PublicationUnknown || v.Paused || v.AccountID != t.account ||
-		v.Session != cmd.session || v.Generation != cmd.generation ||
-		v.Session != p.Session || v.Generation != p.Generation || v.TradeDate != p.Day {
-		return ledger.ErrOrderCondition
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %s", ledger.ErrOrderCondition, v.FailureStage)
+	case v.PublicationUnknown:
+		return fmt.Errorf("%w: publication_unknown", ledger.ErrOrderCondition)
+	case !v.Complete:
+		return fmt.Errorf("%w: traffic_incomplete", ledger.ErrOrderCondition)
+	case v.Paused:
+		return fmt.Errorf("%w: submissions_paused", ledger.ErrOrderCondition)
+	case v.AccountID != t.account || v.Session != cmd.session || v.Generation != cmd.generation ||
+		v.Session != p.Session || v.Generation != p.Generation || v.TradeDate != p.Day:
+		return fmt.Errorf("%w: reservation_binding", ledger.ErrOrderCondition)
 	}
 	t.day = v.TradeDate
 	p.Revision = v.Revision
