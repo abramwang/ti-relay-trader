@@ -124,6 +124,45 @@ func checkAccountUsage(t *testing.T, ctx context.Context, db *sql.DB, scope Curr
 	check("515300", "51.17", 0, 0, false)
 }
 
+func checkTrafficArchive(t *testing.T, ctx context.Context, db *sql.DB, scope CurrentBaselineScope, day string) {
+	t.Helper()
+	stream := currentBaselineStreamPrefix(scope) + ":cmd.trade"
+	for _, tc := range []struct {
+		name, key, account, role, parseError string
+	}{
+		{"wrong_owner", stream, "00099999", "cmd.trade", ""},
+		{"missing_owner", stream, "", "cmd.trade", ""},
+		{"wrong_role", stream, scope.AccountID, "cmd.query", ""},
+		{"malformed_history", "legacy:cmd.trade", scope.AccountID, "cmd.trade", "invalid body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, "SET LOCAL plan_cache_mode=force_generic_plan"); err != nil {
+				t.Fatal(err)
+			}
+			q := TestReceiptQuery{ProfileReview: &ProfileReview{tx: tx}, stream: currentBaselineStreamPrefix(scope) + ":cmd.query", account: scope.AccountID}
+			if v, err := q.OrderTraffic(ctx, day); err != nil || !v.Complete {
+				t.Fatal("clean traffic", err, v)
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO raw_stream_messages
+				(stream_key,stream_id,account_id,stream_role,direction,action,parse_error,received_at)
+				VALUES ($1,'119-0',nullif($2,''),$3,'in','order.submit',nullif($4,''),now()-interval '7 days')`,
+				tc.key, tc.account, tc.role, tc.parseError)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, err := q.OrderTraffic(ctx, day)
+			if err != nil || v.Complete || v.Remaining != nil || !reflect.DeepEqual(v.Reasons, []string{"traffic_archive_incomplete"}) {
+				t.Fatal("archive exception", err, v)
+			}
+		})
+	}
+}
+
 func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, store *SecuritiesCommandStore, scope CurrentBaselineScope, proof ConditionalRegistration, first string) {
 	t.Helper()
 	makeIntent := func(key, basket string) SecuritiesCommandIntent {
@@ -223,6 +262,9 @@ func checkIndependentSources(t *testing.T, ctx context.Context, db *sql.DB, stor
 	proof.BasisValidUntil = time.Now().Add(-time.Minute)
 	b := publish("other-sell", 300)
 	observe()
+	if scope.Environment == "test" {
+		checkTrafficArchive(t, ctx, db, scope, proof.Day)
+	}
 	if scope.Environment == "test" && !strings.HasPrefix(proof.Previous.extra, "rows:") {
 		checkClosureProjection(t, db, scope, proof)
 	}

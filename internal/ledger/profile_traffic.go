@@ -50,11 +50,13 @@ type trafficSample struct {
 	window                *traffic.Window
 }
 
-const cleanTradeStream = `NOT EXISTS (SELECT FROM raw_stream_messages WHERE stream_key=$1
-			AND stream_key LIKE 'relay:test:v1:huaxin:%:cmd.trade'
+// Match the partial index raw_test_trade_exceptions, including on a cold read.
+const tradeStreamException = `stream_key LIKE 'relay:test:v1:huaxin:%:cmd.trade'
 			AND (stream_key IS DISTINCT FROM 'relay:test:v1:huaxin:'||account_id||':cmd.trade'
 				OR parse_error IS NOT NULL OR direction IS DISTINCT FROM 'in'
-				OR stream_role IS DISTINCT FROM 'cmd.trade' OR action IS NULL))`
+				OR stream_role IS DISTINCT FROM 'cmd.trade' OR action IS NULL)`
+
+const cleanTradeStream = `NOT EXISTS (SELECT FROM raw_stream_messages WHERE stream_key=$1 AND ` + tradeStreamException + `)`
 
 func (q *TestReceiptQuery) ViewTraffic(ctx context.Context, day, session string, generation int64, view *TrafficView) (OrderTraffic, error) {
 	if view == nil || session == "" || generation <= 0 {
@@ -215,7 +217,9 @@ func (q *TestReceiptQuery) readTraffic(ctx context.Context, day string, r *Condi
 	// A registered command without a publication is not a free slot. Older
 	// publishers have only an archive, so do not require the reverse join.
 	// Observe checks same-account stream mismatches against the attributed
-	// day, including every batch child. Keep the physical stream owner check.
+	// day, including every batch child. Probe the physical stream separately
+	// from attributed history: a combined OR can scan the entire archive
+	// when PostgreSQL switches a prepared statement to a generic plan.
 	var gap bool
 	err = q.tx.QueryRowContext(ctx, `SELECT transaction_timestamp(),
 	    (SELECT count(*) FROM orders WHERE account_id=$1 AND trade_date=$2::date AND is_terminal IS NOT TRUE),
@@ -226,10 +230,10 @@ func (q *TestReceiptQuery) readTraffic(ctx context.Context, day string, r *Condi
 	        ON r.stream_key=i.stream_key AND r.stream_id=p.stream_id
 	        WHERE i.account_id=$1 AND (i.environment<>'test' OR i.stream_key<>$3
 	        OR r.account_id IS DISTINCT FROM i.account_id OR r.body_text IS DISTINCT FROM i.body_text))
+	    OR EXISTS (SELECT FROM raw_stream_messages WHERE stream_key=$3 AND `+tradeStreamException+`)
 	    OR EXISTS (SELECT FROM raw_stream_messages r
-	        WHERE (r.stream_key=$3 OR (r.account_id=$1 AND r.stream_role='cmd.trade'))
-	        AND (r.account_id IS DISTINCT FROM $1 OR r.parse_error IS NOT NULL
-	        OR r.direction<>'in' OR r.stream_role<>'cmd.trade' OR r.action IS NULL))`,
+	        WHERE r.account_id=$1 AND r.stream_role='cmd.trade'
+	        AND (r.parse_error IS NOT NULL OR r.direction<>'in' OR r.action IS NULL))`,
 		q.account, day, "relay:test:v1:huaxin:"+q.account+":cmd.trade").
 		Scan(&out.SampledAt, &out.ActiveOrders, &out.PublicationUnknown, &gap)
 	if err != nil {
