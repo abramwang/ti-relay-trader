@@ -1,4 +1,39 @@
-# Futures SDK Demos
+# Relay SDK Demos
+
+## Huaxin cash ETF acceptance
+
+Run [huaxin_acceptance.py](huaxin_acceptance.py) on the Relay host with
+the repository SDK. It targets only Huaxin ordinary simulation `00030484`
+through the normal API on localhost:9092. No account or endpoint override.
+Preview reads readiness, traffic and a Meridian Level 1 quote, without
+refreshing the counter or sending any orders:
+
+```bash
+PYTHONPATH=sdk/python python3 demo/huaxin_acceptance.py cancel
+PYTHONPATH=sdk/python python3 demo/huaxin_acceptance.py fill
+```
+
+Only with trading authorization and exclusive use of this simulation account,
+append `--execute --run-id <unique-id>` to **one** command. Use 8–28 lowercase
+letters, digits or hyphens. Each run can buy 100 units at up to CNY 2 per
+unit plus fees. Both scenarios can fill; there is no automatic sale.
+
+- `cancel`: bid below the best bid for 159623.SZ, then request one cancellation
+  after observing a working order.
+- `fill`: bid at the displayed best ask for 510150.SH. Request cancellation
+  of any working remainder after five seconds. A cancelled order does not pass
+  the full-fill case.
+
+The program collects a new four-query baseline before submission unless
+`--baseline-id` names a still-valid fixed baseline. After closure it collects
+again, checks the fixed-ID reread, publication receipts, traffic, orders,
+fills and position changes. This invalidates older observations; coordinate
+with other users of the account. Private evidence is saved exclusively under
+`.runtime/huaxin-acceptance/`. On any failure inspect the original keys,
+including outstanding orders, before further action. Never rerun an unknown
+submission or cancellation with a different ID.
+
+## Feitai futures
 
 These examples use the Relay Python SDK, not a CTP SDK or Redis client.
 They target only Feitai TEST `ctp_1022 / 600102001` through the temporary
