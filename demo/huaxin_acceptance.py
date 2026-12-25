@@ -219,7 +219,10 @@ def main():
     try:
         run(RelayClient(URL, account_id=ACCOUNT, timeout=20), args.scenario, key, emit, args.baseline_id)
     except Exception as exc:
+        error = exc.raw_response.get("error") if isinstance(exc, RelayError) else None
+        details = error.get("details") if isinstance(error, dict) else None
         emit("stopped", order=key, error=type(exc).__name__, detail=str(exc)[:250],
+             reason=details.get("reason") if isinstance(details, dict) else None,
              request_id=exc.request_id if isinstance(exc, RelayError) else None)
         return 1
     finally:

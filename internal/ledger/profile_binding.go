@@ -168,7 +168,9 @@ func (r *ProfileReview) unresolvedCommands(ctx context.Context, prefix string, a
 
 // Use exactly the same unresolved rows for the gate and the read-only
 // breakdown. Only an explicit query preflight may set $2 (allow working).
-const unresolvedCommandRows = `WITH commands AS (
+// Materialize just the command projection once. Otherwise an inlined batch
+// payload can be decoded again for each order in the terminal evidence join.
+const unresolvedCommandRows = `WITH commands AS MATERIALIZED (
 		SELECT account_id, received_at, stream_role, action, body->>'message_id' AS message_id,
 			CASE WHEN action='order.batch.submit' THEN body->'payload'->'orders'
 				ELSE jsonb_build_array(body->'payload') END AS targets
@@ -218,7 +220,8 @@ const unresolvedCommandRows = `WITH commands AS (
 			SELECT 1 FROM raw_stream_messages r WHERE r.stream_key=$1||':reply'
 			AND r.account_id=c.account_id AND r.action=c.action AND r.parse_error IS NULL
 			AND r.origin_message_id=c.message_id AND r.body->>'origin_message_id'=r.origin_message_id
-			AND r.status=r.body->>'status'
+			-- Exclude intermediate pages before fetching their large JSON bodies.
+			AND r.status IN ('accepted','completed','failed','rejected') AND r.status=r.body->>'status'
 			AND coalesce(r.body->>'code','') NOT IN ('COMMAND_OUTCOME_UNKNOWN','CANCEL_RESPONSE_TIMEOUT')
 			AND coalesce(r.body#>>'{payload,code}','') NOT IN ('COMMAND_OUTCOME_UNKNOWN','CANCEL_RESPONSE_TIMEOUT')
 			AND (coalesce(r.body#>>'{payload,reconciliation_required}','false')='false' OR (

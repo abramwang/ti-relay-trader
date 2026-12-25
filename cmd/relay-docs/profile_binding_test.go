@@ -245,6 +245,8 @@ func TestProfileWorkerIsolatedBindingOutcomes(t *testing.T) {
 		role, direction, kind := "cmd.trade", "in", "command"
 		if status != "" {
 			role, direction, kind = "reply", "out", "reply"
+		} else if action == "account.positions.query" {
+			role = "cmd.query"
 		}
 		if err := repo.ArchiveRawStreamMessage(ctx, ledger.RawStreamMessage{
 			StreamRef: ledger.StreamRef{Key: prefix + ":" + role, ID: id}, SourceRef: ledger.SourceRef{OriginMessageID: origin},
@@ -279,6 +281,14 @@ func TestProfileWorkerIsolatedBindingOutcomes(t *testing.T) {
 		}
 		check(target == "one")
 	}
+	const positions = "account.positions.query"
+	archive("10-0", positions, "positions", "", `{"message_id":"positions","payload":{}}`)
+	archive("11-0", positions, "positions", "partial", `{"origin_message_id":"positions","status":"partial","chunk":{"is_last":false}}`)
+	check(true)
+	archive("12-0", positions, "positions", "completed", `{"origin_message_id":"positions","status":"partial","chunk":{"is_last":true}}`)
+	check(true)
+	archive("13-0", positions, "positions", "completed", `{"origin_message_id":"positions","status":"completed","chunk":{"is_last":true}}`)
+	check(false)
 	archive("3-0", "order.cancel", "cancel", "", `{"message_id":"cancel","payload":{"gateway_order_id":"one"}}`)
 	archive("4-0", "order.cancel", "cancel", "failed", `{"origin_message_id":"cancel","status":"failed","code":"COMMAND_OUTCOME_UNKNOWN"}`)
 	check(true)
