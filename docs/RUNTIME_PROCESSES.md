@@ -201,6 +201,9 @@ curl -fsS http://127.0.0.1:9092/healthz
 
 ### 12月25日当日成交核对
 
+- 北京时间 14:11、14:14、14:20，六把任务锁下仅升级主站 API：`e3c58a0` → `721beec` → `003c35e` → `641ff75`。最终干净构建、安装和运行 SHA256 `c54b01dab60e16225ac459998739f4758ca9a8c35fac9b00046729564abe046c`。上版 `003c35e` 保存在私有 `.runtime/idle-release-cyMHwKPi/relay-api.003c35e-backup` 及 `.runtime/bin/relay-api.previous`，后者摘要 `a1d700a964507ddfc46403ef47cce5522c23e49a4c7f7eb1451cd021cb6a17ee`。更早两版分别在私有 `.runtime/traffic-release-rKFkupRc/`、`.runtime/query-release-trwoqcfI/`。不回退账本或收件位点。
+- 最终本机和域名 production、ok、lag 0，实盘 6/3/2。未迁库、调权限或阈值、重启 worker、仿真收件器或 OC。仅普通仿真 `00030484` 做[真实报撤、成交与续验](CHRONOS_DAY_FILLS_20261225.md#流量与查询优化复验)。
+
 - 北京时间 10:15 经授权在六把作业锁下仅更新主站 API，`bff3b6d` → `e3c58a0`。构建、安装、运行程序 SHA256 均为 `91edd34718193fe472998a88676501c46611c776dd840e0443b16acf65303413`。上一版在私有 `.runtime/day-release-UODnC8S4/relay-api.bff3b6d-backup` 和 `.runtime/bin/relay-api.previous` 留存，摘要均与原程序一致。未迁库、改权限、重启 worker、仿真收件器或 OC。
 - 本机及站点均为 production、ok、lag 0，实盘配置/启用/可交易仍为 6/3/2。普通仿真登录和报撤入口就绪；7×24 的 `00043346` 发布前后均有心跳但柜台未就绪。10:16 普通仿真原组复读仅因采集过期拒绝，未发送新查询或报撤。[Chronos 回执及后续采集](CHRONOS_DAY_FILLS_20261225.md)。
 
