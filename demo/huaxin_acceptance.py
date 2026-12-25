@@ -172,9 +172,16 @@ def run(client, scenario, key, emit, baseline_id=None):
         require(recovered.message_id == cancel.message_id and recovered.stream_id == cancel.stream_id,
                 "cancel receipt mismatch")
     emit("receipts_verified", cancel_requested=cancel is not None)
-    after = collect(client, day, key+"-after", emit)
+    verify_outcome(client, day, key, scenario, price, initial, qty, sellable, order,
+                   cancel is not None, key+"-after", emit)
+
+
+def verify_outcome(client, day, key, scenario, price, initial, qty, sellable, order,
+                   cancelled, prefix, emit):
+    security = SECURITIES[scenario]
+    after = collect(client, day, prefix, emit)
     state = preflight(client, day, after)
-    require(state == (*initial[:3], initial[3]+1, initial[4]+int(cancel is not None)),
+    require(state == (*initial[:3], initial[3]+1, initial[4]+int(cancelled)),
             "session, policy or traffic mismatch")
     observed, = [o for o in after.resources["orders"] if o["gateway_order_id"] == key]
     fills = [f for f in after.resources["fills"] if f["gateway_order_id"] == key]
@@ -188,22 +195,57 @@ def run(client, scenario, key, emit, baseline_id=None):
                     and 0 < Decimal(f["price"]) <= price for f in fills)
             and position == (qty + filled, sellable), "order/fill/position mismatch")
     expected = ("cancelled", 0, True) if scenario == "cancel" else ("filled", QTY, False)
-    require((order.status, filled, cancel is not None) == expected, "requested scenario not observed")
+    require((order.status, filled, cancelled) == expected, "requested scenario not observed")
     emit("passed", scenario=scenario)
+
+
+def verify_run(client, scenario, key, prefix, emit):
+    """Resume only the post-trade queries of a terminal, receipted order."""
+    with (LOG_DIR / (key + ".jsonl")).open(encoding="utf-8") as log:
+        events = [json.loads(line) for line in log]
+    start, = [e for e in events if e["event"] == "preflight"]
+    buy, = [e for e in events if e["event"] == "submit_intent"]
+    published, = [e for e in events if e["event"] == "submit_result"]
+    verified, = [e for e in events if e["event"] == "receipts_verified"]
+    day = datetime.now(TZ).date().isoformat()
+    require(start["day"] == day and start["account"] == ACCOUNT and buy["order"] == key
+            and start["security"] == SECURITIES[scenario] and buy["qty"] == QTY,
+            "run identity mismatch")
+    state = preflight(client, day)
+    initial = start["state"]
+    cancelled = verified["cancel_requested"]
+    require(state == (*initial[:3], initial[3]+1, initial[4]+int(cancelled)),
+            "session, policy or traffic changed since run")
+    receipt = client.get_order_intent(idempotency_key=key+"-buy", expected_environment="test")
+    require(receipt.gateway_order_id == key and receipt.message_id == published["message"]
+            and receipt.stream_id == published["entry"], "original publication mismatch")
+    order, = client.list_orders(gateway_order_id=key, trade_date=day)
+    price = Decimal(buy["limit"])
+    require(order.is_terminal and order.account_id == ACCOUNT and order.gateway_order_id == key
+            and order.symbol + "." + order.exchange == SECURITIES[scenario] and order.trade_side == "B"
+            and order.order_qty == QTY and Decimal(str(order.limit_price)) == price, "wrong or open order")
+    emit("verify_only", order=key, broker_ref=order.order_stream_id)
+    verify_outcome(client, day, key, scenario, price, initial, buy["holding"], buy["sellable"],
+                   order, cancelled, prefix, emit)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scenario", choices=SECURITIES)
-    parser.add_argument("--execute", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--execute", action="store_true")
+    mode.add_argument("--verify-run", help="original run ID; only refresh and verify a receipted terminal order")
     parser.add_argument("--run-id")
     parser.add_argument("--baseline-id", help="reuse a verified, still-current pre-trade baseline")
     args = parser.parse_args()
-    if bool(args.run_id) != args.execute or args.execute and not re.fullmatch(r"[a-z0-9-]{8,28}", args.run_id):
-        parser.error("--execute requires a unique --run-id (8..28 lower-case letters, digits or hyphens)")
+    active = args.execute or args.verify_run is not None
+    if active != (args.run_id is not None) or active and not re.fullmatch(r"[a-z0-9-]{8,28}", args.run_id):
+        parser.error("--execute or --verify-run requires a unique --run-id (8..28 lower-case letters, digits or hyphens)")
+    if args.verify_run is not None and (args.baseline_id or not re.fullmatch(r"[a-z0-9-]{8,28}", args.verify_run)):
+        parser.error("verification requires the original run ID without --baseline-id")
     log = None
     key = None
-    if args.execute:
+    if active:
         key = "hxcheck-" + args.run_id
         LOG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
         log = (LOG_DIR / (key + ".jsonl")).open("x", encoding="utf-8")
@@ -217,10 +259,14 @@ def main():
         print(line, flush=True)
 
     try:
-        run(RelayClient(URL, account_id=ACCOUNT, timeout=20), args.scenario, key, emit, args.baseline_id)
+        client = RelayClient(URL, account_id=ACCOUNT, timeout=20)
+        if args.verify_run:
+            verify_run(client, args.scenario, "hxcheck-"+args.verify_run, key, emit)
+        else:
+            run(client, args.scenario, key, emit, args.baseline_id)
     except Exception as exc:
         error = exc.raw_response.get("error") if isinstance(exc, RelayError) else None
-        details = error.get("details") if isinstance(error, dict) else None
+        details = error.get("detail") if isinstance(error, dict) else None
         emit("stopped", order=key, error=type(exc).__name__, detail=str(exc)[:250],
              reason=details.get("reason") if isinstance(details, dict) else None,
              request_id=exc.request_id if isinstance(exc, RelayError) else None)

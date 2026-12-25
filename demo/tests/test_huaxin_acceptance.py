@@ -1,10 +1,11 @@
 """Local safety regression only. Broker acceptance uses the actual demo."""
 
+import json
 import unittest
 from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, mock_open, patch
 
 from demo import huaxin_acceptance as demo
 
@@ -24,6 +25,33 @@ class HuaxinAcceptanceTests(unittest.TestCase):
         with patch.object(demo, "preflight"), patch.object(demo, "quote", return_value=(1, "test")):
             demo.run(client, "fill", None, Mock())
         self.assertFalse(client.mock_calls)
+
+    def test_verify_terminal_without_trading(self):
+        client = Mock()
+        events = [
+            dict(event="preflight", day=datetime.now(demo.TZ).date().isoformat(), account=demo.ACCOUNT,
+                 security="510150.SH", state=["s", 1, 2, 3, 0]),
+            dict(event="submit_intent", order="prior", qty=100, holding=200, sellable=200, limit="0.513"),
+            dict(event="submit_result", message="m", entry="1-0"),
+            dict(event="receipts_verified", cancel_requested=False),
+        ]
+        client.get_order_intent.return_value = SimpleNamespace(
+            gateway_order_id="prior", message_id="m", stream_id="1-0")
+        order = SimpleNamespace(is_terminal=False, account_id=demo.ACCOUNT, gateway_order_id="prior",
+                                symbol="510150", exchange="SH", trade_side="B", order_qty=100,
+                                limit_price=0.513, order_stream_id="counter")
+        client.list_orders.return_value = [order]
+        with patch("pathlib.Path.open", mock_open(read_data="\n".join(map(json.dumps, events)))), \
+                patch.object(demo, "preflight", return_value=("s", 1, 2, 4, 0)), \
+                patch.object(demo, "verify_outcome") as verify:
+            with self.assertRaisesRegex(ValueError, "open order"):
+                demo.verify_run(client, "fill", "prior", "check", Mock())
+            verify.assert_not_called()
+            order.is_terminal = True
+            demo.verify_run(client, "fill", "prior", "check", Mock())
+            verify.assert_called_once()
+        client.submit_order.assert_not_called()
+        client.cancel_order.assert_not_called()
 
     def test_price_bounds(self):
         now = datetime.now(demo.TZ)

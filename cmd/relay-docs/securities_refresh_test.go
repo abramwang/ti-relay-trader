@@ -130,7 +130,7 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		t.Fatal(busy)
 	}
 	today := timeutil.Now().Format("20060102")
-	generation := 4
+	generation := 3
 	publishPulse := func(day, session string) string {
 		m := cache.XRevRangeN(ctx, streams.HB, "+", "-", 1).Val()[0]
 		var wire map[string]any
@@ -168,6 +168,39 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 	}
 	pulse(today)
 	call("POST", base+"asset/refresh?trade_date="+yesterday, "old", "", 400)
+	// A pending pulse may outlive the query that produced it. The next
+	// pulse can release the preflight only for the same login.
+	busyPulse := func(nextGeneration int) <-chan error {
+		t.Helper()
+		pulse(today)
+		row := cache.XRevRangeN(ctx, streams.HB, "+", "-", 1).Val()[0]
+		var wire map[string]any
+		if err := json.Unmarshal([]byte(row.Values["body"].(string)), &wire); err != nil {
+			t.Fatal(err)
+		}
+		payload := wire["payload"].(map[string]any)
+		payload["pending_query_count"] = 1
+		raw, _ := json.Marshal(wire)
+		entry, err := cache.XAdd(ctx, &redis.XAddArgs{Stream: streams.HB, Values: map[string]any{"body": string(raw)}}).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitPulse(entry)
+		wire["connection_generation"], payload["connection_generation"] = nextGeneration, nextGeneration
+		payload["pending_query_count"] = 0
+		idle, _ := json.Marshal(wire)
+		done := make(chan error, 1)
+		time.AfterFunc(500*time.Millisecond, func() {
+			done <- cache.XAdd(ctx, &redis.XAddArgs{Stream: streams.HB, Values: map[string]any{"body": string(idle)}}).Err()
+		})
+		return done
+	}
+	next := busyPulse(generation + 1)
+	block := call("POST", base+"asset/refresh", "switch-login", "", 503)
+	if e := <-next; e != nil || !strings.Contains(block, "gateway_not_query_ready") || cache.XLen(ctx, streams.CmdQuery).Val() != 0 {
+		t.Fatal("published across a changed generation", block, e)
+	}
+	generation++
 	observedAt := timeutil.Now().Format(time.RFC3339Nano)
 	feeDay := timeutil.Now().Format(time.DateOnly)
 	revision := func() int64 {
@@ -248,9 +281,15 @@ func checkSecuritiesRefresh(t *testing.T, h, other *hxTerminal) {
 		}
 		if i == 0 {
 			key = "" // ordinary SDK client, no header
+			next = busyPulse(generation)
 		}
 		var out struct{ Data orderflow.RefreshQueryResult }
 		raw := call("POST", path, key, "", 202)
+		if i == 0 {
+			if e := <-next; e != nil || cache.XLen(ctx, streams.CmdQuery).Val() != 1 {
+				t.Fatal("expected a single publication after idle", e)
+			}
+		}
 		bodies[path] = json.RawMessage(raw)
 		if err := json.Unmarshal([]byte(raw), &out); err != nil {
 			t.Fatal(err)

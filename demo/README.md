@@ -33,6 +33,12 @@ with other users of the account. Private evidence is saved exclusively under
 including outstanding orders, before further action. Never rerun an unknown
 submission or cancellation with a different ID.
 
+If the original log already includes `receipts_verified` but the post-trade
+baseline check stopped, use the same scenario with
+`--verify-run <original-id> --run-id <new-evidence-id>` instead of `--execute`.
+This checks the original terminal order and publishes only four fresh queries.
+It requires the same trading day, login, policy and expected traffic totals.
+
 ## Feitai futures
 
 These examples use the Relay Python SDK, not a CTP SDK or Redis client.

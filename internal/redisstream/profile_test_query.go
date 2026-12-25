@@ -183,6 +183,14 @@ type queryIntake struct {
 func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error, guard querySessionGuard) TestQueryReport {
 	var boundary queryBoundary
 	r := probeTestQueryOnce(ctx, cfg, account, batch, kind, execute, verify, guard, &boundary)
+	// A completed reply can arrive just after OC sampled one pending query.
+	// Wait outside WATCH and the ledger transaction, only for an unsent
+	// standard refresh. Pin the next pulse and redo all checks exactly once.
+	if execute && guard.requestID != "" && r.State == "blocked" && r.Problem == "gateway_not_query_ready" &&
+		boundary.source != "" && r.MessageID == "" && !r.Published && r.generation > 0 &&
+		awaitIdleQueryPulse(ctx, cfg, r, &boundary) && waitRefresh(ctx) {
+		return probeTestQueryOnce(ctx, cfg, account, batch, kind, execute, verify, guard, &boundary)
+	}
 	// A newer heartbeat can arrive between the PG snapshot and WATCH.
 	// Reopen the snapshot once, only before ReserveArchive or EXEC. Never
 	// retry a transaction conflict or an unconfirmed publication.
@@ -191,6 +199,33 @@ func probeTestQuery(ctx context.Context, cfg config.Config, account, batch, kind
 		return probeTestQueryOnce(ctx, cfg, account, batch, kind, execute, verify, guard, &boundary)
 	}
 	return r
+}
+
+func awaitIdleQueryPulse(ctx context.Context, cfg config.Config, prior TestQueryReport, target *queryBoundary) bool {
+	opt, err := redis.ParseURL(cfg.Redis.URL)
+	if err != nil {
+		return false
+	}
+	opt.MaxRetries, opt.Protocol, opt.ContextTimeoutEnabled = -1, 2, true
+	client := redis.NewClient(opt)
+	defer client.Close()
+	a := cfg.Accounts[0]
+	key := NewStreams(a.StreamPrefix).HB
+	rows, err := client.XRead(ctx, &redis.XReadArgs{
+		Streams: []string{key, target.heartbeatID}, Count: 1, Block: 6 * time.Second,
+	}).Result()
+	if err != nil || len(rows) != 1 || rows[0].Stream != key || len(rows[0].Messages) != 1 {
+		return false
+	}
+	next := rows[0].Messages[0]
+	hb, _, err := profileHeartbeat(cfg, a, rows[0].Messages, time.Now())
+	if err != nil || hb.PendingQueryCount != 0 || hb.CounterSessionID != prior.session ||
+		hb.loginGeneration != prior.generation || hb.tradeDate != prior.counterDay {
+		return false
+	}
+	body, _ := bodyString(next.Values["body"])
+	target.heartbeatID, target.heartbeatSHA = next.ID, profileDigest(body)
+	return true
 }
 
 func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, kind string, execute bool, verify func(context.Context, string) error, guard querySessionGuard, priorBoundary *queryBoundary) TestQueryReport {
@@ -305,7 +340,8 @@ func probeTestQueryOnce(ctx context.Context, cfg config.Config, account, batch, 
 	intake := queryIntake{queryBoundary: queryBoundary{source: proof, commands: history}}
 	problem := r.verifyIntake(ctx, cfg, q, conn, binding, guard, &intake)
 	if problem != "" {
-		if problem == "hb_not_caught_up" && priorBoundary.source == "" {
+		if priorBoundary.source == "" && (problem == "hb_not_caught_up" ||
+			(problem == "gateway_not_query_ready" && r.generation > 0)) {
 			*priorBoundary = intake.queryBoundary
 		}
 		return r.block(problem)
@@ -396,7 +432,8 @@ func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q
 		if err != nil || now.Sub(at) > time.Duration(cfg.Operations.HeartbeatStaleSeconds)*time.Second ||
 			strings.Contains(strings.ToLower(hb.StateText), "reconnect") || hb.StateText == "broker_not_ready" ||
 			hb.StateText == "credential_not_ready" || (hb.CredentialStatus != "" && hb.CredentialStatus != "loaded") ||
-			hb.State != "UP" || strings.TrimSpace(hb.CounterSessionID) == "" || hb.PendingQueryCount != 0 ||
+			hb.State != "UP" || strings.TrimSpace(hb.CounterSessionID) == "" ||
+			(hb.PendingQueryCount != 0 && (guard.requestID == "" || hb.PendingQueryCount != 1 || hb.loginGeneration <= 0)) ||
 			hb.RedisReady == nil || !*hb.RedisReady || hb.BrokerReady == nil || !*hb.BrokerReady {
 			return "gateway_not_query_ready"
 		}
@@ -424,6 +461,9 @@ func (r *TestQueryReport) verifyIntake(ctx context.Context, cfg config.Config, q
 		r.session = hb.CounterSessionID
 		r.generation = hb.loginGeneration
 		r.counterDay = huaxinCounterDate(body)
+		if hb.PendingQueryCount != 0 {
+			return "gateway_not_query_ready"
+		}
 	}
 	return ""
 }
